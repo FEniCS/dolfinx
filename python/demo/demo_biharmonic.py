@@ -316,7 +316,7 @@ assert problem.solver.getConvergedReason() > 0  # type: ignore[operator]
 # We compute the relative $L^2$-error between the computed
 # and exact solution:
 
-error = fem.form(ufl.inner(uh - g_D, uh - g_D) * ufl.dx)
+error = fem.form(ufl.inner(uh - u_ex, uh - u_ex) * ufl.dx)
 local_error = fem.assemble_scalar(error)
 glob_error = error.mesh.comm.allreduce(local_error, op=MPI.SUM)
 ref_scale = fem.form(ufl.inner(u_ex, u_ex) * ufl.dx)
