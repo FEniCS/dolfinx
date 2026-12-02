@@ -48,7 +48,7 @@ from dolfinx.mesh import (
     locate_entities_boundary,
     meshtags,
 )
-from ufl import derivative, dP, dr, dS, ds, dx, inner
+from ufl import derivative, dp, dr, dS, ds, dx, inner
 from ufl.geometry import SpatialCoordinate
 
 dtype_parametrize = pytest.mark.parametrize(
@@ -238,7 +238,7 @@ class TestPETScAssemblers:
         from dolfinx.fem.petsc import assemble_vector as petsc_assemble_vector
         from dolfinx.fem.petsc import set_bc as petsc_set_bc
 
-        mesh = create_unit_square(MPI.COMM_WORLD, 12, 12, ghost_mode=mode)
+        mesh = create_unit_cube(MPI.COMM_WORLD, 6, 6, 6, ghost_mode=mode)
         V = functionspace(mesh, ("Lagrange", 1))
         u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
 
@@ -258,14 +258,14 @@ class TestPETScAssemblers:
         vertex_tags = dolfinx.mesh.meshtags(
             mesh, 0, exterior_vertices, np.ones_like(exterior_vertices, dtype=np.int32)
         )
-        dP_exterior = dP(subdomain_data=vertex_tags, subdomain_id=1)
+        dp_exterior = dp(subdomain_data=vertex_tags, subdomain_id=1)
         x = ufl.SpatialCoordinate(mesh)
         f = ufl.exp(x[0] + x[1])
         a = form(
             inner(u, v) * dx
             + inner(u, v) * ds
             - inner(u, v) * dr_exterior
-            + f * inner(u, v) * dP_exterior
+            + f * inner(u, v) * dp_exterior
         )
         L = form(inner(1.0, v) * dx)
 
