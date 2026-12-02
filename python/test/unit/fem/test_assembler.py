@@ -1656,9 +1656,6 @@ def vertex_to_dof_map(V):
 @pytest.mark.parametrize(
     "cell_type",
     [
-        mesh.CellType.interval,
-        mesh.CellType.triangle,
-        mesh.CellType.quadrilateral,
         mesh.CellType.tetrahedron,
         # mesh.CellType.pyramid,
         mesh.CellType.prism,
@@ -1685,28 +1682,18 @@ def vertex_to_dof_map(V):
         ),
     ],
 )
-def test_vertex_integral_rank_0(cell_type, ghost_mode, dtype):
+def test_peak_integral_rank_0(cell_type, ghost_mode, dtype):
     comm = MPI.COMM_WORLD
     rdtype = np.real(dtype(0)).dtype
 
-    msh = None
     cell_dim = mesh.cell_dim(cell_type)
-    if cell_dim == 1:
-        msh = mesh.create_unit_interval(comm, 4, dtype=rdtype, ghost_mode=ghost_mode)
-    elif cell_dim == 2:
-        msh = mesh.create_unit_square(
-            comm, 4, 4, cell_type=cell_type, dtype=rdtype, ghost_mode=ghost_mode
-        )
-    elif cell_dim == 3:
-        msh = mesh.create_unit_cube(
-            comm, 4, 4, 4, cell_type=cell_type, dtype=rdtype, ghost_mode=ghost_mode
-        )
-    else:
-        raise RuntimeError("Bad dimension")
+    msh = mesh.create_unit_cube(
+        comm, 4, 4, 4, cell_type=cell_type, dtype=rdtype, ghost_mode=ghost_mode
+    )
 
     vertex_map = msh.topology.index_map(0)
 
-    def check_vertex_integral_against_sum(form, vertices, weighted=False):
+    def check_peak_integral_against_sum(form, vertices, weighted=False):
         """Weighting assumes the vertex integral to be weighted by a P1 function, each vertex value
         corresponding to its global index.
         """
@@ -1723,7 +1710,7 @@ def test_vertex_integral_rank_0(cell_type, ghost_mode, dtype):
     x = ufl.SpatialCoordinate(msh)
 
     # Full domain
-    check_vertex_integral_against_sum(x[0] * ufl.dP, np.arange(num_vertices))
+    check_peak_integral_against_sum(x[0] * ufl.dp, np.arange(num_vertices))
 
     # Split domain into left half of vertices (1) and right half of vertices (2)
     vertices_1 = mesh.locate_entities(msh, 0, lambda x: x[0] <= 0.5)
@@ -1736,12 +1723,12 @@ def test_vertex_integral_rank_0(cell_type, ghost_mode, dtype):
     vertices = np.arange(0, num_vertices, dtype=np.int32)
     meshtags = mesh.meshtags(msh, 0, vertices, tags)
 
-    dP = ufl.Measure("dP", domain=msh, subdomain_data=meshtags)
+    dp = ufl.Measure("dp", domain=msh, subdomain_data=meshtags)
 
     # Combinations of sub domains
-    check_vertex_integral_against_sum(x[0] * dP(1), vertices_1)
-    check_vertex_integral_against_sum(x[0] * dP(2), vertices_2)
-    check_vertex_integral_against_sum(x[0] * (dP(1) + dP(2)), np.arange(num_vertices))
+    check_peak_integral_against_sum(x[0] * dp(1), vertices_1)
+    check_peak_integral_against_sum(x[0] * dp(2), vertices_2)
+    check_peak_integral_against_sum(x[0] * (dp(1) + dp(2)), np.arange(num_vertices))
 
     V = fem.functionspace(msh, ("P", 1))
     u = fem.Function(V, dtype=dtype)
@@ -1749,10 +1736,10 @@ def test_vertex_integral_rank_0(cell_type, ghost_mode, dtype):
     vertices = np.arange(num_vertices + vertex_map.num_ghosts)
     u.x.array[vertex_to_dof[vertices]] = vertex_map.local_to_global(vertices)
 
-    check_vertex_integral_against_sum(u * x[0] * ufl.dP, np.arange(num_vertices), True)
-    check_vertex_integral_against_sum(u * x[0] * dP(1), vertices_1, True)
-    check_vertex_integral_against_sum(u * x[0] * dP(2), vertices_2, True)
-    check_vertex_integral_against_sum(u * x[0] * (dP(1) + dP(2)), np.arange(num_vertices), True)
+    check_peak_integral_against_sum(u * x[0] * ufl.dp, np.arange(num_vertices), True)
+    check_peak_integral_against_sum(u * x[0] * dp(1), vertices_1, True)
+    check_peak_integral_against_sum(u * x[0] * dp(2), vertices_2, True)
+    check_peak_integral_against_sum(u * x[0] * (dp(1) + dp(2)), np.arange(num_vertices), True)
 
     # Check custom packing
     if cell_type is mesh.CellType.prism:
@@ -1771,18 +1758,18 @@ def test_vertex_integral_rank_0(cell_type, ghost_mode, dtype):
         cell_vertex_pairs = np.append(cell_vertex_pairs, [c, *v_l])
 
     # a) With subdomain_data
-    check_vertex_integral_against_sum(
-        x[0] * ufl.dP(domain=msh, subdomain_data=[(1, cell_vertex_pairs)], subdomain_id=1),
+    check_peak_integral_against_sum(
+        x[0] * ufl.dp(domain=msh, subdomain_data=[(1, cell_vertex_pairs)], subdomain_id=1),
         np.arange(num_vertices),
     )
 
     # b) With create_form
     vertices = np.arange(num_vertices)
-    fem.compute_integration_domains(fem.IntegralType.exterior_facet, msh.topology, vertices)
-    subdomains = {fem.IntegralType.exterior_facet: [(0, cell_vertex_pairs)]}
+    fem.compute_integration_domains(fem.IntegralType.peak, msh.topology, vertices)
+    subdomains = {fem.IntegralType.peak: [(0, cell_vertex_pairs)]}
 
     compiled_form = fem.compile_form(
-        comm, x[0] * ufl.dP, form_compiler_options={"scalar_type": dtype}
+        comm, x[0] * ufl.dp, form_compiler_options={"scalar_type": dtype}
     )
     form = fem.create_form(compiled_form, [], msh, subdomains, {}, {}, [])
     expected_value_l = np.sum(msh.geometry.x[vertices, 0])
@@ -1793,9 +1780,6 @@ def test_vertex_integral_rank_0(cell_type, ghost_mode, dtype):
 @pytest.mark.parametrize(
     "cell_type",
     [
-        mesh.CellType.interval,
-        mesh.CellType.triangle,
-        mesh.CellType.quadrilateral,
         mesh.CellType.tetrahedron,
         # mesh.CellType.pyramid,
         mesh.CellType.prism,
@@ -1822,29 +1806,19 @@ def test_vertex_integral_rank_0(cell_type, ghost_mode, dtype):
         ),
     ],
 )
-def test_vertex_integral_rank_1(cell_type, ghost_mode, dtype):
+def test_peak_integral_rank_1(cell_type, ghost_mode, dtype):
     comm = MPI.COMM_WORLD
     rdtype = np.real(dtype(0)).dtype
 
-    msh = None
     cell_dim = mesh.cell_dim(cell_type)
-    if cell_dim == 1:
-        msh = mesh.create_unit_interval(comm, 4, ghost_mode=ghost_mode, dtype=rdtype)
-    elif cell_dim == 2:
-        msh = mesh.create_unit_square(
-            comm, 4, 4, cell_type=cell_type, ghost_mode=ghost_mode, dtype=rdtype
-        )
-    elif cell_dim == 3:
-        msh = mesh.create_unit_cube(
-            comm, 4, 4, 4, cell_type=cell_type, ghost_mode=ghost_mode, dtype=rdtype
-        )
-    else:
-        raise RuntimeError("Bad dimension")
+    msh = mesh.create_unit_cube(
+        comm, 4, 4, 4, cell_type=cell_type, ghost_mode=ghost_mode, dtype=rdtype
+    )
 
     vertex_map = msh.topology.index_map(0)
     num_vertices = vertex_map.size_local
 
-    def check_vertex_integral_against_sum(form, vertices, weighted=False):
+    def check_peak_integral_against_sum(form, vertices, weighted=False):
         """Weighting assumes the vertex integral to be weighted by a P1 function, each vertex value
         corresponding to its global index.
         """
@@ -1863,7 +1837,7 @@ def test_vertex_integral_rank_1(cell_type, ghost_mode, dtype):
     v = ufl.conj(ufl.TestFunction(V))
 
     # Full domain
-    check_vertex_integral_against_sum(x[0] * v * ufl.dP, np.arange(num_vertices))
+    check_peak_integral_against_sum(x[0] * v * ufl.dp, np.arange(num_vertices))
 
     # Split domain into left half of vertices (1) and right half of vertices (2)
     vertices_1 = mesh.locate_entities(msh, 0, lambda x: x[0] <= 0.5)
@@ -1876,11 +1850,11 @@ def test_vertex_integral_rank_1(cell_type, ghost_mode, dtype):
     vertices = np.arange(0, num_vertices, dtype=np.int32)
     meshtags = mesh.meshtags(msh, 0, vertices, tags)
 
-    dP = ufl.Measure("dP", domain=msh, subdomain_data=meshtags)
+    dp = ufl.Measure("dp", domain=msh, subdomain_data=meshtags)
 
-    check_vertex_integral_against_sum(x[0] * v * dP(1), vertices_1)
-    check_vertex_integral_against_sum(x[0] * v * dP(2), vertices_2)
-    check_vertex_integral_against_sum(x[0] * v * (dP(1) + dP(2)), np.arange(num_vertices))
+    check_peak_integral_against_sum(x[0] * v * dp(1), vertices_1)
+    check_peak_integral_against_sum(x[0] * v * dp(2), vertices_2)
+    check_peak_integral_against_sum(x[0] * v * (dp(1) + dp(2)), np.arange(num_vertices))
 
     V = fem.functionspace(msh, ("P", 1))
     u = fem.Function(V, dtype=dtype)
@@ -1889,10 +1863,10 @@ def test_vertex_integral_rank_1(cell_type, ghost_mode, dtype):
     vertices = np.arange(num_vertices + vertex_map.num_ghosts)
     u.x.array[vertex_to_dof[vertices]] = vertex_map.local_to_global(vertices)
 
-    check_vertex_integral_against_sum(u * x[0] * v * ufl.dP, np.arange(num_vertices), True)
-    check_vertex_integral_against_sum(u * x[0] * v * dP(1), vertices_1, True)
-    check_vertex_integral_against_sum(u * x[0] * v * dP(2), vertices_2, True)
-    check_vertex_integral_against_sum(u * x[0] * v * (dP(1) + dP(2)), np.arange(num_vertices), True)
+    check_peak_integral_against_sum(u * x[0] * v * ufl.dp, np.arange(num_vertices), True)
+    check_peak_integral_against_sum(u * x[0] * v * dp(1), vertices_1, True)
+    check_peak_integral_against_sum(u * x[0] * v * dp(2), vertices_2, True)
+    check_peak_integral_against_sum(u * x[0] * v * (dp(1) + dp(2)), np.arange(num_vertices), True)
 
     # Check custom packing
     if cell_type is mesh.CellType.prism:
@@ -1912,18 +1886,18 @@ def test_vertex_integral_rank_1(cell_type, ghost_mode, dtype):
 
     # a) With subdomain_data
     v = ufl.conj(ufl.TestFunction(V))
-    check_vertex_integral_against_sum(
-        x[0] * v * ufl.dP(domain=msh, subdomain_data=[(1, cell_vertex_pairs)], subdomain_id=1),
+    check_peak_integral_against_sum(
+        x[0] * v * ufl.dp(domain=msh, subdomain_data=[(1, cell_vertex_pairs)], subdomain_id=1),
         np.arange(num_vertices),
     )
 
     # b) With create_form
     vertices = np.arange(num_vertices)
-    fem.compute_integration_domains(fem.IntegralType.exterior_facet, msh.topology, vertices)
-    subdomains = {fem.IntegralType.exterior_facet: [(0, cell_vertex_pairs)]}
+    fem.compute_integration_domains(fem.IntegralType.peak, msh.topology, vertices)
+    subdomains = {fem.IntegralType.peak: [(0, cell_vertex_pairs)]}
 
     compiled_form = fem.compile_form(
-        comm, x[0] * v * ufl.dP, form_compiler_options={"scalar_type": dtype}
+        comm, x[0] * v * ufl.dp, form_compiler_options={"scalar_type": dtype}
     )
     form = fem.create_form(compiled_form, [V], msh, subdomains, {}, {}, [])
     expected_value_l = np.zeros(num_vertices, dtype=rdtype)
