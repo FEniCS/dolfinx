@@ -1913,58 +1913,6 @@ def test_peak_integral_rank_1(cell_type, ghost_mode, dtype):
     [
         mesh.CellType.triangle,
         mesh.CellType.quadrilateral,
-    ],
-)
-@pytest.mark.parametrize("ghost_mode", [mesh.GhostMode.none, mesh.GhostMode.shared_facet])
-@pytest.mark.parametrize(
-    "dtype",
-    [
-        np.float32,
-        np.float64,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-    ],
-)
-def test_ridge_integrals_rank1_2D(cell_type, ghost_mode, dtype) -> None:
-    comm = MPI.COMM_WORLD
-    rdtype = np.real(dtype(0)).dtype
-
-    msh = mesh.create_unit_square(
-        comm, 4, 4, cell_type=cell_type, ghost_mode=ghost_mode, dtype=rdtype
-    )
-    gdim = msh.geometry.dim
-    V = dolfinx.fem.functionspace(msh, ("Lagrange", 3))
-
-    x = ufl.SpatialCoordinate(msh)
-    u = ufl.TestFunction(V)
-
-    integrand = ufl.conj(u) * x[gdim - 1]
-    dr = ufl.Measure("dr", domain=msh)
-    F = dolfinx.fem.form(integrand * dr, dtype=dtype)
-    b = dolfinx.fem.assemble_vector(F)
-
-    dP = ufl.Measure("dP", domain=msh)
-    Fp = dolfinx.fem.form(integrand * dP, dtype=dtype)
-    b_p = dolfinx.fem.assemble_vector(Fp)
-    tol = np.finfo(rdtype).eps
-    np.testing.assert_allclose(b.array, b_p.array, atol=tol, rtol=tol)
-
-
-@pytest.mark.parametrize(
-    "cell_type",
-    [
-        mesh.CellType.triangle,
-        mesh.CellType.quadrilateral,
         mesh.CellType.tetrahedron,
         # mesh.CellType.pyramid,
         # mesh.CellType.prism,
