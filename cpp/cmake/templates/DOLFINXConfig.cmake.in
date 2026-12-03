@@ -74,12 +74,13 @@ endif()
 
 find_dependency(Basix CONFIG HINTS ${BASIX_PY_DIR})
 
-# HDF5
-if(NOT TARGET hdf5::hdf5)
-  set(HDF5_PREFER_PARALLEL TRUE)
-  find_dependency(HDF5 COMPONENTS C)
-  if(NOT (HDF5_IS_PARALLEL OR HDF5_PROVIDES_PARALLEL))
-    message(FATAL_ERROR "Found serial HDF5 build, MPI HDF5 build required")
+if("@HDF5_FOUND@")
+  if(NOT TARGET hdf5::hdf5)
+    set(HDF5_PREFER_PARALLEL TRUE)
+    find_dependency(HDF5 COMPONENTS C)
+    if(NOT (HDF5_IS_PARALLEL OR HDF5_PROVIDES_PARALLEL))
+      message(FATAL_ERROR "Found serial HDF5 build, MPI HDF5 build required")
+    endif()
   endif()
 endif()
 

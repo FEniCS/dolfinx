@@ -137,11 +137,14 @@ target_link_libraries(dolfinx PUBLIC MPI::MPI_CXX)
 
 target_link_libraries(dolfinx PUBLIC spdlog::spdlog)
 
-# HDF5
-target_link_libraries(dolfinx PUBLIC hdf5::hdf5)
-
 # ------------------------------------------------------------------------------
 # Optional packages
+
+# HDF5
+if(_DOLFINX_USE_HDF5 AND HDF5_FOUND)
+  target_link_libraries(dolfinx PUBLIC hdf5::hdf5)
+  target_compile_definitions(dolfinx PUBLIC HAS_HDF5)
+endif()
 
 # ADIOS2
 if(_DOLFINX_USE_ADIOS2 AND ADIOS2_FOUND)

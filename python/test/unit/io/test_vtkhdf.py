@@ -16,9 +16,15 @@ import basix
 import basix.ufl
 import dolfinx
 import ufl
+
+if not dolfinx.has_hdf5:
+    pytest.skip("DOLFINx built without HDF5 support", allow_module_level=True)
+
 from dolfinx.io.utils import _serendipity_coordinate_element
 from dolfinx.io.vtkhdf import read_mesh, write_cell_data, write_mesh, write_point_data
 from dolfinx.mesh import CellType, Mesh, create_unit_cube, create_unit_square
+
+pytestmark = pytest.mark.hdf5
 
 
 def test_read_write_vtkhdf_mesh2d(tempdir) -> None:
