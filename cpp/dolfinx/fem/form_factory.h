@@ -252,7 +252,6 @@ Form<T, U> create_form_factory(
   // Attach cell kernels
   bool needs_facet_permutations = false;
   {
-    std::vector<std::int32_t> default_cells;
     std::span<const int> ids(ufcx_forms[0].get().form_integral_ids
                                  + integral_offsets[cell],
                              num_integrals_type[cell]);
@@ -288,11 +287,11 @@ Form<T, U> create_form_factory(
         {
           // Default kernel, operates on all (owned) cells
           assert(topology->index_maps(tdim).at(form_idx));
-          default_cells.resize(
-              topology->index_maps(tdim).at(form_idx)->size_local(), 0);
-          std::iota(default_cells.begin(), default_cells.end(), 0);
+          std::vector<std::int32_t> cells(
+              topology->index_maps(tdim).at(form_idx)->size_local());
+          std::iota(cells.begin(), cells.end(), 0);
           integrals.insert({{IntegralType::cell, i, form_idx},
-                            {k, default_cells, active_coeffs}});
+                            {k, std::move(cells), active_coeffs}});
         }
         else if (sd != subdomains.end())
         {
