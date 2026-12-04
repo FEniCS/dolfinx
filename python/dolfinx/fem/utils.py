@@ -226,36 +226,43 @@ def compute_integration_domains(
     topology: dolfinx.mesh.Topology,
     entities: np.ndarray,
 ) -> npt.NDArray[np.int32]:
-    """Determine compute integration entities.
+    """Compute the integration data of a list of entities.
 
-    This function returns a list ``[(id, entities)]``. For cell
-    integrals ``entities`` are the cell indices. For exterior facet
-    integrals, ``entities`` is a list of ``(cell_index,
-    local_facet_index)`` pairs. For interior facet integrals,
-    ``entities`` is a list of ``(cell_index0, local_facet_index0,
-    cell_index1, local_facet_index1)``. ``id`` refers to the subdomain
-    id used in the definition of the integration measures of the
-    variational form.
+    For each owned entity in ``entities``, the data is
+
+    - ``IntegralType.cell``: the cell,
+    - ``IntegralType.interior_facet``: ``(cell0, local_facet0, cell1,
+      local_facet1)`` for the two cells of the facet,
+    - ``IntegralType.exterior_facet``, ``IntegralType.ridge`` and
+      ``IntegralType.vertex``: ``(cell, local_entity)`` for the first
+      cell of the entity.
+
+    Cell and entity indices are local to the process. ``local_facet``
+    and ``local_entity`` are the index of the entity among the entities
+    of the cell. Ghost entities are skipped, and for
+    ``IntegralType.interior_facet`` so are facets with one cell. The
+    data is typically passed as ``subdomains`` to
+    {py:func}`dolfinx.fem.create_form`.
 
     Note:
-        Owned mesh entities only are returned. Ghost entities are not
-        included.
+        Owned entities must precede ghost entities in ``entities``, e.g.
+        ``entities`` is sorted. This is checked in debug builds only.
 
     Note:
-        For facet integrals, the topology facet-to-cell and
-        cell-to-facet connectivity must be computed before calling this
-        function.
+        Except for cell integrals, the entity-to-cell and cell-to-entity
+        connectivity of ``topology`` must be computed before calling
+        this function.
 
     Args:
         integral_type: Integral type.
         topology: Mesh topology.
-        entities: List of mesh entities. For
-            ``integral_type==IntegralType.cell``, ``entities`` should be
-            cell indices. For other ``IntegralType``s, ``entities``
-            should be facet indices.
+        entities: Indices (local to the process) of the cells, facets,
+            ridges or vertices to integrate over, depending on
+            ``integral_type``.
 
     Returns:
-        List of integration entities.
+        Flattened integration data of the owned entities, in the order
+        of ``entities``.
     """
     return _compute_integration_domains(integral_type, topology._cpp_object, entities)
 
