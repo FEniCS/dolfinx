@@ -221,8 +221,8 @@ fem::compute_integration_domains(fem::IntegralType integral_type,
       {
         // Get the facet as a pair of (cell, local facet) pairs, one
         // for each cell
-        auto facets
-            = impl::get_cell_facet_pairs<2>(f, f_to_c->links(f), *c_to_f);
+        std::array<std::int32_t, 4> facets
+            = impl::get_cell_entity_pairs<2>(f, f_to_c->links(f), *c_to_f);
         entity_data.insert(entity_data.end(), facets.begin(), facets.end());
       }
       else if (interprocess_marker[f])
