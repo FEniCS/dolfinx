@@ -244,15 +244,6 @@ def compute_integration_domains(
     data is typically passed as ``subdomains`` to
     {py:func}`dolfinx.fem.create_form`.
 
-    Note:
-        Owned entities must precede ghost entities in ``entities``, e.g.
-        ``entities`` is sorted. This is checked in debug builds only.
-
-    Note:
-        Except for cell integrals, the entity-to-cell and cell-to-entity
-        connectivity of ``topology`` must be computed before calling
-        this function.
-
     Args:
         integral_type: Integral type.
         topology: Mesh topology.
@@ -263,6 +254,14 @@ def compute_integration_domains(
     Returns:
         Flattened integration data of the owned entities, in the order
         of ``entities``.
+
+    Raises:
+        RuntimeError: If the entity-to-cell or cell-to-entity
+            connectivity of ``topology`` has not been computed, for any
+            ``integral_type`` except ``IntegralType.cell``.
+        ValueError: For ``IntegralType.interior_facet``, if an owned
+            facet with one cell is shared with another process, i.e. the
+            mesh was not created with the shared-facet ghost mode.
     """
     return _compute_integration_domains(integral_type, topology._cpp_object, entities)
 

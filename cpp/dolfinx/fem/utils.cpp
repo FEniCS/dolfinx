@@ -23,7 +23,9 @@
 #include <dolfinx/mesh/Mesh.h>
 #include <dolfinx/mesh/Topology.h>
 #include <dolfinx/mesh/topologycomputation.h>
+#include <iterator>
 #include <memory>
+#include <ranges>
 #include <stdexcept>
 #include <string>
 #include <ufcx.h>
@@ -161,21 +163,12 @@ fem::compute_integration_domains(fem::IntegralType integral_type,
 
   const int dim = integral_entity_dim(integral_type, tdim);
 
-  {
-    // Create span of the owned entities (leaves off any ghosts)
-    assert(topology.index_map(dim));
-    const std::int32_t num_owned = topology.index_map(dim)->size_local();
-#ifndef NDEBUG
-    if (!std::ranges::is_partitioned(entities, [num_owned](std::int32_t e)
-                                     { return e < num_owned; }))
-    {
-      throw std::invalid_argument(
-          "Owned entities must precede ghost entities.");
-    }
-#endif
-    auto it1 = std::ranges::lower_bound(entities, num_owned);
-    entities = entities.first(std::ranges::distance(entities.begin(), it1));
-  }
+  // Owned entities, in the order of `entities`
+  assert(topology.index_map(dim));
+  const std::int32_t num_owned = topology.index_map(dim)->size_local();
+  auto owned = entities
+               | std::views::filter([num_owned](std::int32_t e)
+                                    { return e < num_owned; });
 
   auto get_connectivities = [tdim, &topology](int entity_dim)
       -> std::pair<std::shared_ptr<const graph::AdjacencyList<int>>,
@@ -206,7 +199,7 @@ fem::compute_integration_domains(fem::IntegralType integral_type,
   {
   case IntegralType::cell:
   {
-    entity_data.insert(entity_data.begin(), entities.begin(), entities.end());
+    std::ranges::copy(owned, std::back_inserter(entity_data));
     break;
   }
   case IntegralType::interior_facet:
@@ -223,7 +216,7 @@ fem::compute_integration_domains(fem::IntegralType integral_type,
         0);
     std::ranges::for_each(interprocess_facets, [&interprocess_marker](auto f)
                           { interprocess_marker[f] = 1; });
-    for (auto f : entities)
+    for (std::int32_t f : owned)
     {
       if (f_to_c->num_links(f) == 2)
       {
@@ -247,7 +240,7 @@ fem::compute_integration_domains(fem::IntegralType integral_type,
   case IntegralType::ridge:
   {
     auto [e_to_c, c_to_e] = get_connectivities(dim);
-    for (auto entity : entities)
+    for (std::int32_t entity : owned)
     {
       // Integrate from the first cell of the entity
       std::array<std::int32_t, 2> pair = impl::get_cell_entity_pairs<1>(

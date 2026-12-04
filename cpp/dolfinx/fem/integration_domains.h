@@ -79,11 +79,6 @@ get_cell_entity_pairs(std::int32_t e, std::span<const std::int32_t> cells,
 /// so are facets with one cell. The data is typically passed to
 /// fem::create_form.
 ///
-/// @pre Owned entities precede ghost entities in `entities`, e.g.
-/// `entities` is sorted. Checked in debug builds only.
-/// @pre Except for cell integrals, the entity-to-cell and
-/// cell-to-entity connectivity of `topology` has been computed.
-///
 /// @param[in] integral_type Integral type.
 /// @param[in] topology Mesh topology.
 /// @param[in] entities Indices (local to the process) of the cells,
@@ -91,6 +86,9 @@ get_cell_entity_pairs(std::int32_t e, std::span<const std::int32_t> cells,
 /// `integral_type`.
 /// @return Flattened integration data of the owned entities, in the
 /// order of `entities`.
+/// @throws std::runtime_error If the entity-to-cell or cell-to-entity
+/// connectivity of `topology` has not been computed, for any
+/// `integral_type` except `IntegralType::cell`.
 /// @throws std::invalid_argument For `IntegralType::interior_facet`, if
 /// an owned facet with one cell is shared with another process, i.e.
 /// the mesh was not created with the shared-facet ghost mode.

@@ -207,6 +207,15 @@ Form<T, U> create_form_factory(
   for (std::size_t i = 0; i < num_integrals_type.size(); ++i)
     num_integrals_type[i] = integral_offsets[i + 1] - integral_offsets[i];
 
+  if (topology->entity_types(tdim).size() > 1
+      and (num_integrals_type[exterior_facet] > 0
+           or num_integrals_type[interior_facet] > 0
+           or num_integrals_type[vertex] > 0 or num_integrals_type[ridge] > 0))
+  {
+    throw std::invalid_argument(
+        "Only cell integrals are supported on mixed-topology meshes.");
+  }
+
   // Create vertices, if required
   if (num_integrals_type[vertex] > 0)
   {
