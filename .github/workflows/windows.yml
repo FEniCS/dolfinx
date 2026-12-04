@@ -125,7 +125,7 @@ jobs:
           cmake --build build-dir --config Release
           cmake --install build-dir --config Release --prefix D:/a/dolfinx/ufcx-install
 
-      - uses: mpi4py/setup-mpi@v1.4.4
+      - uses: mpi4py/setup-mpi@v1.4.5
         with:
           mpi: "intelmpi"
 
