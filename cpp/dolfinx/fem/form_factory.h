@@ -317,7 +317,6 @@ Form<T, U> create_form_factory(
 
   // Attach interior facet kernels
   {
-    std::vector<std::int32_t> default_facets_int;
     std::span<const int> ids(ufcx_forms[0].get().form_integral_ids
                                  + integral_offsets[interior_facet],
                              num_integrals_type[interior_facet]);
@@ -325,22 +324,6 @@ Form<T, U> create_form_factory(
     for (std::size_t form_idx = 0; form_idx < ufcx_forms.size(); ++form_idx)
     {
       const ufcx_form& ufcx_form = ufcx_forms[form_idx];
-
-      // Create indicator for interprocess facets
-      std::vector<std::int8_t> interprocess_marker;
-      if (num_integrals_type[interior_facet] > 0)
-      {
-        assert(topology->index_map(tdim - 1));
-        const std::vector<std::int32_t>& interprocess_facets
-            = topology->interprocess_facets();
-        std::int32_t num_facets = topology->index_map(tdim - 1)->size_local()
-                                  + topology->index_map(tdim - 1)->num_ghosts();
-        interprocess_marker.resize(num_facets, 0);
-        std::ranges::for_each(interprocess_facets,
-                              [&interprocess_marker](auto f)
-                              { interprocess_marker[f] = 1; });
-      }
-
       for (int i = 0; i < num_integrals_type[interior_facet]; ++i)
       {
         const int id = ids[i];
@@ -359,36 +342,19 @@ Form<T, U> create_form_factory(
         impl::kernel_t<T, U> k = impl::extract_kernel<T, U>(integral);
         assert(k);
 
-        // Build list of entities to assembler over
-        auto f_to_c = topology->connectivity(tdim - 1, tdim);
-        assert(f_to_c);
-        auto c_to_f = topology->connectivity(tdim, tdim - 1);
-        assert(c_to_f);
         if (id == -1)
         {
           // Default kernel, operates on all (owned) interior facets
           assert(topology->index_map(tdim - 1));
-          std::int32_t num_facets = topology->index_map(tdim - 1)->size_local();
-          default_facets_int.reserve(4 * num_facets);
-          for (std::int32_t f = 0; f < num_facets; ++f)
-          {
-            if (f_to_c->num_links(f) == 2)
-            {
-              std::array<std::int32_t, 4> pairs
-                  = impl::get_cell_facet_pairs<2>(f, f_to_c->links(f), *c_to_f);
-              default_facets_int.insert(default_facets_int.end(), pairs.begin(),
-                                        pairs.end());
-            }
-            else if (interprocess_marker[f])
-            {
-              throw std::runtime_error(
-                  "Cannot compute interior facet integral over interprocess "
-                  "facet. Please use ghost mode shared facet when creating the "
-                  "mesh");
-            }
-          }
-          integrals.insert({{IntegralType::interior_facet, i, form_idx},
-                            {k, default_facets_int, active_coeffs}});
+          std::vector<std::int32_t> facets(
+              topology->index_map(tdim - 1)->size_local());
+          std::iota(facets.begin(), facets.end(), 0);
+          integrals.insert(
+              {{IntegralType::interior_facet, i, form_idx},
+               {k,
+                compute_integration_domains(IntegralType::interior_facet,
+                                            *topology, facets),
+                active_coeffs}});
         }
         else if (sd != subdomains.end())
         {
@@ -437,8 +403,6 @@ Form<T, U> create_form_factory(
         }
       };
 
-      std::vector<std::int32_t> default_entities_ext;
-
       std::span<const int> ids(ufcx_forms[0].get().form_integral_ids
                                    + integral_offsets[(std::int8_t)itg_type],
                                num_integrals_type[(std::int8_t)itg_type]);
@@ -464,27 +428,16 @@ Form<T, U> create_form_factory(
 
           impl::kernel_t<T, U> k = impl::extract_kernel<T, U>(integral);
 
-          // Build list of entities to assembler over
-          auto e_to_c = topology->connectivity(dim, tdim);
-          assert(e_to_c);
-          auto c_to_e = topology->connectivity(tdim, dim);
-          assert(c_to_e);
           if (id == -1)
           {
-            std::vector default_entities
-                = get_default_integration_entities(*topology, itg_type);
-            // Default kernel
-            default_entities_ext.reserve(2 * default_entities.size());
-            for (std::int32_t e : default_entities)
-            {
-              // There will only be one pair for an exterior facet integral
-              std::array<std::int32_t, 2> pair = impl::get_cell_entity_pairs<1>(
-                  e, e_to_c->links(e), *c_to_e);
-              default_entities_ext.insert(default_entities_ext.end(),
-                                          pair.begin(), pair.end());
-            }
-            integrals.insert({{itg_type, i, form_idx},
-                              {k, default_entities_ext, active_coeffs}});
+            // Default kernel, operates on all (owned) entities
+            integrals.insert(
+                {{itg_type, i, form_idx},
+                 {k,
+                  compute_integration_domains(
+                      itg_type, *topology,
+                      get_default_integration_entities(*topology, itg_type)),
+                  active_coeffs}});
           }
           else if (sd != subdomains.end())
           {
