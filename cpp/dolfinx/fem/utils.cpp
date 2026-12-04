@@ -164,8 +164,16 @@ fem::compute_integration_domains(fem::IntegralType integral_type,
   {
     // Create span of the owned entities (leaves off any ghosts)
     assert(topology.index_map(dim));
-    auto it1 = std::ranges::lower_bound(entities,
-                                        topology.index_map(dim)->size_local());
+    const std::int32_t num_owned = topology.index_map(dim)->size_local();
+#ifndef NDEBUG
+    if (!std::ranges::is_partitioned(entities, [num_owned](std::int32_t e)
+                                     { return e < num_owned; }))
+    {
+      throw std::invalid_argument(
+          "Owned entities must precede ghost entities.");
+    }
+#endif
+    auto it1 = std::ranges::lower_bound(entities, num_owned);
     entities = entities.first(std::ranges::distance(entities.begin(), it1));
   }
 
@@ -229,7 +237,7 @@ fem::compute_integration_domains(fem::IntegralType integral_type,
       {
         throw std::invalid_argument(
             "Cannot compute interior facet integral over interprocess facet. "
-            "Use \"shared facet\"  ghost mode when creating the mesh.");
+            "Use \"shared facet\" ghost mode when creating the mesh.");
       }
     }
     break;
@@ -241,8 +249,9 @@ fem::compute_integration_domains(fem::IntegralType integral_type,
     auto [e_to_c, c_to_e] = get_connectivities(dim);
     for (auto entity : entities)
     {
+      // Integrate from the first cell of the entity
       std::array<std::int32_t, 2> pair = impl::get_cell_entity_pairs<1>(
-          entity, e_to_c->links(entity), *c_to_e);
+          entity, e_to_c->links(entity).first(1), *c_to_e);
       entity_data.insert(entity_data.end(), pair.begin(), pair.end());
     }
     break;

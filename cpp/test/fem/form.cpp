@@ -29,6 +29,7 @@
 #include <dolfinx/mesh/types.h>
 #include <dolfinx/mesh/utils.h>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -248,7 +249,7 @@ TEST_CASE("Form with several default kernels of one integral type",
 
   // Copy the form, with each kernel twice and the id -1 for both
   const ufcx_form& form = *form_expr_M_entities;
-  constexpr int num_types = 5;
+  constexpr int num_types = ufcx_integral_type::ridge + 1;
   std::vector<ufcx_integral*> kernels;
   std::vector<int> ids;
   std::array<int, num_types + 1> offsets{0};
@@ -285,5 +286,6 @@ TEST_CASE("Form with several default kernels of one integral type",
 
   const double m = fem::assemble_scalar(M);
   CHECK_THAT(fem::assemble_scalar(M2),
-             Catch::Matchers::WithinRel(2 * m, 1e-12));
+             Catch::Matchers::WithinRel(
+                 2 * m, 10 * std::numeric_limits<double>::epsilon()));
 }
