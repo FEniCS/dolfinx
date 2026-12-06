@@ -29,6 +29,13 @@ from dolfinx.mesh import (
 
 
 @pytest.mark.parametrize(
+    "dtype",
+    [
+        np.float32,
+        np.float64,
+    ],
+)
+@pytest.mark.parametrize(
     "operator",
     [ufl.jump, ufl.avg, lambda u: u("+"), lambda u: u("-"), lambda u: ufl.grad(u("+"))],
     ids=["jump", "average", "positive", "negative", "nested"],
@@ -37,9 +44,11 @@ from dolfinx.mesh import (
 def test_restricted_expression(operator, entity_dim):
     """Reject expressions requiring cell restrictions before kernel compilation."""
     mesh = create_unit_square(MPI.COMM_WORLD, 2, 2)
-    V = functionspace(mesh, ("CR", 1))
-    V_dg = functionspace(mesh, basix.ufl.element("CR", mesh.basix_cell(), 1, discontinuous=True))
-    u = Function(V_dg)
+    el = basix.ufl.element("CR", mesh.basix_cell(), 1, dtype=dtype)
+    V = functionspace(mesh, el)
+    el_dg = basix.ufl.element("CR", mesh.basix_cell(), 1, discontinuous=True, dtype=dtype)
+    V_dg = functionspace(mesh, el_dg)
+    u = Function(V_dg, dtype=dtype)
     points = V.element.interpolation_points if entity_dim == 2 else np.array([[0.5]])
     with pytest.raises(ValueError, match="Expressions with restrictions are not supported"):
         Expression(operator(u), points)
