@@ -182,6 +182,20 @@ hyperelasticity demo has a full example of use.
 Python users should use {py:class}`dolfinx.fem.petsc.NonlinearProblem`, which
 works with petsc4py's SNES interface directly.
 
+### HDF5 is now an optional dependency
+
+**Authors**: [Paul T. Kühner](https://github.com/schnellerhase)
+
+HDF5 is no longer required to build DOLFINx. It is found and used by
+default, and can be required or disabled with the CMake switch
+`DOLFINX_ENABLE_HDF5` (`AUTO`, `ON` or `OFF`), like the other optional
+packages. Without HDF5, `dolfinx::io::XDMFFile`, `dolfinx::io::VTKHDF`
+and `dolfinx::io::hdf5` are not compiled (the `HAS_HDF5` macro is not
+defined), and `dolfinx.io.XDMFFile` and `dolfinx.io.vtkhdf` are not
+available from Python. `dolfinx.has_hdf5` reports whether the build has
+HDF5, and the Python tests that need it carry the `hdf5` pytest marker
+and can be deselected with `-m "not hdf5"`.
+
 ### `transfer_meshtags_to_submesh` argument order change
 
 {py:func}`dolfinx.mesh.transfer_meshtags_to_submesh` now takes its
