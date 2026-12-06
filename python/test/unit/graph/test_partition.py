@@ -185,8 +185,8 @@ def test_geometric_callback() -> None:
 @pytest.mark.parametrize("on_root", [True, False])
 def test_parmetis_graph_without_edges(factory_name, on_root) -> None:
     """ParMETIS partitions a graph without edges, also when only rank 0 holds nodes."""
-
     factory = getattr(graph, factory_name, None)
+
     if factory is None:
         pytest.skip(f"DOLFINx built without {factory_name}")
     comm = MPI.COMM_WORLD
