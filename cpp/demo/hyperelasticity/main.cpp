@@ -80,9 +80,9 @@
 // The `solve_hyperelasticity` function, called from `main`, performs
 // the following steps:
 //
-// 1. Create a tetrahedral mesh of $\Omega$ with $10 \times 10 \times 10$
-//    cubes each divided into tetrahedra, and a vector-valued linear
-//    Lagrange space on it (`create_mesh`, `create_function_space`).
+// 1. Create a mesh of $\Omega$ with $N \times N \times N$ cubes, each
+//    divided into tetrahedra, and a vector-valued linear Lagrange space
+//    on it. $N$ is set in `main`.
 // 2. Create the residual and Jacobian forms, which depend on the
 //    displacement $u$.
 // 3. Create the Dirichlet boundary conditions, interpolating the
@@ -90,14 +90,16 @@
 //    (`create_rotation`, `create_boundary_conditions`).
 // 4. Create a `dolfinx::nls::petsc::SNESSolver` with callbacks
 //    that assemble the residual and Jacobian, configure it through the
-//    PETSc options database, and solve.
+//    PETSc options database, and solve (`solve_newton`).
 // 5. Interpolate the Cauchy stress expression into a piecewise constant
 //    tensor-valued space, and write the displacement and stress to file
 //    (`post_process`).
 
 #include "hyperelasticity.h"
+#include <array>
 #include <basix/finite-element.h>
 #include <cmath>
+#include <cstdint>
 #include <dolfinx.h>
 #include <dolfinx/common/log.h>
 #include <dolfinx/common/petsc.h>
@@ -110,6 +112,7 @@
 #include <dolfinx/nls/SNESSolver.h>
 #include <format>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <petscmat.h>
@@ -117,64 +120,46 @@
 #include <petscsys.h>
 #include <petscsystypes.h>
 #include <petscvec.h>
+#include <span>
 #include <stdexcept>
 
 using namespace dolfinx;
 using T = PetscScalar;
 using U = typename dolfinx::scalar_value_t<T>;
 
-std::shared_ptr<mesh::Mesh<U>> create_mesh()
-{
-  return std::make_shared<mesh::Mesh<U>>(mesh::create_box<U>(
-      MPI_COMM_WORLD, {{{0.0, 0.0, 0.0}, {1.0, 1.0, 1.0}}}, {10, 10, 10},
-      mesh::CellType::tetrahedron, graph::partition_graph));
-}
-
-std::shared_ptr<fem::FunctionSpace<U>>
-create_function_space(const std::shared_ptr<mesh::Mesh<U>>& mesh)
-{
-  auto element = basix::create_element<U>(
-      basix::element::family::P, basix::cell::type::tetrahedron, 1,
-      basix::element::lagrange_variant::unset,
-      basix::element::dpc_variant::unset, false);
-
-  return std::make_shared<fem::FunctionSpace<U>>(fem::create_functionspace<U>(
-      mesh, std::make_shared<fem::FiniteElement<U>>(
-                element, mesh->geometry().dim(), std::vector<std::size_t>{3})));
-}
-
-// Prescribed displacement on the face x = 1: 0.005 times the
-// displacement of a rotation about the face centre
+/// @brief Create the displacement of a scaled rotation in the y-z
+/// plane.
+///
+/// The displacement at each point is `scale` times the displacement
+/// that rotates the point by the angle `theta` about the axis parallel
+/// to the x-axis through `centre`.
+///
+/// @param[in] V Vector-valued function space for the displacement.
+/// @param[in] scale Factor applied to the rotation displacement.
+/// @param[in] centre (y, z) coordinates of the axis of rotation.
+/// @param[in] theta Angle of rotation in radians.
+/// @return Displacement interpolated into `V`.
 std::shared_ptr<fem::Function<T>>
-create_rotation(const std::shared_ptr<fem::FunctionSpace<U>>& V)
+create_rotation(const std::shared_ptr<fem::FunctionSpace<U>>& V, U scale,
+                std::array<U, 2> centre, U theta)
 {
+  const U cos_theta = std::cos(theta);
+  const U sin_theta = std::sin(theta);
   auto u_rotation = std::make_shared<fem::Function<T>>(V);
   u_rotation->interpolate(
-      [](auto x) -> std::pair<std::vector<T>, std::vector<std::size_t>>
+      [&scale, &centre, &cos_theta, &sin_theta](
+          auto x) -> std::pair<std::vector<T>, std::vector<std::size_t>>
       {
-        constexpr U scale = 0.005;
-
-        // Center of rotation
-        constexpr U x1_c = 0.5;
-        constexpr U x2_c = 0.5;
-
-        // Large angle of rotation (60 degrees)
-        constexpr U theta = std::numbers::pi / 3;
-
-        // New coordinates
         std::vector<U> fdata(3 * x.extent(1), 0);
         md::mdspan<U, md::extents<std::size_t, 3, md::dynamic_extent>> f(
             fdata.data(), 3, x.extent(1));
         for (std::size_t p = 0; p < x.extent(1); ++p)
         {
-          U x1 = x(1, p);
-          U x2 = x(2, p);
-          f(1, p) = scale
-                    * (x1_c + (x1 - x1_c) * std::cos(theta)
-                       - (x2 - x2_c) * std::sin(theta) - x1);
-          f(2, p) = scale
-                    * (x2_c + (x1 - x1_c) * std::sin(theta)
-                       + (x2 - x2_c) * std::cos(theta) - x2);
+          // Position relative to the centre of rotation
+          const U y = x(1, p) - centre[0];
+          const U z = x(2, p) - centre[1];
+          f(1, p) = scale * (y * cos_theta - z * sin_theta - y);
+          f(2, p) = scale * (y * sin_theta + z * cos_theta - z);
         }
 
         return {std::move(fdata), std::vector<std::size_t>{3, x.extent(1)}};
@@ -183,6 +168,13 @@ create_rotation(const std::shared_ptr<fem::FunctionSpace<U>>& V)
   return u_rotation;
 }
 
+/// @brief Create the Dirichlet boundary conditions on the faces x = 0
+/// and x = 1 of the unit cube.
+///
+/// @param[in] V Function space of the displacement.
+/// @param[in] u_rotation Displacement prescribed on the face x = 1.
+/// @return Boundary conditions for zero displacement on the face x = 0
+/// and `u_rotation` on the face x = 1.
 std::vector<fem::DirichletBC<T>>
 create_boundary_conditions(const std::shared_ptr<fem::FunctionSpace<U>>& V,
                            const std::shared_ptr<fem::Function<T>>& u_rotation)
@@ -191,7 +183,7 @@ create_boundary_conditions(const std::shared_ptr<fem::FunctionSpace<U>>& V,
       *V,
       [](auto x)
       {
-        constexpr U eps = 1.0e-6;
+        constexpr U eps = 100 * std::numeric_limits<U>::epsilon();
         std::vector<std::int8_t> marker(x.extent(1), false);
         for (std::size_t p = 0; p < x.extent(1); ++p)
         {
@@ -204,7 +196,7 @@ create_boundary_conditions(const std::shared_ptr<fem::FunctionSpace<U>>& V,
       *V,
       [](auto x)
       {
-        constexpr U eps = 1.0e-6;
+        constexpr U eps = 100 * std::numeric_limits<U>::epsilon();
         std::vector<std::int8_t> marker(x.extent(1), false);
         for (std::size_t p = 0; p < x.extent(1); ++p)
         {
@@ -221,6 +213,15 @@ create_boundary_conditions(const std::shared_ptr<fem::FunctionSpace<U>>& V,
   return bcs;
 }
 
+/// @brief Compute the Cauchy stress and write it and the displacement
+/// to file.
+///
+/// The displacement is written to `u.pvd`. The Cauchy stress is
+/// interpolated into a piecewise constant tensor-valued space and, if
+/// DOLFINx is built with HDF5, written to `sigma.xdmf`.
+///
+/// @param[in] mesh Mesh on which `u` is defined.
+/// @param[in] u Displacement.
 void post_process(const std::shared_ptr<mesh::Mesh<U>>& mesh,
                   const std::shared_ptr<fem::Function<T>>& u)
 {
@@ -256,30 +257,21 @@ void post_process(const std::shared_ptr<mesh::Mesh<U>>& mesh,
 #endif
 }
 
-void solve_hyperelasticity()
+/// @brief Solve the nonlinear problem L(u; v) = 0 for all v by Newton's
+/// method.
+///
+/// Each Newton update is computed with a direct LU solver. The number
+/// of Newton and linear solver iterations is printed.
+///
+/// @param[in] L Residual form, which depends on `u`.
+/// @param[in] a Jacobian of `L` with respect to `u`.
+/// @param[in] bcs Dirichlet boundary conditions.
+/// @param[in,out] u On entry, the initial guess; on exit, the solution.
+/// @throws std::runtime_error if Newton's method fails to converge.
+void solve_newton(const fem::Form<T>& L, const fem::Form<T>& a,
+                  std::span<const fem::DirichletBC<T>> bcs, fem::Function<T>& u)
 {
-  // Create mesh and define function space
-  auto mesh = create_mesh();
-  auto V = create_function_space(mesh);
-
-  // Body force and traction (zero)
-  auto B = std::make_shared<fem::Constant<T>>(std::vector<T>{0, 0, 0});
-  auto traction = std::make_shared<fem::Constant<T>>(std::vector<T>{0, 0, 0});
-
-  // Define the solution function and the residual (L) and Jacobian
-  // (a) forms
-  auto u = std::make_shared<fem::Function<T>>(V);
-  fem::Form<T> a
-      = fem::create_form<T>(*form_hyperelasticity_J_form, {V, V}, {{"u", u}},
-                            {{"B", B}, {"T", traction}}, {}, {});
-  fem::Form<T> L
-      = fem::create_form<T>(*form_hyperelasticity_F_form, {V}, {{"u", u}},
-                            {{"B", B}, {"T", traction}}, {}, {});
-
-  auto u_rotation = create_rotation(V);
-
-  // Create Dirichlet boundary conditions
-  auto bcs = create_boundary_conditions(V, u_rotation);
+  const fem::FunctionSpace<U>& V = *u.function_space();
 
   // `A_layout` and `b_layout` set the layout of the Jacobian and
   // residual that the solver works with. `u_vec` shares data with the
@@ -287,10 +279,10 @@ void solve_hyperelasticity()
   // to the solve and the solution on return.
   la::petsc::Matrix A_layout(fem::petsc::create_matrix(a, "aij"), false);
   la::petsc::Vector b_layout(
-      la::petsc::create_vector(*V->dofmap()->index_map,
-                               V->dofmap()->index_map_bs()),
+      la::petsc::create_vector(*V.dofmap()->index_map,
+                               V.dofmap()->index_map_bs()),
       false);
-  la::petsc::Vector u_vec(la::petsc::create_vector_wrap(*u->x()), false);
+  la::petsc::Vector u_vec(la::petsc::create_vector_wrap(*u.x()), false);
   std::vector<std::reference_wrapper<const fem::DirichletBC<T>>> bcs_ref(
       bcs.begin(), bcs.end());
 
@@ -299,13 +291,13 @@ void solve_hyperelasticity()
   // it is passed, which may or may not be `b_layout.vec()` or
   // `A_layout.mat()`: a line search, for instance, evaluates the
   // residual in a work vector duplicated from `b_layout.vec()`.
-  nls::petsc::SNESSolver solver(mesh->comm());
+  nls::petsc::SNESSolver solver(V.mesh()->comm());
   solver.set_F([&L, &a, &bcs_ref, &u](const Vec x, Vec b)
-               { fem::petsc::assemble_residual(x, b, L, a, bcs_ref, *u); },
+               { fem::petsc::assemble_residual(x, b, L, a, bcs_ref, u); },
                b_layout.vec());
   solver.set_J(
       [&a, &bcs_ref, &u](const Vec x, Mat Jmat, Mat)
-      { fem::petsc::assemble_jacobian(x, Jmat, nullptr, a, bcs_ref, *u); },
+      { fem::petsc::assemble_jacobian(x, Jmat, nullptr, a, bcs_ref, u); },
       A_layout.mat());
 
   // Begin configuring the solver through the PETSc options database.  The
@@ -340,6 +332,58 @@ void solve_hyperelasticity()
                        "SNESGetLinearSolveIterations");
   std::cout << "Number of Newton iterations: " << niter << std::endl;
   std::cout << "Number of linear solver iterations: " << lin_iter << std::endl;
+}
+
+/// @brief Solve the hyperelasticity problem on the unit cube and write
+/// the displacement and Cauchy stress to file.
+///
+/// The face x = 1 is displaced by `scale` times the displacement of a
+/// rotation by the angle `theta` about the axis parallel to the x-axis
+/// through `centre`.
+///
+/// @param[in] n Number of cubes in each direction, each divided into
+/// tetrahedra.
+/// @param[in] scale Factor applied to the rotation displacement.
+/// @param[in] centre (y, z) coordinates of the axis of rotation.
+/// @param[in] theta Angle of rotation in radians.
+/// @note All PETSc objects are created within this function, so that
+/// they are destroyed before `main` calls `PetscFinalize`.
+void solve_hyperelasticity(std::int64_t n, U scale, std::array<U, 2> centre,
+                           U theta)
+{
+  // Create mesh and define function space
+  auto mesh = std::make_shared<mesh::Mesh<U>>(mesh::create_box<U>(
+      MPI_COMM_WORLD, {{{0.0, 0.0, 0.0}, {1.0, 1.0, 1.0}}}, {n, n, n},
+      mesh::CellType::tetrahedron, graph::partition_graph));
+  basix::FiniteElement element = basix::create_element<U>(
+      basix::element::family::P,
+      mesh::cell_type_to_basix_type(mesh->topology()->cell_type()), 1,
+      basix::element::lagrange_variant::unset,
+      basix::element::dpc_variant::unset, false);
+  auto V = std::make_shared<fem::FunctionSpace<U>>(fem::create_functionspace<U>(
+      mesh, std::make_shared<fem::FiniteElement<U>>(
+                element, mesh->geometry().dim(), std::vector<std::size_t>{3})));
+
+  // Body force and traction (zero)
+  auto B = std::make_shared<fem::Constant<T>>(std::vector<T>{0, 0, 0});
+  auto traction = std::make_shared<fem::Constant<T>>(std::vector<T>{0, 0, 0});
+
+  // Define the solution function and the residual (L) and Jacobian
+  // (a) forms
+  auto u = std::make_shared<fem::Function<T>>(V);
+  fem::Form<T> a
+      = fem::create_form<T>(*form_hyperelasticity_J_form, {V, V}, {{"u", u}},
+                            {{"B", B}, {"T", traction}}, {}, {});
+  fem::Form<T> L
+      = fem::create_form<T>(*form_hyperelasticity_F_form, {V}, {{"u", u}},
+                            {{"B", B}, {"T", traction}}, {}, {});
+
+  auto u_rotation = create_rotation(V, scale, centre, theta);
+
+  // Create Dirichlet boundary conditions
+  auto bcs = create_boundary_conditions(V, u_rotation);
+
+  solve_newton(L, a, bcs, *u);
 
   post_process(mesh, u);
 }
@@ -356,7 +400,15 @@ int main(int argc, char* argv[])
       = std::format("[%Y-%m-%d %H:%M:%S.%e] [RANK {}] [%l] %v", mpi_rank);
   spdlog::set_pattern(fmt);
 
-  solve_hyperelasticity();
+  // Number of cubes in each direction
+  constexpr std::int64_t n = 10;
+
+  // Displace the face x = 1 by 0.005 times a 60 degree rotation about
+  // its centre
+  constexpr U scale = 0.005;
+  constexpr std::array<U, 2> centre = {0.5, 0.5};
+  constexpr U theta = std::numbers::pi_v<U> / 3;
+  solve_hyperelasticity(n, scale, centre, theta);
 
   common::petsc::check(PetscFinalize(), "PetscFinalize");
   return 0;
