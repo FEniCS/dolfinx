@@ -314,10 +314,12 @@ int main(int argc, char* argv[])
     io::VTKFile file_u(mesh->comm(), "u.pvd", "w");
     file_u.write<T>({*u}, 0);
 
+#ifdef HAS_HDF5
     // Save Cauchy stress in XDMF format
     io::XDMFFile file_sigma(mesh->comm(), "sigma.xdmf", "w");
     file_sigma.write_mesh(*mesh);
     file_sigma.write_function(sigma, 0);
+#endif
   }
 
   common::petsc::check(PetscFinalize(), "PetscFinalize");

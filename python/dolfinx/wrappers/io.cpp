@@ -16,7 +16,6 @@
 #include <dolfinx/io/cells.h>
 #include <dolfinx/io/utils.h>
 #include <dolfinx/io/vtk_utils.h>
-#include <dolfinx/io/xdmf_utils.h>
 #include <filesystem>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
@@ -70,6 +69,7 @@ void io(nb::module_& m)
       "Extract the mesh topology with VTK ordering using "
       "geometry indices");
 
+#ifdef HAS_HDF5
   m.def("write_vtkhdf_mesh", &dolfinx::io::VTKHDF::write_mesh<double>,
         nb::arg("filename"), nb::arg("mesh"));
   m.def("write_vtkhdf_mesh", &dolfinx::io::VTKHDF::write_mesh<float>,
@@ -100,6 +100,7 @@ void io(nb::module_& m)
       },
       nb::arg("comm"), nb::arg("filename"), nb::arg("gdim"),
       nb::arg("max_facet_to_cell_links").none(), nb::arg("num_threads"));
+#endif
 
   // dolfinx::io::cell permutation functions
   m.def(
@@ -123,6 +124,7 @@ void io(nb::module_& m)
       nb::arg("type"), nb::arg("num_nodes"),
       "Permutation array to map from Gmsh to DOLFINx node ordering");
 
+#ifdef HAS_HDF5
   // dolfinx::io::XDMFFile
   nb::class_<dolfinx::io::XDMFFile> xdmf_file(m, "XDMFFile");
 
@@ -191,6 +193,7 @@ void io(nb::module_& m)
   declare_xdmf_scalar_fn<double, double>(xdmf_file);
   declare_xdmf_scalar_fn<std::complex<float>, float>(xdmf_file);
   declare_xdmf_scalar_fn<std::complex<double>, double>(xdmf_file);
+#endif
 
   // dolfinx::io::VTKFile
   nb::class_<dolfinx::io::VTKFile> vtk_file(m, "VTKFile");
