@@ -113,6 +113,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Developer \
             -DBUILD_TESTING=true \
             -DDOLFINX_BUILD_DEMOS=true \
+            -DDOLFINX_ENABLE_HDF5=true \
             -DDOLFINX_ENABLE_SCOTCH=true \
             -DDOLFINX_ENABLE_PARMETIS=true \
             -DDOLFINX_ENABLE_KAHIP=true \
