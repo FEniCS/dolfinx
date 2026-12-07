@@ -778,6 +778,9 @@ mesh::build_local_dual_graph(
         // Compare only the vertex columns (`max_vertices_per_facet` of
         // the `shape1` columns) -- the trailing column is the attached
         // cell index, which the matching step below never compares on.
+        // Ties are broken by facet index to match the (stable) sort
+        // used for one thread, since the order of the cells sharing a
+        // facet determines which of them are linked in step 4.
         [facets = std::cref(facets), max_vertices_per_facet](auto f0, auto f1)
         {
           for (int col = 0; col < max_vertices_per_facet; ++col)
@@ -787,7 +790,7 @@ mesh::build_local_dual_graph(
             if (v0 != v1)
               return v0 < v1;
           }
-          return false;
+          return f0 < f1;
         },
         num_threads);
   }
@@ -854,14 +857,23 @@ mesh::build_local_dual_graph(
       }
 
       // Add dual graph edges (one direction only, other direction is
-      // added later). In the range [it, it_next_facet), all
-      // combinations are added.
+      // added later). Each cell in the range [it, it_next_facet) is
+      // linked to the max_links cells that follow it. This is all
+      // combinations, unless the facet has more cells than
+      // max_facet_to_cell_links, for which the number of edges is
+      // linear, rather than quadratic, in the number of cells.
+      const std::int32_t max_links
+          = std::clamp<std::int32_t>(
+                max_facet_to_cell_links.value_or(cell_count), 1, cell_count)
+            - 1;
       for (auto facet_a_it = it; facet_a_it != matching_facets.end();
            ++facet_a_it)
       {
         std::int32_t cell_a = facet_cell(*facet_a_it);
-        for (auto facet_b_it = std::next(facet_a_it);
-             facet_b_it != matching_facets.end(); ++facet_b_it)
+        auto facet_b_end = std::ranges::next(facet_a_it, max_links + 1,
+                                             matching_facets.end());
+        for (auto facet_b_it = std::next(facet_a_it); facet_b_it != facet_b_end;
+             ++facet_b_it)
         {
           std::int32_t cell_b = facet_cell(*facet_b_it);
           edges.push_back({cell_a, cell_b});

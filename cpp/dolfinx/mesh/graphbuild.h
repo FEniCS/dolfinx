@@ -58,6 +58,16 @@ enum class CellType : std::int8_t;
 /// @note Facet (2) and cell (4) data will contain multiple entries for
 /// the same facet for branching meshes with `max_facet_to_cell_links>2`
 /// to account for all facet cell connectivies.
+///
+/// @note The cells sharing a facet are all connected to each other in
+/// the dual graph if the facet is shared by at most
+/// `max_facet_to_cell_links` cells. If it is shared by more cells, each
+/// of them is connected only to the `max_facet_to_cell_links - 1` cells
+/// before it and the `max_facet_to_cell_links - 1` cells after it, with
+/// the cells ordered by index. A cell then has at most
+/// `2 * (max_facet_to_cell_links - 1)` graph edges per facet, whereas
+/// the number of edges needed to connect all cells sharing a facet is
+/// quadratic in the number of cells.
 std::tuple<graph::AdjacencyList<std::int32_t>, std::vector<std::int64_t>, int,
            std::vector<std::int32_t>>
 build_local_dual_graph(std::span<const CellType> celltypes,
@@ -98,6 +108,10 @@ build_local_dual_graph(std::span<const CellType> celltypes,
 /// higher branching) across process boundaries to be picked up by the
 /// dual graph. If the joints do not live on the process boundary this
 /// is not a problem.
+///
+/// @note A facet shared by more than `max_facet_to_cell_links` cells on
+/// a rank does not connect all of these cells to each other, see
+/// build_local_dual_graph.
 graph::AdjacencyList<std::int64_t>
 build_dual_graph(MPI_Comm comm, std::span<const CellType> celltypes,
                  const std::vector<std::span<const std::int64_t>>& cells,

@@ -224,7 +224,10 @@ def build_dual_graph(
 ) -> AdjacencyList[np.int64]:
     """Build the dual graph of a mesh, i.e. the cell-to-cell graph.
 
-    Two cells are connected in the dual graph if they share a facet.
+    Two cells are connected in the dual graph if they share a facet. A
+    facet shared by more than ``max_facet_to_cell_links`` cells on a
+    process does not connect all of these cells to each other, which
+    bounds the number of graph edges.
 
     Args:
         comm: MPI communicator that ``cells`` is distributed over.
