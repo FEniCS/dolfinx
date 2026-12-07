@@ -40,6 +40,7 @@ from petsc4py import PETSc
 import numpy as np
 
 import ufl
+from dolfinx import has_hdf5, io
 from dolfinx.fem import (
     Expression,
     Function,
@@ -50,7 +51,6 @@ from dolfinx.fem import (
     locate_dofs_geometrical,
 )
 from dolfinx.fem.petsc import LinearProblem
-from dolfinx.io import XDMFFile
 from dolfinx.mesh import create_unit_square
 
 # -
@@ -126,13 +126,15 @@ problem = LinearProblem(
 _ = problem.solve()
 # -
 
-# Save solution in XDMF format (to be viewed in ParaView, for example)
+# Save solution in XDMF format (to be viewed in ParaView, for example).
+# XDMF output requires DOLFINx to be built with HDF5.
 
-with XDMFFile(
-    MPI.COMM_WORLD, "out_helmholtz/plane_wave.xdmf", "w", encoding=XDMFFile.Encoding.HDF5
-) as file:
-    file.write_mesh(msh)
-    file.write_function(uh)
+if has_hdf5:
+    with io.XDMFFile(
+        MPI.COMM_WORLD, "out_helmholtz/plane_wave.xdmf", "w", encoding=io.XDMFFile.Encoding.HDF5
+    ) as file:
+        file.write_mesh(msh)
+        file.write_function(uh)
 
 # Calculate $L_2$ and $H_0^1$ errors of FEM solution and best
 # approximation. This demonstrates the error bounds given in Ihlenburg.

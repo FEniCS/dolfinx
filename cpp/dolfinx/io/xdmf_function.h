@@ -6,6 +6,8 @@
 
 #pragma once
 
+#ifdef HAS_HDF5
+
 #include <complex>
 #include <concepts>
 #include <dolfinx/common/types.h>
@@ -35,3 +37,5 @@ void add_function(MPI_Comm comm, const fem::Function<T, U>& u, double t,
                   pugi::xml_node& xml_node, const hid_t h5_id);
 } // namespace io::xdmf_function
 } // namespace dolfinx
+
+#endif
