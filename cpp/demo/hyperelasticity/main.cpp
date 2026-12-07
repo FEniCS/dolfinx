@@ -77,12 +77,13 @@
 //
 // ### C++ program
 //
-// The `solve_hyperelasticity` function, called from `main`, performs
-// the following steps:
+// The `solve_hyperelasticity` function, called from
+// [`main`](#demo-hyperelasticity-main), performs the following steps:
 //
 // 1. Create a mesh of $\Omega$ with $N \times N \times N$ cubes, each
 //    divided into tetrahedra, and a vector-valued linear Lagrange space
-//    on it. $N$ is set in `main`.
+//    on it (`create_mesh`, `create_function_space`). $N$ is set in
+//    [`main`](#demo-hyperelasticity-main).
 // 2. Create the residual and Jacobian forms, which depend on the
 //    displacement $u$.
 // 3. Create the Dirichlet boundary conditions, interpolating the
@@ -126,6 +127,46 @@
 using namespace dolfinx;
 using T = PetscScalar;
 using U = typename dolfinx::scalar_value_t<T>;
+
+// In applications, creating the mesh and function space often takes
+// more work, such as reading the mesh from file, so each has its own
+// function.
+
+/// @brief Create a tetrahedral mesh of the unit cube.
+///
+/// @param[in] comm MPI communicator to distribute the mesh across.
+/// @param[in] n Number of cubes in each direction, each divided into
+/// tetrahedra.
+/// @return Mesh.
+std::shared_ptr<mesh::Mesh<U>> create_mesh(MPI_Comm comm, std::int64_t n)
+{
+  return std::make_shared<mesh::Mesh<U>>(
+      mesh::create_box<U>(comm, {{{0.0, 0.0, 0.0}, {1.0, 1.0, 1.0}}}, {n, n, n},
+                          mesh::CellType::tetrahedron, graph::partition_graph));
+}
+
+/// @brief Create a vector-valued linear Lagrange space for the
+/// displacement.
+///
+/// The space has one component per geometric dimension of `mesh`. Its
+/// element must match the one the forms in `hyperelasticity.py` were
+/// compiled with.
+///
+/// @param[in] mesh Mesh.
+/// @return Function space.
+std::shared_ptr<fem::FunctionSpace<U>>
+create_function_space(const std::shared_ptr<mesh::Mesh<U>>& mesh)
+{
+  basix::FiniteElement element = basix::create_element<U>(
+      basix::element::family::P,
+      mesh::cell_type_to_basix_type(mesh->topology()->cell_type()), 1,
+      basix::element::lagrange_variant::unset,
+      basix::element::dpc_variant::unset, false);
+  const std::size_t gdim = mesh->geometry().dim();
+  return std::make_shared<fem::FunctionSpace<U>>(fem::create_functionspace<U>(
+      mesh, std::make_shared<fem::FiniteElement<U>>(
+                element, gdim, std::vector<std::size_t>{gdim})));
+}
 
 /// @brief Create the displacement of a scaled rotation in the y-z
 /// plane.
@@ -352,17 +393,8 @@ void solve_hyperelasticity(std::int64_t n, U scale, std::array<U, 2> centre,
                            U theta)
 {
   // Create mesh and define function space
-  auto mesh = std::make_shared<mesh::Mesh<U>>(mesh::create_box<U>(
-      MPI_COMM_WORLD, {{{0.0, 0.0, 0.0}, {1.0, 1.0, 1.0}}}, {n, n, n},
-      mesh::CellType::tetrahedron, graph::partition_graph));
-  basix::FiniteElement element = basix::create_element<U>(
-      basix::element::family::P,
-      mesh::cell_type_to_basix_type(mesh->topology()->cell_type()), 1,
-      basix::element::lagrange_variant::unset,
-      basix::element::dpc_variant::unset, false);
-  auto V = std::make_shared<fem::FunctionSpace<U>>(fem::create_functionspace<U>(
-      mesh, std::make_shared<fem::FiniteElement<U>>(
-                element, mesh->geometry().dim(), std::vector<std::size_t>{3})));
+  auto mesh = create_mesh(MPI_COMM_WORLD, n);
+  auto V = create_function_space(mesh);
 
   // Body force and traction (zero)
   auto B = std::make_shared<fem::Constant<T>>(std::vector<T>{0, 0, 0});
@@ -387,6 +419,8 @@ void solve_hyperelasticity(std::int64_t n, U scale, std::array<U, 2> centre,
 
   post_process(mesh, u);
 }
+
+// (demo-hyperelasticity-main)=
 
 int main(int argc, char* argv[])
 {
