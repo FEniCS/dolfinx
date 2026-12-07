@@ -30,7 +30,6 @@ C++
 - `Basix <https://github.com/FEniCS/basix>`_ (C++ interface)
 - `Boost <https://www.boost.org>`_
 - `CMake <https://cmake.org>`_ (3.26 or later) [build dependency]
-- HDF5 (with MPI support enabled)
 - MPI (MPI-3 or later)
 - `pkg-config <https://www.freedesktop.org/wiki/Software/pkg-config/>`_ [build dependency via CMake]
 - `pugixml <https://pugixml.org/>`_
@@ -45,6 +44,8 @@ From ParMETIS, KaHIP or PT-SCOTCH, ParMETIS is recommended.
 
 - `ADIOS2 <https://github.com/ornladios/ADIOS2/>`_ (additional parallel
   IO support)
+- `HDF5 <https://www.hdfgroup.org/HDF5>`_ (with MPI support enabled; XDMF
+  and VTKHDF file IO)
 - `PETSc <https://petsc.org/>`_ [1]_ (linear and non-linear problems)
 - `SLEPc <https://slepc.upv.es/>`_ (eigenvalue problems)
 - `SuperLU_DIST <https://github.com/xiaoyeli/superlu_dist/>`_ [2]_ (linear problems with ``dolfinx::la::MatrixCSR``).
@@ -53,7 +54,7 @@ From ParMETIS, KaHIP or PT-SCOTCH, ParMETIS is recommended.
 
 - FFCx
 
-PETSc and FFCx are optional but recommended.
+HDF5, PETSc and FFCx are optional but recommended.
 
 Python interface
 ****************
