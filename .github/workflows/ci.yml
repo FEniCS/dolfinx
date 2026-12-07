@@ -86,7 +86,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: fenics/spack-fenics
-          ref: 55b14e0301eb64d4adc86c213046824f2b17e20c # main, 2026-08-15
+          ref: 66296efcf25f8e0192c08e5beca3f646a577f3db # main, 2026-12-07
           path: spack-fenics
 
       # Add FEniCS Spack packages on top of the upstream Spack packages
