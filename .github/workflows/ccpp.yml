@@ -87,19 +87,6 @@ jobs:
           sudo apt-get install catch2 cmake g++ libblas-dev libboost-dev \
              libhdf5-mpi-dev liblapack-dev libparmetis-dev libpugixml-dev \
              libspdlog-dev mpi-default-dev ninja-build pkg-config
-
-      - name: Install SuperLU_DIST
-        run: |
-          git clone --depth 1 --branch v9.3.2 https://github.com/xiaoyeli/superlu_dist.git
-          cmake -G Ninja -S superlu_dist -B build-superlu-dist \
-            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
-            -DTPL_ENABLE_LAPACKLIB=ON -DTPL_ENABLE_INTERNAL_BLASLIB=OFF \
-            -DTPL_ENABLE_PARMETISLIB=OFF -DXSDK_ENABLE_Fortran=OFF \
-            -Denable_openmp=OFF -Denable_python=OFF -Denable_examples=OFF -Denable_tests=OFF
-          cmake --build build-superlu-dist
-          sudo cmake --install build-superlu-dist
-          sudo ldconfig
-
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
@@ -140,7 +127,7 @@ jobs:
           -DBUILD_TESTING=true
           -DDOLFINX_ENABLE_HDF5=true
           -DDOLFINX_ENABLE_PETSC=false
-          -DDOLFINX_ENABLE_SUPERLU_DIST=true
+          -DDOLFINX_ENABLE_SUPERLU_DIST=false
           -DDOLFINX_ENABLE_PARMETIS=true
           -DDOLFINX_INSTALL_RPATH_USE_LINK_PATH=false
 
@@ -169,7 +156,7 @@ jobs:
           --config-settings=cmake.build-type="Developer"
 
       - name: Check Python configuration
-        run: python -c "from mpi4py import MPI; import dolfinx; assert dolfinx.has_hdf5; assert not dolfinx.has_petsc; assert not dolfinx.has_petsc4py; assert dolfinx.has_superlu_dist"
+        run: python -c "from mpi4py import MPI; import dolfinx; assert dolfinx.has_hdf5; assert not dolfinx.has_petsc; assert not dolfinx.has_petsc4py; assert not dolfinx.has_superlu_dist"
 
       - name: Install system dependencies for gmsh and pyvista
         run: |
