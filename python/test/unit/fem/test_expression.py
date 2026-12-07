@@ -43,7 +43,7 @@ from dolfinx.mesh import (
 @pytest.mark.parametrize("entity_dim", [1, 2])
 def test_restricted_expression(operator, entity_dim, dtype):
     """Reject expressions requiring cell restrictions before kernel compilation."""
-    mesh = create_unit_square(MPI.COMM_WORLD, 2, 2)
+    mesh = create_unit_square(MPI.COMM_WORLD, 2, 2, dtype=dtype)
     el = basix.ufl.element("CR", mesh.basix_cell(), 1, dtype=dtype)
     V = functionspace(mesh, el)
     el_dg = basix.ufl.element("CR", mesh.basix_cell(), 1, discontinuous=True, dtype=dtype)
