@@ -19,6 +19,7 @@ from mpi4py import MPI
 import numpy as np
 import numpy.typing as npt
 
+import basix
 import ffcx
 import ufl.algorithms
 from dolfinx import cpp as _cpp
@@ -276,6 +277,52 @@ _ufl_to_dolfinx_domain = {
 }
 
 
+def _check_single_valued_on_ridges_and_peaks(form: ufl.Form) -> None:
+    """Reject ridge/peak integrals that evaluate multi-valued functions.
+
+    Integration entities for ``dr``/``dp`` integrals computed from a
+    :class:`MeshTags <dolfinx.mesh.MeshTags>` or from no subdomain data
+    attach each ridge/peak to one arbitrary cell. Only a function
+    single-valued on the entity is then well defined, i.e. one in an
+    H1-conforming space (not L2, H(div), H(curl), ...), unless its mesh
+    cells are the ridges/peaks themselves.
+
+    Integrals whose subdomain data is an explicit list of ``(cell,
+    local_entity)`` pairs fix the cell and are not checked.
+
+    Args:
+        form: UFL form to check.
+
+    Raises:
+        ValueError: If a ridge/peak integral with automatically computed
+            integration entities has an argument or coefficient that is
+            not single-valued on the integration entities.
+    """
+    H1 = basix.SobolevSpace.H1
+    for integral_type, codim in (("ridge", 2), ("peak", 3)):
+        for integral in form.integrals_by_type(integral_type):
+            if isinstance(integral.subdomain_data(), list):
+                continue
+            entity_dim = integral.ufl_domain().topological_dimension - codim
+            integrand = integral.integrand()
+            functions = ufl.algorithms.extract_arguments(
+                integrand
+            ) + ufl.algorithms.extract_coefficients(integrand)
+            for f in functions:
+                space = f.ufl_function_space()
+                if space.ufl_domain().topological_dimension <= entity_dim:
+                    continue
+                sobolev_space = space.ufl_element().basix_sobolev_space
+                if basix.sobolev_spaces.intersection([sobolev_space, H1]) != H1:
+                    raise ValueError(
+                        f"{f} in a '{integral_type}' integral is not single-valued on "
+                        "the integration entities (its element is not H1-conforming). "
+                        "Use an H1-conforming space, or pass explicit (cell, "
+                        "local_entity) integration entities as subdomain data to fix "
+                        "the cell the function is evaluated in."
+                    )
+
+
 def mixed_topology_form(
     forms: Sequence[ufl.Form],
     dtype: npt.DTypeLike = default_scalar_type,
@@ -436,6 +483,17 @@ def form(
     Returns:
         Compiled finite element Form.
 
+    Raises:
+        ValueError: If a ridge (``dr``) or peak (``dp``) integral whose
+            integration entities are computed automatically (from a
+            :class:`MeshTags <dolfinx.mesh.MeshTags>` or no subdomain
+            data) has an argument or coefficient that is not
+            single-valued on the integration entities, i.e. not in an
+            H1-conforming space. Each ridge/peak is then evaluated in
+            one arbitrary attached cell. Pass explicit ``(cell,
+            local_entity)`` integration entities as subdomain data to
+            fix the cell instead.
+
     Note:
         This function is responsible for the compilation of a UFL form
         (using FFCx) and attaching coefficients and domains specific
@@ -463,6 +521,8 @@ def form(
         for data in sd.get(domain).values():
             if not all(d is data[0] for d in data if d is not None):
                 raise ValueError("Subdomain data must be the same for each integral type.")
+
+        _check_single_valued_on_ridges_and_peaks(form)
 
         from dolfinx.mesh import _mesh_from_ufl_domain
 

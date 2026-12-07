@@ -263,6 +263,11 @@ allocate_coefficient_storage(const Form<T, U>& form)
 /// coefficient immediately followed by the other's -- and
 /// `num_int_entities` is twice the number of facets; see the packing
 /// code below for the exact per-facet layout.
+///
+/// @note For `ridge` and `peak` integrals a coefficient is packed from
+/// the one cell listed with each entity (see Form::domain). A
+/// coefficient that is not single-valued on the entity, e.g. in a
+/// discontinuous space, takes the value from that cell.
 template <dolfinx::scalar T, std::floating_point U>
 void pack_coefficients(const Form<T, U>& form,
                        std::map<std::pair<IntegralType, int>,

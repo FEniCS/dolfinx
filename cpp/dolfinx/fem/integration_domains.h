@@ -99,6 +99,12 @@ get_cell_entity_pairs(std::int32_t e, std::span<const std::int32_t> cells,
 /// @note Owned mesh entities only are returned. Ghost entities are not
 /// included.
 ///
+/// @note For ridge and peak integrals each entity is paired with the
+/// first cell attached to it. Only a function single-valued on the
+/// entity (H1-conforming) is then well defined; for a discontinuous
+/// function build the `(cell, local_entity)` pairs explicitly to fix
+/// the cell it is evaluated in.
+///
 /// @pre For facet integrals, the topology facet-to-cell and
 /// cell-to-facet connectivity must be computed before calling this
 /// function.

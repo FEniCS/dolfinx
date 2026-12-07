@@ -17,7 +17,7 @@ import scipy.sparse
 import basix
 import dolfinx
 import ufl
-from basix.ufl import element, mixed_element
+from basix.ufl import element, mixed_element, quadrature_element
 from dolfinx import default_real_type, default_scalar_type, fem, graph, la, mesh
 from dolfinx.fem import (
     Constant,
@@ -2101,3 +2101,126 @@ def test_ridge_integrals_rank1_3D(cell_type, ghost_mode, dtype, coefficient) -> 
     b_ref.scatter_forward()
     tol = 10 * np.finfo(rdtype).eps
     assert np.isclose(la.norm(b), la.norm(b_ref), rtol=tol, atol=tol)
+
+
+def _unit_mesh(tdim, dtype):
+    if tdim == 2:
+        return mesh.create_unit_square(MPI.COMM_WORLD, 3, 3, dtype=dtype)
+    else:
+        return mesh.create_unit_cube(MPI.COMM_WORLD, 2, 2, 2, dtype=dtype)
+
+
+def _weight(f):
+    """UFL weight of the same shape as ``f``, for a linear integrand."""
+    x = ufl.SpatialCoordinate(f.ufl_function_space().mesh)
+    return x[0] if f.ufl_shape == () else ufl.as_vector([x[0]] * f.ufl_shape[0])
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("tagged", [False, True], ids=["everywhere", "meshtags"])
+@pytest.mark.parametrize("as_argument", [False, True], ids=["coefficient", "argument"])
+@pytest.mark.parametrize("tdim, measure", [(2, dr), (3, dr), (3, dp)], ids=["dr2D", "dr3D", "dp3D"])
+@pytest.mark.parametrize(
+    "make_element",
+    [
+        lambda cell, dtype: element("DG", cell, 1, dtype=dtype),
+        lambda cell, dtype: element("Lagrange", cell, 2, discontinuous=True, dtype=dtype),
+        lambda cell, dtype: element("N1curl", cell, 1, dtype=dtype),
+        lambda cell, dtype: element("RT", cell, 1, dtype=dtype),
+        lambda cell, dtype: mixed_element(
+            [element("Lagrange", cell, 1, dtype=dtype), element("DG", cell, 0, dtype=dtype)]
+        ),
+        lambda cell, dtype: quadrature_element(cell, degree=2, dtype=dtype),
+    ],
+    ids=["DG1", "dLagrange2", "N1curl", "RT", "mixed", "quadrature"],
+)
+def test_ridge_peak_integral_rejects_multi_valued(
+    make_element, tdim, measure, as_argument, tagged, dtype
+):
+    """Reject ridge/peak integrals of functions not single-valued at the entity.
+
+    Integration entities computed automatically attach each ridge/peak
+    to an arbitrary cell, so the value of a non-H1-conforming function
+    there is ambiguous. Reject before kernel compilation.
+    """
+    msh = _unit_mesh(tdim, dtype)
+    V = fem.functionspace(msh, make_element(msh.basix_cell(), dtype))
+    f = ufl.TestFunction(V) if as_argument else fem.Function(V, dtype=dtype)
+    if tagged:
+        edim = tdim - (2 if measure is dr else 3)
+        msh.topology.create_entities(edim)
+        entities = np.arange(msh.topology.index_map(edim).size_local, dtype=np.int32)
+        tags = mesh.meshtags(msh, edim, entities, np.ones_like(entities))
+        dm = measure(domain=msh, subdomain_data=tags, subdomain_id=1)
+    else:
+        dm = measure(domain=msh)
+    with pytest.raises(ValueError, match="not single-valued on the integration entities"):
+        fem.form(inner(f, _weight(f)) * dm, dtype=dtype)
+
+
+@pytest.mark.parametrize("as_argument", [False, True], ids=["coefficient", "argument"])
+@pytest.mark.parametrize("tdim, measure", [(2, dr), (3, dr), (3, dp)], ids=["dr2D", "dr3D", "dp3D"])
+@pytest.mark.parametrize(
+    "make_element",
+    [
+        lambda cell: element("Lagrange", cell, 1),
+        lambda cell: element("Lagrange", cell, 2, shape=(2,)),
+        lambda cell: mixed_element([element("Lagrange", cell, 1), element("Lagrange", cell, 2)]),
+    ],
+    ids=["P1", "P2vec", "mixed"],
+)
+def test_ridge_peak_integral_accepts_single_valued(make_element, tdim, measure, as_argument):
+    """H1-conforming functions are single-valued at ridges/peaks and accepted."""
+    msh = _unit_mesh(tdim, default_real_type)
+    V = fem.functionspace(msh, make_element(msh.basix_cell()))
+    f = ufl.TestFunction(V) if as_argument else fem.Function(V)
+    F = fem.form(inner(f, _weight(f)) * measure(domain=msh))
+    if as_argument:
+        fem.assemble_vector(F)
+    else:
+        fem.assemble_scalar(F)
+
+
+@pytest.mark.parametrize("tdim, measure", [(2, dr), (3, dr), (3, dp)], ids=["dr2D", "dr3D", "dp3D"])
+def test_ridge_peak_integral_explicit_entities_discontinuous(tdim, measure):
+    """A DG function is accepted when the integration entities fix the cell.
+
+    With explicit ``(cell, local_entity)`` pairs the cell each entity is
+    evaluated in is the user's choice, so the one-sided value is well
+    defined: a DG0 function holding the cell index integrates to the sum
+    of the chosen cell indices weighted by the entity sizes.
+    """
+    msh = _unit_mesh(tdim, default_real_type)
+    edim = tdim - (2 if measure is dr else 3)
+    top = msh.topology
+    top.create_entities(edim)
+    top.create_connectivity(edim, tdim)
+    top.create_connectivity(tdim, edim)
+    e_to_c, c_to_e = top.connectivity(edim, tdim), top.connectivity(tdim, edim)
+
+    V = fem.functionspace(msh, ("DG", 0))
+    u = fem.Function(V)
+    num_cells = top.index_map(tdim).size_local + top.index_map(tdim).num_ghosts
+    for c in range(num_cells):
+        u.x.array[V.dofmap.cell_dofs(c)] = c
+
+    # Entity sizes: 1 for vertices, the length for edges
+    entities = np.arange(top.index_map(edim).size_local, dtype=np.int32)
+    if edim == 0:
+        sizes = np.ones(entities.size)
+    else:
+        nodes = mesh.entities_to_geometry(msh, edim, entities)
+        x = msh.geometry.x
+        sizes = np.linalg.norm(x[nodes[:, 1]] - x[nodes[:, 0]], axis=1)
+
+    # Choose the last attached cell for each owned entity, which is not
+    # the cell the automatic computation would pick for a shared entity
+    pairs, expected = [], 0.0
+    for e in entities:
+        c = e_to_c.links(e)[-1]
+        pairs += [c, int(np.flatnonzero(c_to_e.links(c) == e)[0])]
+        expected += c * sizes[e]
+    dm = measure(domain=msh, subdomain_data=[(1, np.array(pairs, dtype=np.int32))], subdomain_id=1)
+
+    value = fem.assemble_scalar(fem.form(u * dm))
+    assert value == pytest.approx(expected)

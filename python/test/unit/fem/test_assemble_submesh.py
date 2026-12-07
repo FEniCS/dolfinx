@@ -1100,6 +1100,36 @@ def test_mixed_dom_codim_2(k, ghost_mode) -> None:
 
 
 @pytest.mark.parametrize("ghost_mode", [GhostMode.none, GhostMode.shared_facet])
+def test_mixed_dom_codim_2_discontinuous(ghost_mode) -> None:
+    """Discontinuous data on a codim-2 submesh is single-valued on each ridge.
+
+    The ridges are the submesh's cells, so a DG function on the submesh is
+    not ambiguous in a ridge integral and must not be rejected.
+    """
+    msh, smsh, entity_map = _ridge_submesh(3, ghost_mode)
+
+    Vbar = fem.functionspace(smsh, ("DG", 1))
+    g = fem.Function(Vbar)
+    g.interpolate(lambda x: np.sin(np.pi * x[0]) + x[1] * x[2] ** 2)
+    ubar, vbar = ufl.TrialFunction(Vbar), ufl.TestFunction(Vbar)
+
+    dr = ufl.Measure("dr", domain=msh)
+    dx_sub = ufl.Measure("dx", domain=smsh)
+
+    reference = smsh.comm.allreduce(fem.assemble_scalar(fem.form(g * dx_sub)), op=MPI.SUM)
+    value = msh.comm.allreduce(
+        fem.assemble_scalar(fem.form(g * dr, entity_maps=[entity_map])), op=MPI.SUM
+    )
+    assert np.isclose(reference, value)
+
+    A = fem.assemble_matrix(fem.form(g * ufl.inner(ubar, vbar) * dx_sub))
+    A.scatter_reverse()
+    A1 = fem.assemble_matrix(fem.form(g * ufl.inner(ubar, vbar) * dr, entity_maps=[entity_map]))
+    A1.scatter_reverse()
+    assert np.isclose(A.squared_norm(), A1.squared_norm())
+
+
+@pytest.mark.parametrize("ghost_mode", [GhostMode.none, GhostMode.shared_facet])
 def test_mixed_dom_codim_2_arguments(ghost_mode) -> None:
     """Arguments, not just coefficients, may live on a codim-2 submesh."""
     msh, smsh, entity_map = _ridge_submesh(3, ghost_mode)
