@@ -48,7 +48,7 @@ From ParMETIS, KaHIP or PT-SCOTCH, ParMETIS is recommended.
   and VTKHDF file IO)
 - `PETSc <https://petsc.org/>`_ [1]_ (linear and non-linear problems)
 - `SLEPc <https://slepc.upv.es/>`_ (eigenvalue problems)
-- `SuperLU_DIST <https://github.com/xiaoyeli/superlu_dist/>`_ [2]_ (linear problems with ``dolfinx::la::MatrixCSR``).
+- `SuperLU_DIST (>= 9.3.2) <https://github.com/xiaoyeli/superlu_dist/>`_ [2]_ (linear problems with ``dolfinx::la::MatrixCSR``).
 
 .. rubric:: Optional for demos
 

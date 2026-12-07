@@ -540,16 +540,7 @@ if(_DOLFINX_USE_KAHIP)
 endif()
 
 if(_DOLFINX_USE_SUPERLU_DIST)
-  find_package(PkgConfig REQUIRED)
-  # If PETSc was built with SuperLU_DIST then pickup install there
-  dolfinx_prepend_pkgconfig_path(PETSC_DIR)
-
-  pkg_search_module(
-    SUPERLU_DIST
-    ${_REQUIRE_SUPERLU_DIST_KEYWORD}
-    IMPORTED_TARGET
-    superlu_dist
-  )
+  dolfinx_find_superlu_dist(${_REQUIRE_SUPERLU_DIST_KEYWORD})
 
   if(SUPERLU_DIST_FOUND)
     message(

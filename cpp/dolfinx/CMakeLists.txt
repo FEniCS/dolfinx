@@ -197,6 +197,13 @@ endif()
 # SuperLU_DIST
 if(_DOLFINX_USE_SUPERLU_DIST AND TARGET PkgConfig::SUPERLU_DIST)
   target_compile_definitions(dolfinx PUBLIC HAS_SUPERLU_DIST)
+  # Partitioners can share a prefix with an older SuperLU_DIST installation.
+  target_include_directories(
+    dolfinx
+    SYSTEM
+    BEFORE
+    PRIVATE ${SUPERLU_DIST_INCLUDE_DIRS}
+  )
   target_link_libraries(dolfinx PRIVATE PkgConfig::SUPERLU_DIST)
 endif()
 
@@ -294,7 +301,7 @@ block(
     list(APPEND PKG_REQUIRES ${SLEPC_MODULE_NAME})
   endif()
   if(TARGET PkgConfig::SUPERLU_DIST)
-    list(APPEND PKG_REQUIRES ${SUPERLU_DIST_MODULE_NAME})
+    list(APPEND PKG_REQUIRES "superlu_dist >= ${SUPERLU_DIST_MIN_VERSION}")
   endif()
 
   list(JOIN PKG_REQUIRES " " PKG_REQUIRES)
