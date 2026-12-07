@@ -397,11 +397,9 @@ SuperLUDistSolver<T>::SuperLUDistSolver(
                 SuperLUDistStructs::superlu_dist_options_t>();
             set_default_options_dist(o.get());
             o->PrintStat = NO;
-#ifdef HAVE_PARMETIS
             // Distribute ordering and symbolic factorisation across ranks.
             o->ColPerm = PARMETIS;
             o->ParSymbFact = YES;
-#endif
             return o;
           }()),
       _gridinfo(

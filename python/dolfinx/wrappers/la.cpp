@@ -131,11 +131,6 @@ void la(nb::module_& m)
           nb::rv_policy::reference_internal);
 
 #if defined(HAS_SUPERLU_DIST)
-#ifdef HAVE_PARMETIS
-  m.attr("_superlu_dist_has_parmetis") = true;
-#else
-  m.attr("_superlu_dist_has_parmetis") = false;
-#endif
   declare_superlu_dist_matrix<double>(m, "float64");
   declare_superlu_dist_matrix<float>(m, "float32");
   declare_superlu_dist_matrix<std::complex<double>>(m, "complex128");

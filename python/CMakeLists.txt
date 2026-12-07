@@ -59,9 +59,10 @@ get_target_property(
 )
 if("HAS_SUPERLU_DIST" IN_LIST _dolfinx_defs)
   # SuperLU_DIST Python interface requires the superlu_defs.h header for int_t.
-  find_package(PkgConfig REQUIRED)
   dolfinx_prepend_pkgconfig_path(PETSC_DIR)
-  pkg_search_module(SUPERLU_DIST REQUIRED IMPORTED_TARGET superlu_dist>=9.3.2)
+  list(APPEND CMAKE_MODULE_PATH "${DOLFINX_DIR}")
+  find_package(SuperLU_DIST 9.3.2 REQUIRED MODULE)
+  list(POP_BACK CMAKE_MODULE_PATH)
 endif()
 
 # Create the binding library nanobind handles its own calls to
@@ -90,7 +91,7 @@ nanobind_add_module(
   dolfinx/wrappers/refinement.cpp
 )
 set_target_properties(cpp PROPERTIES CXX_EXTENSIONS OFF)
-if(TARGET PkgConfig::SUPERLU_DIST)
+if(SuperLU_DIST_FOUND)
   target_include_directories(cpp PRIVATE ${SUPERLU_DIST_INCLUDE_DIRS})
 endif()
 

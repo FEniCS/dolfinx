@@ -197,6 +197,7 @@ RUN apt-get -qq update && \
     --download-metis \
     --download-mumps-avoid-mpi-in-place \
     --download-mumps \
+    --download-parmetis \
     --download-ptscotch \
     --download-scalapack \
     --download-spai \
@@ -226,6 +227,7 @@ RUN apt-get -qq update && \
     --download-metis \
     --download-mumps-avoid-mpi-in-place \
     --download-mumps \
+    --download-parmetis \
     --download-ptscotch \
     --download-scalapack \
     --download-suitesparse \

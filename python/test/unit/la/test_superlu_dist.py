@@ -28,14 +28,9 @@ from dolfinx.mesh import create_unit_square, exterior_facet_indices
 from ufl import SpatialCoordinate, TestFunction, TrialFunction, as_vector, div, dx, grad, inner
 
 if dolfinx.has_superlu_dist:
-    from dolfinx.cpp.la import _superlu_dist_has_parmetis  # noqa: TID251
     from dolfinx.la.superlu_dist import superlu_dist_matrix, superlu_dist_solver
 else:
     pytest.skip("No SuperLU_DIST", allow_module_level=True)
-
-requires_superlu_parmetis = pytest.mark.skipif(
-    not _superlu_dist_has_parmetis, reason="SuperLU_DIST built without ParMETIS"
-)
 
 
 @pytest.mark.parametrize(
@@ -255,10 +250,8 @@ def test_superlu_solver_asymmetric_blocks(dtype) -> None:
         {},
         {"RowPerm": "NOROWPERM"},
         {"ColPerm": "MMD_AT_PLUS_A"},
-        pytest.param({"ColPerm": "METIS_AT_PLUS_A"}, marks=requires_superlu_parmetis),
-        pytest.param(
-            {"ColPerm": "PARMETIS", "ParSymbFact": "YES"}, marks=requires_superlu_parmetis
-        ),
+        {"ColPerm": "METIS_AT_PLUS_A"},
+        {"ColPerm": "PARMETIS", "ParSymbFact": "YES"},
     ],
 )
 def test_superlu_solver_default_ordering(options) -> None:

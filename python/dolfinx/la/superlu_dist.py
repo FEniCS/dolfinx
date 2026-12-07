@@ -187,11 +187,9 @@ def superlu_dist_solver(A: SuperLUDistMatrix[_T]) -> SuperLUDistSolver[_T]:
 
     Solve linear system :math:`Au = b` via LU decomposition.
 
-    The SuperLU_DIST solver has options set to upstream defaults, except
-    PrintStat (verbose solver output) set to NO and, when SuperLU_DIST is
-    built with ParMETIS support, ColPerm set to PARMETIS and ParSymbFact
-    to YES. Selecting METIS_AT_PLUS_A uses the same column ordering on
-    every rank.
+    The solver sets PrintStat to NO, ColPerm to PARMETIS and ParSymbFact
+    to YES. All other options keep their upstream defaults. Selecting
+    METIS_AT_PLUS_A uses the same column ordering on every rank.
 
     Args:
         A: Assembled left-hand side matrix :math:`A`.

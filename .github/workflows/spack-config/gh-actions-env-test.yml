@@ -12,7 +12,7 @@ spack:
   packages:
     # The pinned Spack recipe predates SuperLU_DIST 9.3.2.
     superlu-dist:
-      require: '@git.6a70d6f6abcf1ad945748856c35d5612f20065ba=9.3.2'
+      require: '@git.6a70d6f6abcf1ad945748856c35d5612f20065ba=9.3.2+parmetis'
     all:
       require:
       - target=x86_64_v3

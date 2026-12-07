@@ -195,7 +195,7 @@ if(_DOLFINX_USE_KAHIP AND TARGET KaHIP::KaHIP)
 endif()
 
 # SuperLU_DIST
-if(_DOLFINX_USE_SUPERLU_DIST AND TARGET PkgConfig::SUPERLU_DIST)
+if(_DOLFINX_USE_SUPERLU_DIST AND SuperLU_DIST_FOUND)
   target_compile_definitions(dolfinx PUBLIC HAS_SUPERLU_DIST)
   # Partitioners can share a prefix with an older SuperLU_DIST installation.
   target_include_directories(
@@ -277,6 +277,7 @@ install(
     ${DOLFINX_SOURCE_DIR}/cmake/modules/DolfinxDemo.cmake
     ${DOLFINX_SOURCE_DIR}/cmake/modules/DolfinxPkgConfigHelpers.cmake
     ${DOLFINX_SOURCE_DIR}/cmake/modules/FindParMETIS.cmake
+    ${DOLFINX_SOURCE_DIR}/cmake/modules/FindSuperLU_DIST.cmake
     ${DOLFINX_SOURCE_DIR}/cmake/modules/FindKaHIP.cmake
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/dolfinx
   COMPONENT Development
@@ -300,7 +301,7 @@ block(
   if(TARGET PkgConfig::SLEPC)
     list(APPEND PKG_REQUIRES ${SLEPC_MODULE_NAME})
   endif()
-  if(TARGET PkgConfig::SUPERLU_DIST)
+  if(SuperLU_DIST_FOUND)
     list(APPEND PKG_REQUIRES "superlu_dist >= 9.3.2")
   endif()
 
