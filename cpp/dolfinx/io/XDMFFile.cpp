@@ -4,6 +4,8 @@
 //
 // SPDX-License-Identifier:    LGPL-3.0-or-later
 
+#ifdef HAS_HDF5
+
 #include "XDMFFile.h"
 #include "cells.h"
 #include "xdmf_function.h"
@@ -507,3 +509,5 @@ void XDMFFile::flush()
 //-----------------------------------------------------------------------------
 MPI_Comm XDMFFile::comm() const { return _comm.comm(); }
 //-----------------------------------------------------------------------------
+
+#endif
