@@ -156,7 +156,7 @@ jobs:
           # following 'import dolfinx' crashes (see 'Run Python demos').
           spack -e ci add fenics-dolfinx@main+adios2${{ matrix.petsc && '+petsc+slepc' || '~petsc~slepc+superlu-dist' }} commit=${{ github.sha }} build_type=Developer partitioners=parmetis \
             ${{ matrix.petsc_dep }} ^adios2~libcatalyst~fortran~sz
-          spack -e ci add py-fenics-dolfinx@main${{ matrix.petsc && '+petsc4py+slepc4py' || '~petsc4py~slepc4py' }} commit=${{ github.sha }} build_type=Developer
+          spack -e ci add py-fenics-dolfinx@main${{ matrix.petsc && '+petsc4py+slepc4py~hdf5' || '~petsc4py~slepc4py' }} commit=${{ github.sha }} build_type=Developer
           spack -e ci add py-gmsh ^gmsh~med~fltk+external ^opencascade~draw py-pyamg py-matplotlib \
             py-networkx \
             py-numba ^llvm~clang~lldb~lld~offload~libomptarget~polly targets=x86 \
