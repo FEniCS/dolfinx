@@ -59,7 +59,9 @@ get_target_property(
 )
 if("HAS_SUPERLU_DIST" IN_LIST _dolfinx_defs)
   # SuperLU_DIST Python interface requires the superlu_defs.h header for int_t.
-  dolfinx_find_superlu_dist(REQUIRED)
+  find_package(PkgConfig REQUIRED)
+  dolfinx_prepend_pkgconfig_path(PETSC_DIR)
+  pkg_search_module(SUPERLU_DIST REQUIRED IMPORTED_TARGET superlu_dist>=9.3.2)
 endif()
 
 # Create the binding library nanobind handles its own calls to

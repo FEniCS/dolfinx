@@ -301,7 +301,7 @@ block(
     list(APPEND PKG_REQUIRES ${SLEPC_MODULE_NAME})
   endif()
   if(TARGET PkgConfig::SUPERLU_DIST)
-    list(APPEND PKG_REQUIRES "superlu_dist >= ${SUPERLU_DIST_MIN_VERSION}")
+    list(APPEND PKG_REQUIRES "superlu_dist >= 9.3.2")
   endif()
 
   list(JOIN PKG_REQUIRES " " PKG_REQUIRES)

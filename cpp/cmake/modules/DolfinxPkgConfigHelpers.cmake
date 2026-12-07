@@ -74,16 +74,3 @@ function(dolfinx_python_prefix_hint module dir_env_var)
     set(ENV{${dir_env_var}} "${dir}")
   endif()
 endfunction()
-
-# A macro so pkg_check_modules exposes its results in the caller's scope.
-macro(dolfinx_find_superlu_dist)
-  find_package(PkgConfig REQUIRED)
-  dolfinx_prepend_pkgconfig_path(PETSC_DIR)
-  set(SUPERLU_DIST_MIN_VERSION 9.3.2)
-  pkg_check_modules(
-    SUPERLU_DIST
-    ${ARGN}
-    IMPORTED_TARGET
-    superlu_dist>=${SUPERLU_DIST_MIN_VERSION}
-  )
-endmacro()
