@@ -385,21 +385,6 @@ jobs:
           pip install --no-build-isolation git+https://github.com/${{ env.basix_repository }}.git@${{ env.basix_ref }}
           pip install --no-build-isolation git+https://github.com/${{ env.ffcx_repository }}.git@${{ env.ffcx_ref }}
 
-      # The published test-env image still ships SuperLU_DIST 9.2.1.
-      - name: Install SuperLU_DIST for the Python API docs
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends libscotchparmetis-dev libmetis-dev
-          git clone --depth 1 --branch v9.3.2 https://github.com/xiaoyeli/superlu_dist.git "$RUNNER_TEMP/superlu_dist"
-          cmake -G Ninja -S "$RUNNER_TEMP/superlu_dist" -B "$RUNNER_TEMP/build-superlu-dist" \
-            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DBUILD_STATIC_LIBS=OFF \
-            -DCMAKE_INSTALL_PREFIX="$PETSC_DIR/$PETSC_ARCH" -DCMAKE_INSTALL_LIBDIR=lib \
-            -DTPL_ENABLE_PARMETISLIB=ON -DTPL_PARMETIS_INCLUDE_DIRS=/usr/include/scotch \
-            -DTPL_PARMETIS_LIBRARIES="-lparmetis;-lmetis" -DTPL_ENABLE_LAPACKLIB=ON \
-            -DXSDK_ENABLE_Fortran=OFF -Denable_openmp=OFF -Denable_python=OFF -Denable_examples=OFF -Denable_tests=OFF
-          cmake --build "$RUNNER_TEMP/build-superlu-dist"
-          cmake --install "$RUNNER_TEMP/build-superlu-dist"
-
       - name: Configure C++
         run: |
           cmake -Werror=dev --warn-uninitialized -G Ninja -B build -S cpp/ -DDOLFINX_ENABLE_SUPERLU_DIST=ON
