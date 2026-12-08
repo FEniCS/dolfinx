@@ -460,47 +460,25 @@ std::vector<std::uint16_t> vtk_hexahedron(int num_nodes)
   return map;
 }
 //-----------------------------------------------------------------------------
-/// @brief Position of a node on the lattice of a cell of degree `k`.
-///
-/// The coordinates of the node in the affine frame of the Basix
-/// reference cell (see frame_coordinates), times `k`. On a cell that is
-/// an affine image of a unit cell these are integers. Coordinates beyond
-/// the topological dimension are zero.
-using LatticePoint = std::array<int, 3>;
-//-----------------------------------------------------------------------------
-LatticePoint operator+(const LatticePoint& a, const LatticePoint& b)
+std::array<int, 3> operator+(const std::array<int, 3>& a,
+                             const std::array<int, 3>& b)
 {
   return {a[0] + b[0], a[1] + b[1], a[2] + b[2]};
 }
 //-----------------------------------------------------------------------------
-LatticePoint operator-(const LatticePoint& a, const LatticePoint& b)
+std::array<int, 3> operator-(const std::array<int, 3>& a,
+                             const std::array<int, 3>& b)
 {
   return {a[0] - b[0], a[1] - b[1], a[2] - b[2]};
 }
 //-----------------------------------------------------------------------------
-LatticePoint operator*(int s, const LatticePoint& a)
+std::array<int, 3> operator*(int s, const std::array<int, 3>& a)
 {
   return {s * a[0], s * a[1], s * a[2]};
 }
 //-----------------------------------------------------------------------------
-/// @brief Coordinates of points in the affine frame of a Basix reference
-/// cell.
-///
-/// The frame has its origin at vertex 0 and one axis along each edge at
-/// vertex 0, in the Basix edge order. It is taken from the Basix cell
-/// geometry and topology, so it follows any change of the reference
-/// cell.
-///
-/// Example: the Basix quadrilateral has the vertices x_0 = (0, 0),
-/// x_1 = (1, 0), x_2 = (0, 1) and x_3 = (1, 1). The axes are
-/// a_0 = x_1 - x_0 = (1, 0) and a_1 = x_2 - x_0 = (0, 1), and a point x
-/// has the frame coordinates c with x = x_0 + c_0 a_0 + c_1 a_1. The cell
-/// midpoint (1/2, 1/2) has frame coordinates (1/2, 1/2), and x_3 has
-/// (1, 1). Were the reference cell [-1, 1]^2 instead, with
-/// x_0 = (-1, -1), x_1 = (1, -1) and x_2 = (-1, 1), the axes would be
-/// (2, 0) and (0, 2), and the midpoint (0, 0) and x_3 = (1, 1) would have
-/// the same frame coordinates (1/2, 1/2) and (1, 1).
-///
+/// @brief Coordinates of points in the frame of a Basix reference cell
+/// with origin at vertex 0 and axes along the edges at vertex 0.
 /// @param[in] cell Cell type.
 /// @param[in] x Points on the reference cell, row-major, shape
 /// `(num_points, tdim)`.
@@ -566,18 +544,20 @@ std::vector<double> frame_coordinates(mesh::CellType cell,
   return coordinates;
 }
 //-----------------------------------------------------------------------------
-/// @brief Lattice points of points on the Basix reference cell.
+/// @brief Integer coordinates of points on the degree-`k` lattice of a
+/// Basix reference cell.
 /// @param[in] cell Cell type.
 /// @param[in] x Points on the reference cell, row-major, shape
 /// `(num_points, tdim)`.
 /// @param[in] k Degree of the lattice.
-/// @return The lattice point of each point.
-std::vector<LatticePoint> lattice_points(mesh::CellType cell,
-                                         std::span<const double> x, int k)
+/// @return Lattice coordinates of each point, padded with zeros to
+/// length 3.
+std::vector<std::array<int, 3>> lattice_points(mesh::CellType cell,
+                                               std::span<const double> x, int k)
 {
   const std::size_t tdim = mesh::cell_dim(cell);
   const std::vector<double> c = frame_coordinates(cell, x);
-  std::vector<LatticePoint> points(c.size() / tdim, {0, 0, 0});
+  std::vector<std::array<int, 3>> points(c.size() / tdim, {0, 0, 0});
   for (std::size_t p = 0; p < points.size(); ++p)
   {
     for (std::size_t i = 0; i < tdim; ++i)
@@ -591,13 +571,6 @@ std::vector<LatticePoint> lattice_points(mesh::CellType cell,
 }
 //-----------------------------------------------------------------------------
 /// @brief Gmsh's vertex numbering of a cell.
-///
-/// Gmsh's own reference cells (e.g. [-1, 1]^2) are not used: the node
-/// order depends only on which vertex Gmsh gives each number, which an
-/// affine map between reference cells keeps. For example, Gmsh numbers
-/// the quadrilateral counter-clockwise, so its vertex 2 is the Basix
-/// vertex 3.
-///
 /// @param[in] cell Cell type.
 /// @return The Basix vertex of each Gmsh vertex, in Gmsh order.
 std::vector<int> gmsh_vertices(mesh::CellType cell)
@@ -623,15 +596,16 @@ std::vector<int> gmsh_vertices(mesh::CellType cell)
   }
 }
 //-----------------------------------------------------------------------------
-/// @brief Lattice points of Gmsh's vertices at degree 1.
+/// @brief Degree-1 lattice coordinates of Gmsh's vertices.
 /// @param[in] cell Cell type.
-/// @return The lattice point of each Gmsh vertex, in Gmsh order.
-std::vector<LatticePoint> gmsh_vertex_points(mesh::CellType cell)
+/// @return Lattice coordinates of each Gmsh vertex, in Gmsh order.
+std::vector<std::array<int, 3>> gmsh_vertex_points(mesh::CellType cell)
 {
   const basix::cell::type basix_cell = mesh::cell_type_to_basix_type(cell);
   const auto [g, gshape] = basix::cell::geometry<double>(basix_cell);
-  const std::vector<LatticePoint> basix_vertices = lattice_points(cell, g, 1);
-  std::vector<LatticePoint> v;
+  const std::vector<std::array<int, 3>> basix_vertices
+      = lattice_points(cell, g, 1);
+  std::vector<std::array<int, 3>> v;
   for (int i : gmsh_vertices(cell))
     v.push_back(basix_vertices[i]);
   return v;
@@ -669,10 +643,9 @@ std::vector<std::array<int, 2>> gmsh_edges(mesh::CellType cell)
 /// @brief Gmsh's faces of a 3D cell, in Gmsh order.
 /// @param[in] cell Cell type.
 /// @return The faces as lists of Gmsh vertices, empty for cells of
-/// dimension below 3. The nodes inside a face are ordered as a Gmsh
-/// triangle or quadrilateral whose first vertex is the face's first
-/// vertex, and whose first two edges point to the face's second and last
-/// vertices.
+/// dimension below 3. A face's nodes are ordered as a Gmsh triangle or
+/// quadrilateral with vertex 0 at the face's first vertex and edges to
+/// its second and last vertices.
 std::vector<std::vector<int>> gmsh_faces(mesh::CellType cell)
 {
   switch (cell)
@@ -691,46 +664,38 @@ std::vector<std::vector<int>> gmsh_faces(mesh::CellType cell)
   }
 }
 //-----------------------------------------------------------------------------
-/// @brief Coordinates of a lattice point of a Gmsh triangle or
+/// @brief Coordinates of a lattice point on a Gmsh triangle or
 /// quadrilateral along its edges from vertex 0 to vertex 1 and to its last
 /// vertex.
 /// @param[in] cell Triangle or quadrilateral.
-/// @param[in] p Lattice point of a cell of degree `m`.
+/// @param[in] p Lattice coordinates on a cell of degree `m`.
 /// @param[in] m Degree of the cell.
 /// @return The coordinates `(a, b)` such that `p` is `m` times vertex 0
 /// plus `a` times the first edge plus `b` times the second.
 std::array<int, 2> gmsh_edge_coordinates(mesh::CellType cell,
-                                         const LatticePoint& p, int m)
+                                         const std::array<int, 3>& p, int m)
 {
-  const std::vector<LatticePoint> v = gmsh_vertex_points(cell);
-  const LatticePoint e0 = v[1] - v[0];
-  const LatticePoint e1 = v.back() - v[0];
-  const LatticePoint q = p - m * v[0];
+  const std::vector<std::array<int, 3>> v = gmsh_vertex_points(cell);
+  const std::array<int, 3> e0 = v[1] - v[0];
+  const std::array<int, 3> e1 = v.back() - v[0];
+  const std::array<int, 3> q = p - m * v[0];
   const int det = e0[0] * e1[1] - e0[1] * e1[0];
   return {(q[0] * e1[1] - q[1] * e1[0]) / det,
           (e0[0] * q[1] - e0[1] * q[0]) / det};
 }
 //-----------------------------------------------------------------------------
-/// @brief Gmsh's node order of a Lagrange cell.
-///
-/// Gmsh numbers the vertices, then the nodes inside each edge (see
-/// gmsh_edges) and each face (see gmsh_faces), then the interior nodes.
-/// The interior nodes are ordered as a cell of the same type and lower
-/// degree, moved one step along each edge at vertex 0. Prisms are the
-/// exception: their interior is the interior of the base triangle times
-/// the interior of the vertical edge from vertex 0.
-///
+/// @brief Lattice coordinates of the nodes of a Gmsh Lagrange cell.
 /// @param[in] cell Cell type.
 /// @param[in] k Degree of the cell.
-/// @return The lattice points of the nodes, in Gmsh order.
-std::vector<LatticePoint> gmsh_lattice_points(mesh::CellType cell, int k)
+/// @return Lattice coordinates of the nodes, in Gmsh order.
+std::vector<std::array<int, 3>> gmsh_lattice_points(mesh::CellType cell, int k)
 {
-  const std::vector<LatticePoint> v = gmsh_vertex_points(cell);
+  const std::vector<std::array<int, 3>> v = gmsh_vertex_points(cell);
   if (k == 0)
     return {v[0]};
 
-  std::vector<LatticePoint> points;
-  for (const LatticePoint& x : v)
+  std::vector<std::array<int, 3>> points;
+  for (const std::array<int, 3>& x : v)
     points.push_back(k * x);
 
   for (auto [a, b] : gmsh_edges(cell))
@@ -745,9 +710,9 @@ std::vector<LatticePoint> gmsh_lattice_points(mesh::CellType cell, int k)
     const int m = k - (f.size() == 4 ? 2 : 3);
     if (m < 0)
       continue;
-    const LatticePoint e0 = v[f[1]] - v[f[0]];
-    const LatticePoint e1 = v[f.back()] - v[f[0]];
-    for (const LatticePoint& p : gmsh_lattice_points(face_type, m))
+    const std::array<int, 3> e0 = v[f[1]] - v[f[0]];
+    const std::array<int, 3> e1 = v[f.back()] - v[f[0]];
+    for (const std::array<int, 3>& p : gmsh_lattice_points(face_type, m))
     {
       auto [a, b] = gmsh_edge_coordinates(face_type, p, m);
       points.push_back(k * v[f[0]] + (a + 1) * e0 + (b + 1) * e1);
@@ -766,7 +731,7 @@ std::vector<LatticePoint> gmsh_lattice_points(mesh::CellType cell, int k)
     std::vector<int> z = {0, k - 2};
     for (int t = 1; t < k - 2; ++t)
       z.push_back(t);
-    for (const LatticePoint& p :
+    for (const std::array<int, 3>& p :
          gmsh_lattice_points(mesh::CellType::triangle, k - 3))
     {
       auto [a, b] = gmsh_edge_coordinates(mesh::CellType::triangle, p, k - 3);
@@ -789,7 +754,7 @@ std::vector<LatticePoint> gmsh_lattice_points(mesh::CellType cell, int k)
       break;
 
     // Move the lower-degree cell one step along each edge at vertex 0
-    LatticePoint shift = reduction * v[0];
+    std::array<int, 3> shift = reduction * v[0];
     for (auto [a, b] : gmsh_edges(cell))
     {
       if (a == 0)
@@ -797,7 +762,7 @@ std::vector<LatticePoint> gmsh_lattice_points(mesh::CellType cell, int k)
       else if (b == 0)
         shift = shift + (v[a] - v[0]);
     }
-    for (const LatticePoint& p : gmsh_lattice_points(cell, k - reduction))
+    for (const std::array<int, 3>& p : gmsh_lattice_points(cell, k - reduction))
       points.push_back(p + shift);
   }
   }
@@ -805,15 +770,12 @@ std::vector<LatticePoint> gmsh_lattice_points(mesh::CellType cell, int k)
   return points;
 }
 //-----------------------------------------------------------------------------
-/// @brief DOLFINx's node order of a Lagrange cell.
-///
-/// Read from the equispaced Basix Lagrange element, so that it follows
-/// any change of the Basix node layout.
-///
+/// @brief Lattice coordinates of the nodes of an equispaced Basix
+/// Lagrange cell.
 /// @param[in] cell Cell type.
 /// @param[in] k Degree of the cell.
-/// @return The lattice points of the nodes, in DOLFINx order.
-std::vector<LatticePoint> basix_lattice_points(mesh::CellType cell, int k)
+/// @return Lattice coordinates of the nodes, in DOLFINx order.
+std::vector<std::array<int, 3>> basix_lattice_points(mesh::CellType cell, int k)
 {
   basix::FiniteElement<double> e = basix::create_element<double>(
       basix::element::family::P, mesh::cell_type_to_basix_type(cell), k,
@@ -823,9 +785,6 @@ std::vector<LatticePoint> basix_lattice_points(mesh::CellType cell, int k)
 }
 //-----------------------------------------------------------------------------
 /// @brief Map from Gmsh to DOLFINx node numbers of a Lagrange cell.
-///
-/// Nodes are matched by their lattice points.
-///
 /// @param[in] cell Cell type.
 /// @param[in] num_nodes Number of nodes of the cell.
 /// @return The DOLFINx node of each Gmsh node.
@@ -834,18 +793,18 @@ std::vector<LatticePoint> basix_lattice_points(mesh::CellType cell, int k)
 std::vector<std::uint16_t> gmsh_lagrange(mesh::CellType cell, int num_nodes)
 {
   const int k = io::cells::cell_degree(cell, num_nodes);
-  const std::vector<LatticePoint> dolfinx = basix_lattice_points(cell, k);
-  const std::vector<LatticePoint> gmsh = gmsh_lattice_points(cell, k);
+  const std::vector<std::array<int, 3>> dolfinx = basix_lattice_points(cell, k);
+  const std::vector<std::array<int, 3>> gmsh = gmsh_lattice_points(cell, k);
   assert(gmsh.size() == dolfinx.size());
 
   std::vector<std::uint16_t> order(dolfinx.size());
   std::iota(order.begin(), order.end(), 0);
-  auto point = [&dolfinx](std::uint16_t i) -> const LatticePoint&
+  auto point = [&dolfinx](std::uint16_t i) -> const std::array<int, 3>&
   { return dolfinx[i]; };
   std::ranges::sort(order, std::less{}, point);
   std::vector<std::uint16_t> map;
   map.reserve(gmsh.size());
-  for (const LatticePoint& x : gmsh)
+  for (const std::array<int, 3>& x : gmsh)
   {
     auto it = std::ranges::lower_bound(order, x, std::less{}, point);
     assert(it != order.end() and dolfinx[*it] == x);
