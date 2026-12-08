@@ -86,7 +86,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install catch2 cmake g++ libblas-dev libboost-dev \
              libhdf5-mpi-dev liblapack-dev libparmetis-dev libpugixml-dev \
-             libspdlog-dev libsuperlu-dist-dev mpi-default-dev ninja-build pkg-config
+             libspdlog-dev mpi-default-dev ninja-build pkg-config
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
@@ -127,7 +127,7 @@ jobs:
           -DBUILD_TESTING=true
           -DDOLFINX_ENABLE_HDF5=true
           -DDOLFINX_ENABLE_PETSC=false
-          -DDOLFINX_ENABLE_SUPERLU_DIST=true
+          -DDOLFINX_ENABLE_SUPERLU_DIST=false
           -DDOLFINX_ENABLE_PARMETIS=true
           -DDOLFINX_INSTALL_RPATH_USE_LINK_PATH=false
 
@@ -156,7 +156,7 @@ jobs:
           --config-settings=cmake.build-type="Developer"
 
       - name: Check Python configuration
-        run: python -c "from mpi4py import MPI; import dolfinx; assert dolfinx.has_hdf5; assert not dolfinx.has_petsc; assert not dolfinx.has_petsc4py; assert dolfinx.has_superlu_dist"
+        run: python -c "from mpi4py import MPI; import dolfinx; assert dolfinx.has_hdf5; assert not dolfinx.has_petsc; assert not dolfinx.has_petsc4py; assert not dolfinx.has_superlu_dist"
 
       - name: Install system dependencies for gmsh and pyvista
         run: |
@@ -387,7 +387,7 @@ jobs:
 
       - name: Configure C++
         run: |
-          cmake -Werror=dev --warn-uninitialized -G Ninja -B build -S cpp/
+          cmake -Werror=dev --warn-uninitialized -G Ninja -B build -S cpp/ -DDOLFINX_ENABLE_SUPERLU_DIST=ON
           cmake --build build
           cmake --install build
 
