@@ -12,15 +12,19 @@
 #include <dolfinx.h>
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/graph/partitioners.h>
-#include <dolfinx/io/XDMFFile.h>
 #include <dolfinx/mesh/cell_types.h>
 #include <memory>
 #include <numeric>
+
+#ifdef HAS_HDF5
+#include <dolfinx/io/XDMFFile.h>
+#endif
 
 using namespace dolfinx;
 
 namespace
 {
+#ifdef HAS_HDF5
 constexpr int N = 8;
 
 /// @brief Create a mesh and save to the file 'mesh.xdmf'
@@ -36,6 +40,7 @@ constexpr int N = 8;
   io::XDMFFile file(MPI_COMM_SELF, "mesh.xdmf", "w");
   file.write_mesh(*mesh);
 }
+#endif
 
 [[maybe_unused]] void test_create_box(const graph::partition_fn& part,
                                       mesh::CellType celltype)
@@ -97,6 +102,7 @@ constexpr int N = 8;
   MPI_Comm_free(&comm);
 }
 
+#ifdef HAS_HDF5
 void test_distributed_mesh(const graph::partition_fn& partitioner)
 {
   using T = double;
@@ -170,6 +176,7 @@ void test_distributed_mesh(const graph::partition_fn& partitioner)
   if (subset_comm != MPI_COMM_NULL)
     MPI_Comm_free(&subset_comm);
 }
+#endif
 } // namespace
 
 /// Create a mesh on even ranks and distribute to all ranks in mpi_comm
@@ -193,6 +200,7 @@ TEST_CASE("Create box", "[create_box]")
   // #endif
 }
 
+#ifdef HAS_HDF5
 TEST_CASE("Distributed Mesh", "[distributed_mesh]")
 {
   MPI_Barrier(MPI_COMM_WORLD);
@@ -211,3 +219,4 @@ TEST_CASE("Distributed Mesh", "[distributed_mesh]")
       test_distributed_mesh(graph::kahip::partitioner(1, 1, 0.03, false)));
 #endif
 }
+#endif
