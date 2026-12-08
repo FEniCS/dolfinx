@@ -540,6 +540,7 @@ if has_hdf5:
         msh.basix_cell(),
         cmap.degree,
         lagrange_variant=basix.LagrangeVariant(cmap.variant),
+        dtype=default_real_type,
     )
     u_nodes = fem.Function(fem.functionspace(msh, element), dtype=dtype)
     u_nodes.interpolate(u)
