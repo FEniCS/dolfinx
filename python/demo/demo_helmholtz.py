@@ -733,8 +733,9 @@ def partition_local_cells(msh: mesh.Mesh, num_parts: int, layers: int):
     """Partition local cells and grow the parts by vertex adjacency."""
     topology = msh.topology
     tdim = topology.dim
+    # Process-local vertex indices are unique on MPI.COMM_SELF
     c_to_v = topology.connectivity(tdim, 0)
-    vertices = topology.index_map(0).local_to_global(c_to_v.array)
+    vertices = c_to_v.array.astype(np.int64)
     cells = graph.adjacencylist(vertices.reshape(c_to_v.num_nodes, -1))
     dual = mesh.build_dual_graph(MPI.COMM_SELF, topology.cell_type, cells)
     # With ghosting disabled there is exactly one destination per cell.
@@ -751,17 +752,46 @@ def partition_local_cells(msh: mesh.Mesh, num_parts: int, layers: int):
 
 
 def subdomain_mesh(msh: mesh.Mesh, cells):
-    """Copy the selected cells onto a mesh on ``MPI.COMM_SELF``."""
+    """Copy the selected cells onto a mesh on ``MPI.COMM_SELF``.
+
+    Returns:
+        The subdomain mesh, and for each of its input nodes the
+        geometry node of ``msh`` it copies.
+    """
     geometry_dofmap = msh.geometry.dofmaps[0][cells]
     nodes, local = np.unique(geometry_dofmap, return_inverse=True)
     parent_domain = msh.ufl_domain()
     assert parent_domain is not None
     domain = ufl.Mesh(parent_domain.ufl_coordinate_element())
-    return mesh.create_mesh(
+    sub_msh = mesh.create_mesh(
         MPI.COMM_SELF,
         local.reshape(geometry_dofmap.shape).astype(np.int64),
         domain,
         msh.geometry.x[nodes, : msh.geometry.dim],
+    )
+    return sub_msh, nodes
+
+
+def subdomain_facet_tags(msh: mesh.Mesh, tags: mesh.MeshTags, cells, sub_msh: mesh.Mesh, nodes):
+    """Transfer the facet tags of ``msh`` to a subdomain mesh.
+
+    A tagged facet is on the boundary of ``msh``, so it has one cell,
+    and it belongs to the subdomain when that cell does. Its geometry
+    nodes, renumbered as input nodes of the subdomain mesh, identify it
+    there.
+    """
+    fdim = msh.topology.dim - 1
+    f_to_c = msh.topology.connectivity(fdim, fdim + 1)
+    cell_map = msh.topology.index_map(fdim + 1)
+    in_subdomain = np.zeros(cell_map.size_local + cell_map.num_ghosts, dtype=bool)
+    in_subdomain[cells] = True
+    keep = in_subdomain[f_to_c.array[f_to_c.offsets[tags.indices]]]
+    facet_nodes = mesh.entities_to_geometry(msh, fdim, tags.indices[keep])
+    entities = np.searchsorted(nodes, facet_nodes).astype(np.int64)
+    entities, values = io.distribute_entity_data(sub_msh, fdim, entities, tags.values[keep])
+    sub_msh.topology.create_connectivity(fdim, fdim + 1)
+    return mesh.meshtags_from_entities(
+        sub_msh, fdim, graph.adjacencylist(entities), values.astype(np.int32)
     )
 
 
@@ -771,7 +801,6 @@ def build_subdomains(mesh_data: io.gmsh.MeshData, V: fem.FunctionSpace, radius: 
     fdim = msh.topology.dim - 1
     tags = mesh_data.facet_tags
     assert tags is not None, "Facet tags are missing"
-    physical_facets = scipy.spatial.cKDTree(mesh.compute_midpoints(msh, fdim, tags.indices))
     radiating_tag = mesh_data.physical_groups["radiating"].tag
     radiation_marker, interface_marker = 1, 2
     x_dofs = scipy.spatial.cKDTree(V.tabulate_dof_coordinates())
@@ -780,20 +809,23 @@ def build_subdomains(mesh_data: io.gmsh.MeshData, V: fem.FunctionSpace, radius: 
 
     built = []
     for cells in partition_local_cells(msh, subdomains_per_process, overlap):
-        sub_msh = subdomain_mesh(msh, cells)
-        sub_msh.topology.create_connectivity(fdim, fdim + 1)
-        boundary = mesh.exterior_facet_indices(sub_msh.topology)
-        midpoints = mesh.compute_midpoints(sub_msh, fdim, boundary)
+        sub_msh, nodes = subdomain_mesh(msh, cells)
 
-        # Match obstacle and radiation facets of the full mesh.
-        distance, nearest = physical_facets.query(midpoints)
-        physical = distance < match_tolerance
-        radiating = np.zeros(boundary.size, dtype=bool)
-        radiating[physical] = tags.values[nearest[physical]] == radiating_tag
-        interface_facets = boundary[~physical]
-        marked = radiating | ~physical
-        values = np.where(radiating[marked], radiation_marker, interface_marker).astype(np.int32)
-        facet_tags = mesh.meshtags(sub_msh, fdim, boundary[marked], values)
+        # Boundary facets of the subdomain that are not on the boundary
+        # of the domain form the artificial interface
+        physical = subdomain_facet_tags(msh, tags, cells, sub_msh, nodes)
+        boundary = mesh.exterior_facet_indices(sub_msh.topology)
+        interface_facets = np.setdiff1d(boundary, physical.indices)
+        radiating_facets = physical.indices[physical.values == radiating_tag]
+        marked = np.concatenate((radiating_facets, interface_facets))
+        values = np.concatenate(
+            (
+                np.full(radiating_facets.size, radiation_marker, dtype=np.int32),
+                np.full(interface_facets.size, interface_marker, dtype=np.int32),
+            )
+        )
+        order = np.argsort(marked)
+        facet_tags = mesh.meshtags(sub_msh, fdim, marked[order], values[order])
 
         V_sub = fem.functionspace(sub_msh, ("Lagrange", degree))
         u, v = ufl.TrialFunction(V_sub), ufl.TestFunction(V_sub)
