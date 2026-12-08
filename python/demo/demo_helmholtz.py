@@ -471,13 +471,12 @@ def mie_series(x, k: float, a: float):
 
 
 # The series solution is interpolated into a higher-degree space and
-# compared with the computed field. The error combines the finite element
-# discretisation error with the error made by the approximate radiation
-# condition. The second leads here, but neither can be removed on its
-# own: halving the cell size alone, or moving $\Gamma_{R}$ from four to
-# twelve wavelengths beyond the cylinder alone, leaves the error at
-# $1.8 \times 10^{-2}$, the larger domain carrying more pollution error,
-# while doing both brings it down to $3.4 \times 10^{-3}$.
+# compared with the computed field. The error combines discretisation error
+# with the larger error of the radiation condition, and reducing either
+# alone does not help: halving the cell size, or moving $\Gamma_{R}$ from
+# four to twelve wavelengths beyond the cylinder, leaves the error at
+# $1.8 \times 10^{-2}$ (the larger domain carries more pollution error);
+# doing both gives $3.4 \times 10^{-3}$.
 
 # +
 V_exact = fem.functionspace(mesh_data.mesh, ("Lagrange", degree + 2))
@@ -628,53 +627,49 @@ if pyvista is not None:
 
 # ## Solving without a direct factorisation
 #
-# Sparse LU is cheap for these two-dimensional problems, but its factors
-# fill in quickly in three dimensions. Krylov methods avoid this cost, yet
-# standard multigrid and incomplete factorisations struggle with the
-# indefinite Helmholtz operator {cite}`gander2019helmholtz`.
-# Unpreconditioned GMRES takes about 3000 iterations on the reflector
+# Sparse LU factors fill in quickly in three dimensions. Krylov methods
+# avoid this, but standard multigrid and incomplete factorisations struggle
+# with the indefinite Helmholtz operator {cite}`gander2019helmholtz`:
+# unpreconditioned GMRES takes about 3000 iterations on the reflector
 # problem.
 #
-# Overlapping Schwarz {cite}`dolean2015ddm` covers the domain with
-# overlapping subdomains $\Omega_i$ and solves a Helmholtz problem on each,
+# Overlapping Schwarz {cite}`dolean2015ddm` solves a Helmholtz problem on
+# each overlapping subdomain $\Omega_i$,
 #
 # $$
 # M^{-1} = \sum_i R_i^{T} D_i A_i^{-1} R_i,
 # $$
 #
 # where $R_i$ restricts to the degrees of freedom of $\Omega_i$ and the
-# diagonal weights $D_i$ form a partition of unity, so the weights sum to
-# one at each degree of freedom.
+# diagonal $D_i$ form a partition of unity.
 #
-# **The transmission condition.** A Dirichlet condition on the artificial
-# interface $\Gamma_i$ reflects outgoing waves and gives a nearly singular
-# local problem when $k^2$ is close to a subdomain Dirichlet eigenvalue.
-# Optimised restricted additive Schwarz (ORAS) {cite}`stcyr2007oras` uses
-# the impedance condition of Després {cite}`despres1990helmholtz`, the same
-# condition used on the outer boundary,
+# **Transmission condition.** A Dirichlet condition on the artificial
+# interface $\Gamma_i$ reflects outgoing waves, and is nearly singular when
+# $k^2$ is near a subdomain Dirichlet eigenvalue. Optimised restricted
+# additive Schwarz (ORAS) {cite}`stcyr2007oras` instead uses the impedance
+# condition of Després {cite}`despres1990helmholtz`, as on the outer
+# boundary,
 #
 # $$
 # \frac{\partial u}{\partial n} - i k u = 0 \quad \text{on } \Gamma_i.
 # $$
 #
-# **The coarse space.** One-level Schwarz only couples neighbouring
-# subdomains, so its iteration count grows as more subdomains are added.
-# The coarse solve couples them globally. On each subdomain, the discrete
-# Dirichlet-to-Neumann (DtN) operator {cite}`nataf2011dtn,conen2014dtn` is
-# the Schur complement on the artificial interface,
+# **Coarse space.** One-level Schwarz couples only neighbouring subdomains,
+# so its iterations grow with their number; a coarse solve couples them
+# globally. The discrete Dirichlet-to-Neumann (DtN) operator
+# {cite}`nataf2011dtn,conen2014dtn` of a subdomain is the Schur complement
+# on $\Gamma_i$ of its operator with the natural condition there,
 #
 # $$
-# S_i = A_{\Gamma \Gamma} - A_{\Gamma I} A_{II}^{-1} A_{I \Gamma}.
+# S_i = A_{\Gamma \Gamma} - A_{\Gamma I} A_{II}^{-1} A_{I \Gamma},
 # $$
 #
-# Here $I$ denotes the remaining degrees of freedom, and the blocks come
-# from the local Helmholtz operator with the natural condition on
-# $\Gamma_i$. The modes of $S_i g = \lambda M_{\Gamma} g$ with small
-# $|\lambda|$ are the interface traces that the local solves damp least,
-# where $M_{\Gamma}$ is the interface mass matrix. Extending these modes
-# into the subdomain by a Helmholtz solve and weighting by a partition of
-# unity gives the columns of $Z$. The coarse correction is applied by
-# deflation,
+# where $I$ denotes the remaining degrees of freedom. Eigenmodes of
+# $S_i g = \lambda M_{\Gamma} g$ with small $|\lambda|$, where $M_{\Gamma}$
+# is the interface mass matrix, are the traces the local solves damp least.
+# Extended by a local Helmholtz solve and weighted by the partition of
+# unity, they form the columns of $Z$, and the coarse correction is applied
+# by deflation,
 #
 # $$
 # M_{2}^{-1} = Q + M^{-1} (I - A Q), \qquad Q = Z E^{-1} Z^{*},
@@ -685,18 +680,18 @@ if pyvista is not None:
 #
 # Each process partitions its cells on {py:data}`MPI.COMM_SELF
 # <mpi4py.MPI.COMM_SELF>`, grows each part by one cell layer, and assembles
-# the local operators on separate meshes. Between processes the overlap
-# comes from {py:attr}`GhostMode.shared_facet <dolfinx.mesh.GhostMode>`. A
-# forward scatter provides ghost values for $R_i$. The weights $D_i$ assign
-# each owned degree of freedom to its first local subdomain, so $R_i^T D_i$
-# needs no communication. Each process holds the columns of $Z$ from its
-# own subdomains. The coarse matrix and right-hand side are summed across
-# processes.
+# the local operators on separate meshes. The overlap between processes is
+# the ghost layer of {py:attr}`GhostMode.shared_facet
+# <dolfinx.mesh.GhostMode>`; a forward scatter supplies the ghost values
+# for $R_i$. $D_i$ gives each owned degree of freedom to its first local
+# subdomain, so $R_i^T D_i$ needs no communication. Each process holds its
+# subdomains' columns of $Z$, and only the coarse matrix and right-hand
+# side are summed across processes.
 #
-# Complex PETSc supports the parallel solve with a Python preconditioner.
-# SciPy runs in serial even with a real PETSc build. The demo runs both
-# where available. SciPy tests the true residual, whereas PETSc's
-# left-preconditioned GMRES tests the preconditioned residual.
+# The Krylov solves use complex PETSc in parallel, with a Python
+# preconditioner, and SciPy in serial, which also works with real PETSc;
+# the demo runs whichever are available. SciPy tests the true residual,
+# PETSc's left-preconditioned GMRES the preconditioned one.
 
 # +
 if not (has_parmetis or has_ptscotch or has_kahip):
@@ -1077,9 +1072,9 @@ for label, preconditioner in (
         PETSc.Sys.Print(f"{label:<24}{name:>8}{count:>12}{elapsed:>11.2f}{error:>10.1e}")
 # -
 
-# At this size sparse LU is fastest. ORAS cuts the iteration count from
-# thousands to tens, and the DtN space reduces it further. For example,
-# PETSc runs on a similar reflector mesh give the following counts:
+# At this size sparse LU is fastest. ORAS cuts the iterations from
+# thousands to tens, and the DtN space cuts them further (PETSc, on a
+# similar reflector mesh):
 #
 # | processes | subdomains | one-level | two-level |
 # | --------- | ---------- | --------- | --------- |
@@ -1087,13 +1082,12 @@ for label, preconditioner in (
 # | 2         | 8          | 78        | 53        |
 # | 4         | 16         | 99        | 80        |
 #
-# Building the coarse space and applying the extra solve and mat-vec still
-# costs more than the saved iterations here. The coarse solve can pay off
-# when communication across many subdomains takes more iterations or when
-# setup is shared across multiple right-hand sides. Overlap and the
-# transmission condition also matter. With two layers of overlap and 16
-# subdomains, one-level ORAS took 43 iterations on the same earlier mesh,
-# versus about 8800 with Dirichlet transmission.
+# Here the coarse setup, and the extra solve and mat-vec per iteration,
+# cost more than the iterations saved; the coarse space can pay off with
+# many subdomains or many right-hand sides. Overlap and transmission matter
+# too: with two cell layers of overlap and 16 subdomains, one-level ORAS
+# took 43 iterations on the earlier mesh, against about 8800 with Dirichlet
+# transmission.
 
 # ## References
 # ```{bibliography}
