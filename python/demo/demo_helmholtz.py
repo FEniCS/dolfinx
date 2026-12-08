@@ -115,7 +115,6 @@ import gmsh
 import numpy as np
 import scipy.linalg
 import scipy.sparse.linalg
-import scipy.spatial
 import scipy.special
 
 import basix.ufl
@@ -709,8 +708,6 @@ overlap = 1  # Cell layers
 coarse_threshold = 2 * k
 iteration_limit = 500
 restart = 100
-# Allow for float32 roundoff when matching coordinates on different meshes.
-match_tolerance = 1e-3 * h_obstacle
 tolerance = np.sqrt(np.finfo(dtype).eps)
 # -
 
@@ -803,7 +800,6 @@ def build_subdomains(mesh_data: io.gmsh.MeshData, V: fem.FunctionSpace, radius: 
     assert tags is not None, "Facet tags are missing"
     radiating_tag = mesh_data.physical_groups["radiating"].tag
     radiation_marker, interface_marker = 1, 2
-    x_dofs = scipy.spatial.cKDTree(V.tabulate_dof_coordinates())
     index_map = V.dofmap.index_map
     counter = la.vector(index_map, 1, dtype=dtype)
 
@@ -838,11 +834,15 @@ def build_subdomains(mesh_data: io.gmsh.MeshData, V: fem.FunctionSpace, radius: 
         A = fem.assemble_matrix(fem.form(a, dtype=dtype)).to_scipy().tocsc()
         M = fem.assemble_matrix(fem.form(m, dtype=dtype)).to_scipy().tocsc()
 
-        distance, dofs = x_dofs.query(V_sub.tabulate_dof_coordinates())
-        assert distance.max() < match_tolerance, "subdomain degrees-of-freedom not matched"
+        # A subdomain cell keeps its parent's vertex order, and Lagrange
+        # dofmaps are permuted to the reference cell, so the two cell
+        # dofmaps list the same degrees-of-freedom in the same order.
+        parent = cells[sub_msh.topology.original_cell_index]
+        dofs = np.empty(V_sub.dofmap.index_map.size_local, dtype=np.int32)
+        dofs[V_sub.dofmap.list] = V.dofmap.list[parent]
         interface = np.sort(fem.locate_dofs_topological(V_sub, fdim, interface_facets))
         interior = np.setdiff1d(np.arange(dofs.size), interface)
-        built.append((dofs.astype(np.int32), interface, interior, A, M))
+        built.append((dofs, interface, interior, A, M))
         counter.array[dofs] += 1
 
     # Count copies of each degree of freedom across processes.
