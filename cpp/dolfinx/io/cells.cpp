@@ -477,8 +477,10 @@ std::array<int, 3> operator*(int s, const std::array<int, 3>& a)
   return {s * a[0], s * a[1], s * a[2]};
 }
 //-----------------------------------------------------------------------------
-/// @brief Coordinates of points in the frame of a Basix reference cell
-/// with origin at vertex 0 and axes along the edges at vertex 0.
+/// @brief Coordinates of points in the frame of a Basix reference cell.
+///
+/// The frame has its origin at vertex 0 and its axes along the edges at
+/// vertex 0.
 /// @param[in] cell Cell type.
 /// @param[in] x Points on the reference cell, row-major, shape
 /// `(num_points, tdim)`.
@@ -544,14 +546,16 @@ std::vector<double> frame_coordinates(mesh::CellType cell,
   return coordinates;
 }
 //-----------------------------------------------------------------------------
-/// @brief Integer coordinates of points on the degree-`k` lattice of a
-/// Basix reference cell.
+/// @brief Lattice points of nodes of a degree-`k` Basix reference cell.
+///
+/// The lattice point of a node is `k` times the frame coordinates of the
+/// node (see ::frame_coordinates), padded with zeros to length 3. The
+/// nodes of an equispaced degree-`k` cell have integer lattice points.
 /// @param[in] cell Cell type.
-/// @param[in] x Points on the reference cell, row-major, shape
-/// `(num_points, tdim)`.
-/// @param[in] k Degree of the lattice.
-/// @return Lattice coordinates of each point, padded with zeros to
-/// length 3.
+/// @param[in] x Nodes on the reference cell, row-major, shape
+/// `(num_nodes, tdim)`.
+/// @param[in] k Degree of the cell.
+/// @return Lattice point of each node.
 std::vector<std::array<int, 3>> lattice_points(mesh::CellType cell,
                                                std::span<const double> x, int k)
 {
@@ -570,9 +574,9 @@ std::vector<std::array<int, 3>> lattice_points(mesh::CellType cell,
   return points;
 }
 //-----------------------------------------------------------------------------
-/// @brief Gmsh's vertex numbering of a cell.
+/// @brief Gmsh numbering of the vertices of a cell.
 /// @param[in] cell Cell type.
-/// @return The Basix vertex of each Gmsh vertex, in Gmsh order.
+/// @return Basix number of each Gmsh vertex, in Gmsh order.
 std::vector<int> gmsh_vertices(mesh::CellType cell)
 {
   switch (cell)
@@ -596,9 +600,9 @@ std::vector<int> gmsh_vertices(mesh::CellType cell)
   }
 }
 //-----------------------------------------------------------------------------
-/// @brief Degree-1 lattice coordinates of Gmsh's vertices.
+/// @brief Lattice points of the vertices of a degree-1 cell.
 /// @param[in] cell Cell type.
-/// @return Lattice coordinates of each Gmsh vertex, in Gmsh order.
+/// @return Lattice point of each Gmsh vertex, in Gmsh order.
 std::vector<std::array<int, 3>> gmsh_vertex_points(mesh::CellType cell)
 {
   const basix::cell::type basix_cell = mesh::cell_type_to_basix_type(cell);
@@ -611,10 +615,12 @@ std::vector<std::array<int, 3>> gmsh_vertex_points(mesh::CellType cell)
   return v;
 }
 //-----------------------------------------------------------------------------
-/// @brief Gmsh's edges of a cell, in Gmsh order.
+/// @brief Gmsh edges of a cell.
+///
+/// Gmsh numbers the nodes inside an edge from the first vertex of the
+/// edge to the second.
 /// @param[in] cell Cell type.
-/// @return The edges as pairs of Gmsh vertices. The nodes inside an edge
-/// run from its first vertex to its second.
+/// @return Gmsh vertices of each edge, in Gmsh order.
 std::vector<std::array<int, 2>> gmsh_edges(mesh::CellType cell)
 {
   switch (cell)
@@ -640,12 +646,14 @@ std::vector<std::array<int, 2>> gmsh_edges(mesh::CellType cell)
   }
 }
 //-----------------------------------------------------------------------------
-/// @brief Gmsh's faces of a 3D cell, in Gmsh order.
+/// @brief Gmsh faces of a 3D cell.
+///
+/// Gmsh numbers the nodes inside a face as the nodes of a lower-degree
+/// Gmsh triangle or quadrilateral, with vertex `i` nearest vertex `i` of
+/// the face.
 /// @param[in] cell Cell type.
-/// @return The faces as lists of Gmsh vertices, empty for cells of
-/// dimension below 3. A face's nodes are ordered as a Gmsh triangle or
-/// quadrilateral with vertex 0 at the face's first vertex and edges to
-/// its second and last vertices.
+/// @return Gmsh vertices of each face, in Gmsh order. Empty for cells of
+/// dimension below 3.
 std::vector<std::vector<int>> gmsh_faces(mesh::CellType cell)
 {
   switch (cell)
@@ -664,14 +672,17 @@ std::vector<std::vector<int>> gmsh_faces(mesh::CellType cell)
   }
 }
 //-----------------------------------------------------------------------------
-/// @brief Coordinates of a lattice point on a Gmsh triangle or
-/// quadrilateral along its edges from vertex 0 to vertex 1 and to its last
-/// vertex.
+/// @brief Edge coordinates of a lattice point on a Gmsh triangle or
+/// quadrilateral.
+///
+/// The edge coordinates `(a, b)` of a lattice point `p` on a degree-`m`
+/// cell satisfy `p = m v_0 + a (v_1 - v_0) + b (v_n - v_0)`, where `v_i`
+/// is the lattice point of Gmsh vertex `i` of the degree-1 cell and `v_n`
+/// that of the last Gmsh vertex.
 /// @param[in] cell Triangle or quadrilateral.
-/// @param[in] p Lattice coordinates on a cell of degree `m`.
+/// @param[in] p Lattice point on the degree-`m` cell.
 /// @param[in] m Degree of the cell.
-/// @return The coordinates `(a, b)` such that `p` is `m` times vertex 0
-/// plus `a` times the first edge plus `b` times the second.
+/// @return Edge coordinates of `p`.
 std::array<int, 2> gmsh_edge_coordinates(mesh::CellType cell,
                                          const std::array<int, 3>& p, int m)
 {
@@ -684,10 +695,10 @@ std::array<int, 2> gmsh_edge_coordinates(mesh::CellType cell,
           (e0[0] * q[1] - e0[1] * q[0]) / det};
 }
 //-----------------------------------------------------------------------------
-/// @brief Lattice coordinates of the nodes of a Gmsh Lagrange cell.
+/// @brief Lattice points of the nodes of a degree-`k` Gmsh Lagrange cell.
 /// @param[in] cell Cell type.
 /// @param[in] k Degree of the cell.
-/// @return Lattice coordinates of the nodes, in Gmsh order.
+/// @return Lattice point of each node, in Gmsh order.
 std::vector<std::array<int, 3>> gmsh_lattice_points(mesh::CellType cell, int k)
 {
   const std::vector<std::array<int, 3>> v = gmsh_vertex_points(cell);
@@ -727,7 +738,8 @@ std::vector<std::array<int, 3>> gmsh_lattice_points(mesh::CellType cell, int k)
   {
     if (k < 3)
       break;
-    // The vertical edge is ordered as a line of degree k - 2: ends first
+    // Gmsh numbers each vertical column of interior nodes as the nodes
+    // of a degree k - 2 line: the two ends, then the interior
     std::vector<int> z = {0, k - 2};
     for (int t = 1; t < k - 2; ++t)
       z.push_back(t);
@@ -753,7 +765,8 @@ std::vector<std::array<int, 3>> gmsh_lattice_points(mesh::CellType cell, int k)
     if (k < reduction)
       break;
 
-    // Move the lower-degree cell one step along each edge at vertex 0
+    // Gmsh numbers the interior nodes as the nodes of a degree
+    // k - reduction cell, moved one step along each edge at vertex 0
     std::array<int, 3> shift = reduction * v[0];
     for (auto [a, b] : gmsh_edges(cell))
     {
@@ -770,11 +783,11 @@ std::vector<std::array<int, 3>> gmsh_lattice_points(mesh::CellType cell, int k)
   return points;
 }
 //-----------------------------------------------------------------------------
-/// @brief Lattice coordinates of the nodes of an equispaced Basix
+/// @brief Lattice points of the nodes of a degree-`k` equispaced Basix
 /// Lagrange cell.
 /// @param[in] cell Cell type.
 /// @param[in] k Degree of the cell.
-/// @return Lattice coordinates of the nodes, in DOLFINx order.
+/// @return Lattice point of each node, in DOLFINx order.
 std::vector<std::array<int, 3>> basix_lattice_points(mesh::CellType cell, int k)
 {
   basix::FiniteElement<double> e = basix::create_element<double>(
@@ -784,10 +797,10 @@ std::vector<std::array<int, 3>> basix_lattice_points(mesh::CellType cell, int k)
   return lattice_points(cell, e.points().first, k);
 }
 //-----------------------------------------------------------------------------
-/// @brief Map from Gmsh to DOLFINx node numbers of a Lagrange cell.
+/// @brief Map from Gmsh to DOLFINx node numbering of a Lagrange cell.
 /// @param[in] cell Cell type.
 /// @param[in] num_nodes Number of nodes of the cell.
-/// @return The DOLFINx node of each Gmsh node.
+/// @return DOLFINx number of each Gmsh node.
 /// @throws std::invalid_argument If no Lagrange cell of type `cell` has
 /// `num_nodes` nodes.
 std::vector<std::uint16_t> gmsh_lagrange(mesh::CellType cell, int num_nodes)
