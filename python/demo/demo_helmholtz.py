@@ -108,8 +108,9 @@ import numpy as np
 import scipy.sparse.linalg
 import scipy.special
 
+import basix.ufl
 import ufl
-from dolfinx import default_real_type, default_scalar_type, fem, io, la, plot
+from dolfinx import default_real_type, default_scalar_type, fem, has_hdf5, io, la, plot
 from dolfinx.fem.petsc import LinearProblem
 
 try:
@@ -209,8 +210,12 @@ def generate_mesh(obstacles, radius: float) -> gmsh.model:  # type: ignore[no-an
     model.addPhysicalGroup(1, obstacle_curves, name="obstacle")
     model.addPhysicalGroup(1, radiating_curves, name="radiating")
 
+    # The Distance field samples each curve at a fixed number of points
+    # (20 by default), which must be fine enough to resolve `h_obstacle`
+    longest = max(model.occ.getMass(1, c) for c in obstacle_curves)
     model.mesh.field.add("Distance", 1)
     model.mesh.field.setNumbers(1, "CurvesList", obstacle_curves)
+    model.mesh.field.setNumber(1, "Sampling", int(np.ceil(longest / h_obstacle)) + 1)
     model.mesh.field.add("Threshold", 2)
     model.mesh.field.setNumber(2, "InField", 1)
     model.mesh.field.setNumber(2, "SizeMin", h_obstacle)
@@ -247,7 +252,10 @@ def create_mesh(obstacles, radius: float) -> io.gmsh.MeshData:
         name to tag.
     """
     model = generate_mesh(obstacles, radius) if MPI.COMM_WORLD.rank == 0 else None
-    return io.gmsh.model_to_mesh(model, MPI.COMM_WORLD, rank=0, gdim=2)
+    mesh_data = io.gmsh.model_to_mesh(model, MPI.COMM_WORLD, rank=0, gdim=2)
+    if model is not None:
+        model.remove()  # The Gmsh model is no longer needed
+    return mesh_data
 
 
 # ## Solver
@@ -461,13 +469,16 @@ PETSc.Sys.Print(f"Relative L2 error in the scattered field: {relative_l2_error(u
 
 # +
 focal_length = 1.5
-aperture = 2.0  # Half-height of the reflector
-disc_radius = 0.2  # Larger than half the spacing, so neighbours overlap
+half_aperture = 2.0  # Half-height of the reflector
 
-y = np.linspace(-aperture, aperture, 13)  # Centres of the discs
-reflector = [(-(y_i**2) / (4 * focal_length), y_i, disc_radius) for y_i in y]
+y = np.linspace(-half_aperture, half_aperture, 13)
+centres = np.column_stack((-(y**2) / (4 * focal_length), y))
+# Larger than half the largest distance between neighbouring centres, so
+# that neighbouring discs overlap
+disc_radius = 0.6 * np.max(np.linalg.norm(np.diff(centres, axis=0), axis=1))
+reflector = [(x_c, y_c, disc_radius) for x_c, y_c in centres]
 
-radius = 3.5  # Leaves three wavelengths between the focus and the boundary
+radius = 3.5  # Leaves four wavelengths between the focus and the boundary
 mesh_data = create_mesh(reflector, radius)
 gmsh.finalize()  # No more meshing to do
 
@@ -491,12 +502,13 @@ u.interpolate(fem.Expression(u_s + plane_wave(msh), V.element.interpolation_poin
 # $$
 # G = \left( \frac{\int_{\Omega} w |u|^2 \, {\rm d} x}
 # {\int_{\Omega} w \, {\rm d} x} \right)^{1/2}, \qquad
-# w = e^{-|\boldsymbol{x} - \boldsymbol{x}_{f}|^2 / 2 \sigma^2} .
+# w = e^{-|\boldsymbol{x} - \boldsymbol{x}_{f}|^2 / (2 \sigma^2)} .
 # $$
 #
 # The window width $\sigma = \lambda / 2$ is comparable with the
 # diffraction-limited spot size $\lambda f / D$ of a reflector of
-# aperture $D$. A value greater than one means that the reflector
+# aperture $D$ (its full height, twice `half_aperture`). A value greater
+# than one means that the reflector
 # concentrates sound at the focus.
 
 # +
@@ -516,24 +528,37 @@ PETSc.Sys.Print(f"Amplitude gain at the focus: {np.sqrt(abs(intensity) / abs(wei
 # real-valued, so the real and imaginary parts are written as the two
 # components of a vector field, whose magnitude is the amplitude $|u|$.
 #
-# The mesh geometry is second-order and the solution is of degree two,
-# so the degrees-of-freedom of `V` and the nodes of the mesh are the same
-# points. Taking the solution cell by cell through the two dofmaps moves
-# its values into the node ordering that VTKHDF expects. Only the values
-# at nodes owned by this process are written.
+# The field is first interpolated into the Lagrange space of the mesh's
+# coordinate element, whose degrees-of-freedom are the mesh nodes; with
+# the parameters above it has the same nodes as `V`. Taking that field
+# cell by cell through the two dofmaps moves its values into the node
+# ordering that VTKHDF expects. Only the values at nodes owned by this
+# process are written. VTKHDF output requires DOLFINx to be built with
+# HDF5.
 
 # +
 results = Path("out_helmholtz")
 results.mkdir(exist_ok=True)
-filename = results / "u_total.vtkhdf"
 
-u_cells = u.x.array[V.dofmap.list]
-values = np.zeros((msh.geometry.x.shape[0], 2), dtype=default_real_type)
-values[msh.geometry.dofmaps[0]] = np.stack((u_cells.real, u_cells.imag), axis=-1)
+if has_hdf5:
+    cmap = msh.geometry.cmaps[0]
+    element = basix.ufl.element(
+        "Lagrange",
+        msh.basix_cell(),
+        cmap.degree,
+        lagrange_variant=basix.LagrangeVariant(cmap.variant),
+    )
+    u_nodes = fem.Function(fem.functionspace(msh, element), dtype=dtype)
+    u_nodes.interpolate(u)
 
-num_nodes_owned = msh.geometry.index_map().size_local
-io.vtkhdf.write_mesh(filename, msh)
-io.vtkhdf.write_point_data(filename, msh, values[:num_nodes_owned].reshape(-1), 0.0)
+    u_cells = u_nodes.x.array[u_nodes.function_space.dofmap.list]
+    values = np.zeros((msh.geometry.x.shape[0], 2), dtype=default_real_type)
+    values[msh.geometry.dofmaps[0]] = np.stack((u_cells.real, u_cells.imag), axis=-1)
+
+    num_nodes_owned = msh.geometry.index_map().size_local
+    filename = results / "u_total.vtkhdf"
+    io.vtkhdf.write_mesh(filename, msh)
+    io.vtkhdf.write_point_data(filename, msh, values[:num_nodes_owned].reshape(-1), 0.0)
 # -
 
 # Finally, the real part of the total field is plotted, with the wave
