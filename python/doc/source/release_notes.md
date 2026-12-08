@@ -2,6 +2,22 @@
 
 ## v0.12.0 (draft)
 
+### Removal of `get_petsc_lib()`
+
+`dolfinx.fem.petsc.get_petsc_lib()` has been removed. On Linux and macOS,
+code that used it to load PETSc C symbols can pass `petsc4py.PETSc.__file__`
+to the library loader. The petsc4py extension is linked to PETSc, so the
+loader can resolve symbols from that dependency.
+
+```python
+from ctypes import CDLL
+
+from petsc4py import PETSc
+
+petsc = CDLL(PETSc.__file__)
+MatSetValuesLocal = petsc.MatSetValuesLocal
+```
+
 ### Interpolating the independent components of a symmetric tensor
 
 **Authors**: [Garth N. Wells](https://github.com/garth-wells)
