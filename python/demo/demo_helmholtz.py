@@ -717,7 +717,6 @@ class Subdomain(typing.NamedTuple):
 
     dofs: np.ndarray  # Subdomain-to-process degree-of-freedom map
     weight: np.ndarray  # Mask selecting the entries kept by restricted Schwarz
-    share: np.ndarray  # Reciprocal overlap multiplicity for the coarse modes
     interface: np.ndarray
     interior: np.ndarray
     neumann: scipy.sparse.csc_matrix
@@ -793,7 +792,12 @@ def subdomain_facet_tags(msh: mesh.Mesh, tags: mesh.MeshTags, cells, sub_msh: me
 
 
 def build_subdomains(mesh_data: io.gmsh.MeshData, V: fem.FunctionSpace, radius: float):
-    """Assemble local operators and compute their partition weights."""
+    """Assemble local operators and compute their partition weights.
+
+    Returns:
+        The subdomains, and the number of subdomains holding each
+        degree-of-freedom of the process.
+    """
     msh = mesh_data.mesh
     fdim = msh.topology.dim - 1
     tags = mesh_data.facet_tags
@@ -802,8 +806,9 @@ def build_subdomains(mesh_data: io.gmsh.MeshData, V: fem.FunctionSpace, radius: 
     radiation_marker, interface_marker = 1, 2
     index_map = V.dofmap.index_map
     counter = la.vector(index_map, 1, dtype=dtype)
+    claimed = np.zeros(index_map.size_local + index_map.num_ghosts, dtype=bool)
 
-    built = []
+    subdomains = []
     for cells in partition_local_cells(msh, subdomains_per_process, overlap):
         sub_msh, nodes = subdomain_mesh(msh, cells)
 
@@ -813,15 +818,9 @@ def build_subdomains(mesh_data: io.gmsh.MeshData, V: fem.FunctionSpace, radius: 
         boundary = mesh.exterior_facet_indices(sub_msh.topology)
         interface_facets = np.setdiff1d(boundary, physical.indices)
         radiating_facets = physical.indices[physical.values == radiating_tag]
-        marked = np.concatenate((radiating_facets, interface_facets))
-        values = np.concatenate(
-            (
-                np.full(radiating_facets.size, radiation_marker, dtype=np.int32),
-                np.full(interface_facets.size, interface_marker, dtype=np.int32),
-            )
-        )
-        order = np.argsort(marked)
-        facet_tags = mesh.meshtags(sub_msh, fdim, marked[order], values[order])
+        marked = np.union1d(radiating_facets, interface_facets)
+        values = np.where(np.isin(marked, interface_facets), interface_marker, radiation_marker)
+        facet_tags = mesh.meshtags(sub_msh, fdim, marked, values.astype(np.int32))
 
         V_sub = fem.functionspace(sub_msh, ("Lagrange", degree))
         u, v = ufl.TrialFunction(V_sub), ufl.TestFunction(V_sub)
@@ -842,24 +841,13 @@ def build_subdomains(mesh_data: io.gmsh.MeshData, V: fem.FunctionSpace, radius: 
         dofs[V_sub.dofmap.list] = V.dofmap.list[parent]
         interface = np.sort(fem.locate_dofs_topological(V_sub, fdim, interface_facets))
         interior = np.setdiff1d(np.arange(dofs.size), interface)
-        built.append((dofs, interface, interior, A, M))
-        counter.array[dofs] += 1
-
-    # Count copies of each degree of freedom across processes.
-    counter.scatter_reverse(la.InsertMode.add)
-    counter.scatter_forward()
-    multiplicity = counter.array.real
-
-    claimed = np.zeros(index_map.size_local + index_map.num_ghosts, dtype=bool)
-    subdomains = []
-    for dofs, interface, interior, A, M in built:
         weight = (dofs < index_map.size_local) & ~claimed[dofs]
         claimed[dofs[weight]] = True
+        counter.array[dofs] += 1
         subdomains.append(
             Subdomain(
                 dofs=dofs,
                 weight=weight,
-                share=1 / multiplicity[dofs],
                 interface=interface,
                 interior=interior,
                 neumann=A,
@@ -868,7 +856,11 @@ def build_subdomains(mesh_data: io.gmsh.MeshData, V: fem.FunctionSpace, radius: 
                 interior_lu=scipy.sparse.linalg.splu(A[interior][:, interior].tocsc()),
             )
         )
-    return subdomains
+
+    # Count copies of each degree of freedom across processes.
+    counter.scatter_reverse(la.InsertMode.add)
+    counter.scatter_forward()
+    return subdomains, counter.array.real
 
 
 def schwarz(subdomains, scatter, num_owned: int):
@@ -885,7 +877,7 @@ def schwarz(subdomains, scatter, num_owned: int):
     return apply
 
 
-def dtn_coarse_space(subdomains, num_owned: int, threshold: float):
+def dtn_coarse_space(subdomains, multiplicity, num_owned: int, threshold: float):
     """Extend and weight the interface modes with small eigenvalues."""
     columns = []
     for s in subdomains:
@@ -900,7 +892,7 @@ def dtn_coarse_space(subdomains, num_owned: int, threshold: float):
             local[interface] = mode
             local[interior] = extension @ mode
             column = np.zeros(num_owned, dtype=dtype)
-            column[s.dofs[s.weight]] = (s.share * local)[s.weight]
+            column[s.dofs[s.weight]] = (local / multiplicity[s.dofs])[s.weight]
             columns.append(column)
     return columns
 
@@ -1000,12 +992,7 @@ def scipy_backend(a: ufl.Form, L: ufl.Form):
         if preconditioner is None:
             return scipy.sparse.linalg.spsolve(operator.tocsc(), rhs.array), None
 
-        iterations = 0
-
-        def count(_):
-            nonlocal iterations
-            iterations += 1
-
+        residuals: list[float] = []
         x, info = scipy.sparse.linalg.gmres(
             operator,
             rhs.array,
@@ -1015,10 +1002,10 @@ def scipy_backend(a: ufl.Form, L: ufl.Form):
             restart=restart,
             maxiter=max(iteration_limit // restart, 1),
             rtol=tolerance,
-            callback=count,
+            callback=residuals.append,
             callback_type="pr_norm",
         )
-        return x, iterations if info == 0 else None
+        return x, len(residuals) if info == 0 else None
 
     return matvec, solve
 
@@ -1051,12 +1038,12 @@ matvec, _ = next(iter(backends.values()))
 
 # Report the elapsed time of the slowest process.
 start = time.perf_counter()
-subdomains = build_subdomains(mesh_data, V, radius)
+subdomains, multiplicity = build_subdomains(mesh_data, V, radius)
 one_level = schwarz(subdomains, scatter, num_owned)
 subdomain_time = comm.allreduce(time.perf_counter() - start, MPI.MAX)
 
 start = time.perf_counter()
-columns = dtn_coarse_space(subdomains, num_owned, coarse_threshold)
+columns = dtn_coarse_space(subdomains, multiplicity, num_owned, coarse_threshold)
 two_level_apply, coarse_size = two_level(columns, matvec, one_level, num_owned, comm)
 coarse_time = comm.allreduce(time.perf_counter() - start, MPI.MAX)
 
