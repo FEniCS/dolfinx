@@ -137,11 +137,14 @@ target_link_libraries(dolfinx PUBLIC MPI::MPI_CXX)
 
 target_link_libraries(dolfinx PUBLIC spdlog::spdlog)
 
-# HDF5
-target_link_libraries(dolfinx PUBLIC hdf5::hdf5)
-
 # ------------------------------------------------------------------------------
 # Optional packages
+
+# HDF5
+if(_DOLFINX_USE_HDF5 AND HDF5_FOUND)
+  target_link_libraries(dolfinx PUBLIC hdf5::hdf5)
+  target_compile_definitions(dolfinx PUBLIC HAS_HDF5)
+endif()
 
 # ADIOS2
 if(_DOLFINX_USE_ADIOS2 AND ADIOS2_FOUND)
@@ -227,7 +230,10 @@ if(INSTALL_RUNTIME_DEPENDENCIES AND WIN32)
     RUNTIME_DEPENDENCY_SET dependencies DESTINATION ${CMAKE_INSTALL_BINDIR}
     PRE_EXCLUDE_REGEXES [[api-ms-win-.*]] [[ext-ms-.*]]
     POST_EXCLUDE_REGEXES [[.*(\\|/)system32(\\|/).*\.dll]]
-    DIRECTORIES $<TARGET_FILE_DIR:Basix::basix> $<TARGET_FILE_DIR:hdf5::hdf5>
+    # delvewheel puts the Basix wheel dependencies in a sibling .libs directory.
+    DIRECTORIES
+      $<TARGET_FILE_DIR:Basix::basix>
+      $<TARGET_FILE_DIR:Basix::basix>/../fenics_basix.libs
   )
 endif()
 
@@ -245,7 +251,7 @@ include(CMakePackageConfigHelpers)
 write_basic_package_version_file(
   ${PROJECT_BINARY_DIR}/dolfinx/DOLFINXConfigVersion.cmake
   VERSION ${DOLFINX_VERSION}
-  COMPATIBILITY AnyNewerVersion
+  COMPATIBILITY SameMinorVersion
 )
 
 configure_package_config_file(

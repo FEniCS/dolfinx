@@ -222,6 +222,16 @@ set_package_properties(
     PURPOSE "IO, including in parallel"
 )
 
+dolfinx_enable_option(DOLFINX_ENABLE_HDF5 "Compile with support for HDF5.")
+set_package_properties(
+  HDF5
+  PROPERTIES
+    TYPE RECOMMENDED
+    DESCRIPTION "Hierarchical Data Format 5 (HDF5)"
+    URL "https://www.hdfgroup.org/HDF5"
+    PURPOSE "XDMF and VTKHDF file IO, including in parallel"
+)
+
 dolfinx_enable_option(DOLFINX_ENABLE_PETSC "Compile with support for PETSc.")
 set_package_properties(
   PETSc
@@ -397,25 +407,6 @@ set_package_properties(
     URL "https://github.com/fenics/basix"
 )
 
-# Check for HDF5
-set(HDF5_PREFER_PARALLEL TRUE)
-find_package(HDF5 REQUIRED COMPONENTS C)
-# HDF5_IS_PARALLEL -> HDF5_PROVIDES_PARALLEL in HDF5@2.0.0
-if(NOT (HDF5_IS_PARALLEL OR HDF5_PROVIDES_PARALLEL))
-  message(
-    FATAL_ERROR
-    "Found serial HDF5, MPI HDF5 build required. Try setting HDF5_DIR or HDF5_ROOT."
-  )
-endif()
-
-set_package_properties(
-  HDF5
-  PROPERTIES
-    TYPE REQUIRED
-    DESCRIPTION "Hierarchical Data Format 5 (HDF5)"
-    URL "https://www.hdfgroup.org/HDF5"
-)
-
 # Check for UFC
 if(NOT DOLFINX_UFCX_PYTHON)
   # Check in CONFIG mode, i.e. look for installed ufcxConfig.cmake
@@ -424,7 +415,8 @@ else()
   # Check in MODULE mode (using FindUFCxPython.cmake) using Python
   # interpreter
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
-  find_package(UFCxPython 0.12 REQUIRED MODULE)
+  # A find module accepts any newer version, so cap at the next minor
+  find_package(UFCxPython 0.12...<0.13 REQUIRED MODULE)
 endif()
 
 set_package_properties(
@@ -439,6 +431,27 @@ set_package_properties(
 # Find optional packages
 if(_DOLFINX_USE_ADIOS2)
   find_package(ADIOS2 2.8.1 ${_REQUIRE_ADIOS2_KEYWORD} COMPONENTS CXX MPI)
+endif()
+
+# An MPI-enabled HDF5 build is required. A serial build is treated as not
+# found, or is an error when HDF5 is required.
+if(_DOLFINX_USE_HDF5)
+  set(HDF5_PREFER_PARALLEL TRUE)
+  find_package(HDF5 ${_REQUIRE_HDF5_KEYWORD} COMPONENTS C)
+  # HDF5_IS_PARALLEL -> HDF5_PROVIDES_PARALLEL in HDF5@2.0.0
+  if(HDF5_FOUND AND NOT (HDF5_IS_PARALLEL OR HDF5_PROVIDES_PARALLEL))
+    if(_REQUIRE_HDF5)
+      message(
+        FATAL_ERROR
+        "Found serial HDF5, MPI HDF5 build required. Try setting HDF5_DIR or HDF5_ROOT."
+      )
+    endif()
+    message(
+      STATUS
+      "Found serial HDF5, but an MPI HDF5 build is required. Not enabling HDF5."
+    )
+    set(HDF5_FOUND FALSE)
+  endif()
 endif()
 
 if(_DOLFINX_USE_PETSC)
@@ -552,6 +565,7 @@ endif()
 # ------------------------------------------------------------------------------
 # Report the optional packages that were actually found
 dolfinx_feature_info(DOLFINX_ENABLE_ADIOS2 ADIOS2_FOUND)
+dolfinx_feature_info(DOLFINX_ENABLE_HDF5 HDF5_FOUND)
 dolfinx_feature_info(DOLFINX_ENABLE_PETSC TARGET PkgConfig::PETSC)
 dolfinx_feature_info(DOLFINX_ENABLE_SLEPC TARGET PkgConfig::SLEPC)
 dolfinx_feature_info(DOLFINX_ENABLE_SCOTCH TARGET SCOTCH::ptscotch)

@@ -56,7 +56,7 @@ public:
            V&& values, std::string name = "mesh_tags")
       : _topology(std::move(topology)), _dim(dim),
         _indices(std::forward<U>(indices)), _values(std::forward<V>(values)),
-        _name(name)
+        _name(std::move(name))
   {
     if (!_topology)
       throw std::invalid_argument("topology must not be null.");
@@ -160,7 +160,7 @@ MeshTags<T> create_meshtags(std::shared_ptr<const Topology> topology, int dim,
                             std::span<const T> values,
                             std::string name = "mesh_tags")
 {
-  spdlog::info(
+  logger().info(
       "Building MeshTags object from tagged entities (defined by vertices).");
 
   // Compute the indices of the topology entities (index is set to -1 if
