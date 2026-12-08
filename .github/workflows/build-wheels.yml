@@ -223,9 +223,8 @@ jobs:
         working-directory: basix/
         shell: bash
         env:
+          PIP_FIND_LINKS: ${{ github.workspace }}/basix/stack-wheels
           CIBW_ENVIRONMENT_LINUX: PIP_FIND_LINKS=/project/stack-wheels
-          CIBW_ENVIRONMENT_MACOS: PIP_FIND_LINKS=$GITHUB_WORKSPACE/basix/stack-wheels
-          CIBW_ENVIRONMENT_WINDOWS: PIP_FIND_LINKS=$GITHUB_WORKSPACE/basix/stack-wheels
         run: |
           mkdir -p stack-wheels
           cp ../wheelhouse/fenics_ufl-*.whl stack-wheels/
