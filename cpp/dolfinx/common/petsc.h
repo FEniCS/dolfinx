@@ -28,8 +28,9 @@ namespace petsc
 /// `error_code`
 /// @param[in] loc Call site of the failed PETSc call (captured
 /// automatically; do not pass explicitly)
-void error(PetscErrorCode error_code, std::string_view petsc_function,
-           std::source_location loc = std::source_location::current());
+[[noreturn]] void
+error(PetscErrorCode error_code, std::string_view petsc_function,
+      std::source_location loc = std::source_location::current());
 
 /// @brief Throw a std::runtime_error via error() if `ierr` indicates a
 /// PETSc call failed.

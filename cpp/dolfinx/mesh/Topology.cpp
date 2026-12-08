@@ -895,10 +895,7 @@ Topology::Topology(
   }
 }
 //-----------------------------------------------------------------------------
-int Topology::dim() const noexcept
-{
-  return cell_dim(_entity_types.back().front());
-}
+int Topology::dim() const { return cell_dim(_entity_types.back().front()); }
 //-----------------------------------------------------------------------------
 const std::vector<CellType>& Topology::entity_types(int dim) const
 {

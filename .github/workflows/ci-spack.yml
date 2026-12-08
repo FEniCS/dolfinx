@@ -60,6 +60,18 @@ jobs:
           # graph and can invalidate cached binaries; warm the cache first.
           packages_ref: c0109598cd38b30d9af1d4fbbbbba23eb2efa828
 
+      - name: Get FEniCS Spack packages
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: fenics/spack-fenics
+          ref: c2755355c41f8effc0a3aa2b9fc9468fe232d37a # main, 2026-12-08
+          path: spack-fenics
+
+      # Add FEniCS Spack packages on top of the upstream Spack packages
+      - name: Add FEniCS Spack packages repo
+        run: |
+          spack repo add --name fenics $GITHUB_WORKSPACE/spack-fenics/spack_repo/fenics
+
       - name: Checkout DOLFINx
         uses: actions/checkout@v7
         with:

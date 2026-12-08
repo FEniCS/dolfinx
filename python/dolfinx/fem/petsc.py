@@ -26,8 +26,6 @@ from __future__ import annotations
 import contextlib
 import ctypes as _ctypes
 import functools
-import os
-import pathlib
 import typing
 from collections.abc import Sequence
 from typing import overload
@@ -2505,35 +2503,9 @@ def assign(
     _assign(u, x)
 
 
-def get_petsc_lib() -> pathlib.Path:
-    """Find the full path of the PETSc shared library.
-
-    Returns:
-        Full path to the PETSc shared library.
-
-    Raises:
-        RuntimeError: If PETSc library cannot be found.
-    """
-    import petsc4py as _petsc4py
-
-    petsc_dir = _petsc4py.get_config()["PETSC_DIR"]
-    petsc_arch = _petsc4py.lib.getPathArchPETSc()[1]  # type: ignore
-    petsc_version = PETSc.Sys.getVersion()
-    major_minor_version = ".".join(str(v) for v in petsc_version[:2])
-    major_minor_patch_version = ".".join(str(v) for v in petsc_version[:3])
-    candidate_paths = [
-        os.path.join(petsc_dir, petsc_arch, "lib", f"libpetsc.so.{major_minor_patch_version}"),
-        os.path.join(petsc_dir, petsc_arch, "lib", f"libpetsc.{major_minor_patch_version}.dylib"),
-        os.path.join(petsc_dir, petsc_arch, "lib", f"libpetsc.so.{major_minor_version}"),
-        os.path.join(petsc_dir, petsc_arch, "lib", f"libpetsc.{major_minor_version}.dylib"),
-        os.path.join(petsc_dir, petsc_arch, "lib", "libpetsc.so"),
-        os.path.join(petsc_dir, petsc_arch, "lib", "libpetsc.dylib"),
-    ]
-    for candidate_path in candidate_paths:
-        if os.path.exists(candidate_path):
-            return pathlib.Path(candidate_path)
-
-    raise RuntimeError(f"Could not find a PETSc shared library. Candidate paths: {candidate_paths}")
+# Symbols resolve through petsc4py's extension module, which links the
+# PETSc library
+_PETSC_LIB = PETSc.__file__
 
 
 class numba_utils:
@@ -2554,24 +2526,21 @@ class numba_utils:
             def set_vals(A: int,
                          m: int, rows: npt.NDArray[PETSc.IntType],
                          n: int, cols: npt.NDArray[PETSc.IntType],
-                         data: npt.NDArray[PETSc.ScalarTYpe], mode: int):
+                         data: npt.NDArray[PETSc.ScalarType], mode: int):
                 MatSetValuesLocal(A, m, rows.ctypes, n, cols.ctypes,
                                   data.ctypes, mode)
     """
 
     try:
-        import petsc4py.PETSc as _PETSc
-
-        import llvmlite as _llvmlite
+        import llvmlite.binding as _llvmlite_binding
         import numba as _numba
         import numba.core.types as _numba_types
         import numba.core.typing as _numba_typing
 
-        _llvmlite.binding.load_library_permanently(str(get_petsc_lib()))
+        _llvmlite_binding.load_library_permanently(_PETSC_LIB)
 
-        _int = _numba.from_dtype(_PETSc.IntType)
-        _scalar = _numba.from_dtype(_PETSc.ScalarType)
-        _real = _numba.from_dtype(_PETSc.RealType)
+        _int = _numba.from_dtype(PETSc.IntType)
+        _scalar = _numba.from_dtype(PETSc.ScalarType)
         _int_ptr = _numba_types.CPointer(_int)
         _scalar_ptr = _numba_types.CPointer(_scalar)
         _MatSetValues_sig = _numba_typing.signature(
@@ -2596,7 +2565,7 @@ class numba_utils:
         <https://petsc.org/release/manualpages/Mat/MatSetValuesBlockedLocal>`_
         documentation."""
     except ImportError:
-        # numba/llvmlite/petsc4py not installed; numba bindings unavailable
+        # numba/llvmlite not installed; numba bindings unavailable
         pass
 
 
@@ -2614,50 +2583,37 @@ class ctypes_utils:
             def set_vals(A: int,
                          m: int, rows: npt.NDArray[PETSc.IntType],
                          n: int, cols: npt.NDArray[PETSc.IntType],
-                         data: npt.NDArray[PETSc.ScalarTYpe], mode: int):
+                         data: npt.NDArray[PETSc.ScalarType], mode: int):
                 MatSetValuesLocal(A, m, rows.ctypes, n, cols.ctypes,
                                   data.ctypes, mode)
     """
 
-    try:
-        import petsc4py.PETSc as _PETSc
+    _lib_ctypes = _ctypes.cdll.LoadLibrary(_PETSC_LIB)
 
-        _lib_ctypes = _ctypes.cdll.LoadLibrary(str(get_petsc_lib()))
+    # Note: ctypes does not have complex types, hence we use void* for
+    # scalar data
+    _int = np.ctypeslib.as_ctypes_type(PETSc.IntType)
+    _MatSetValues_argtypes = [
+        _ctypes.c_void_p,
+        _int,
+        _ctypes.POINTER(_int),
+        _int,
+        _ctypes.POINTER(_int),
+        _ctypes.c_void_p,
+        _ctypes.c_int,
+    ]
 
-        # Note: ctypes does not have complex types, hence we use void* for
-        # scalar data
-        _int = np.ctypeslib.as_ctypes_type(_PETSc.IntType)
+    MatSetValuesLocal = _lib_ctypes.MatSetValuesLocal
+    """See PETSc `MatSetValuesLocal
+    <https://petsc.org/release/manualpages/Mat/MatSetValuesLocal>`_
+    documentation."""
+    MatSetValuesLocal.argtypes = _MatSetValues_argtypes
 
-        MatSetValuesLocal = _lib_ctypes.MatSetValuesLocal
-        """See PETSc `MatSetValuesLocal
-        <https://petsc.org/release/manualpages/Mat/MatSetValuesLocal>`_
-        documentation."""
-        MatSetValuesLocal.argtypes = [
-            _ctypes.c_void_p,
-            _int,
-            _ctypes.POINTER(_int),
-            _int,
-            _ctypes.POINTER(_int),
-            _ctypes.c_void_p,
-            _ctypes.c_int,
-        ]
-
-        MatSetValuesBlockedLocal = _lib_ctypes.MatSetValuesBlockedLocal
-        """See PETSc `MatSetValuesBlockedLocal
-        <https://petsc.org/release/manualpages/Mat/MatSetValuesBlockedLocal>`_
-        documentation."""
-        MatSetValuesBlockedLocal.argtypes = [
-            _ctypes.c_void_p,
-            _int,
-            _ctypes.POINTER(_int),
-            _int,
-            _ctypes.POINTER(_int),
-            _ctypes.c_void_p,
-            _ctypes.c_int,
-        ]
-    except ImportError:
-        # petsc4py not installed; ctypes bindings unavailable
-        pass
+    MatSetValuesBlockedLocal = _lib_ctypes.MatSetValuesBlockedLocal
+    """See PETSc `MatSetValuesBlockedLocal
+    <https://petsc.org/release/manualpages/Mat/MatSetValuesBlockedLocal>`_
+    documentation."""
+    MatSetValuesBlockedLocal.argtypes = _MatSetValues_argtypes
 
 
 class cffi_utils:
@@ -2685,7 +2641,7 @@ class cffi_utils:
                          data: npt.NDArray[PETSc.ScalarType], mode: int):
                 MatSetValuesLocal(A, m, ffi.from_buffer(rows), n,
                                   ffi.from_buffer(cols),
-                                  ffi.from_buffer(rows(data), mode)
+                                  ffi.from_buffer(data), mode)
     """
 
     import cffi as _cffi
@@ -2710,9 +2666,7 @@ class cffi_utils:
         )
 
     try:
-        from petsc4py import PETSc as _PETSc
-
-        _lib_cffi = _ffi.dlopen(str(get_petsc_lib()))
+        _lib_cffi = _ffi.dlopen(_PETSC_LIB)
 
         _CTYPES = {
             np.int32: "int32_t",
@@ -2724,17 +2678,15 @@ class cffi_utils:
             np.longlong: "long long",
         }
 
-        _c_int_t = _CTYPES[_PETSc.IntType]  # type: ignore
-        _c_scalar_t = _CTYPES[_PETSc.ScalarType]  # type: ignore
+        _c_int_t = _CTYPES[PETSc.IntType]  # type: ignore
+        _c_scalar_t = _CTYPES[PETSc.ScalarType]  # type: ignore
+        _MatSetValues_params = (
+            f"(void* mat, {_c_int_t} nrow, const {_c_int_t}* irow, {_c_int_t} ncol,"
+            f" const {_c_int_t}* icol, const {_c_scalar_t}* y, int addv)"
+        )
         _ffi.cdef(
-            f"""
-                int MatSetValuesLocal(void* mat, {_c_int_t} nrow, const {_c_int_t}* irow,
-                                    {_c_int_t} ncol, const {_c_int_t}* icol,
-                                    const {_c_scalar_t}* y, int addv);
-                int MatSetValuesBlockedLocal(void* mat, {_c_int_t} nrow, const {_c_int_t}* irow,
-                                    {_c_int_t} ncol, const {_c_int_t}* icol,
-                                    const {_c_scalar_t}* y, int addv);
-                                    """
+            f"int MatSetValuesLocal{_MatSetValues_params};\n"
+            f"int MatSetValuesBlockedLocal{_MatSetValues_params};"
         )
 
         MatSetValuesLocal = _lib_cffi.MatSetValuesLocal
@@ -2749,8 +2701,3 @@ class cffi_utils:
     except KeyError:
         # PETSc scalar/index type has no corresponding C type in _CTYPES
         pass
-    except ImportError:
-        log(
-            LogLevel.DEBUG,
-            "Could not import petsc4py, so cffi/PETSc ABI mode interface was not created.",
-        )
