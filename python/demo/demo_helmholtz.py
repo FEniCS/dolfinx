@@ -202,7 +202,7 @@ def generate_mesh(obstacles, radius: float) -> gmsh.model:  # type: ignore[no-an
     for dim, tag in model.getBoundary([domain], oriented=False):
         t0, t1 = model.getParametrizationBounds(dim, tag)
         x, y, _ = model.getValue(dim, tag, [(t0[0] + t1[0]) / 2])
-        curves = radiating_curves if np.hypot(x, y) > 0.99 * radius else obstacle_curves
+        curves = radiating_curves if np.isclose(np.hypot(x, y), radius) else obstacle_curves
         curves.append(tag)
 
     model.addPhysicalGroup(2, [domain[1]], name="domain")
@@ -256,13 +256,14 @@ def create_mesh(obstacles, radius: float) -> io.gmsh.MeshData:
 # post-processing, so it is expressed once as a UFL expression.
 
 
-def plane_wave(msh, k: float, direction):
+def plane_wave(msh):
     """Incident plane wave of unit amplitude.
+
+    The wavenumber and direction are taken from the parameters set
+    above.
 
     Args:
         msh: Mesh the wave is expressed on.
-        k: Wavenumber.
-        direction: Unit propagation direction.
 
     Returns:
         UFL expression for ``exp(i k d.x)``.
@@ -301,10 +302,15 @@ def solve_scattering(mesh_data: io.gmsh.MeshData, radius: float) -> fem.Function
     ds_obstacle = ds(mesh_data.physical_groups["obstacle"].tag)
     ds_radiating = ds(mesh_data.physical_groups["radiating"].tag)
 
-    a = (ufl.inner(ufl.grad(u), ufl.grad(v)) - k**2 * ufl.inner(u, v)) * ufl.dx - (
-        1j * k - 1 / (2 * radius)
-    ) * ufl.inner(u, v) * ds_radiating
-    g = 1j * k * ufl.dot(d, n) * plane_wave(msh, k, direction)
+    # The radiation coefficient is a Constant, so that the form, and its
+    # compiled kernel, do not depend on the radius
+    beta = fem.Constant(msh, dtype(1j * k - 1 / (2 * radius)))
+    a = (
+        ufl.inner(ufl.grad(u), ufl.grad(v)) * ufl.dx
+        - k**2 * ufl.inner(u, v) * ufl.dx
+        - beta * ufl.inner(u, v) * ds_radiating
+    )
+    g = 1j * k * ufl.dot(d, n) * plane_wave(msh)
     L = -ufl.inner(g, v) * ds_obstacle
 
     u_s = fem.Function(V, dtype=dtype, name="u_scattered")
@@ -312,10 +318,9 @@ def solve_scattering(mesh_data: io.gmsh.MeshData, radius: float) -> fem.Function
         # Prefer MUMPS for the factorisation (not available for 64-bit
         # indices), then SuperLU_DIST, then the built-in (serial) PETSc
         # factorisation
-        petsc_sys = PETSc.Sys()
-        if petsc_sys.hasExternalPackage("mumps") and PETSc.IntType != np.int64:
+        if PETSc.Sys.hasExternalPackage("mumps") and PETSc.IntType != np.int64:
             solver_type = "mumps"
-        elif petsc_sys.hasExternalPackage("superlu_dist"):
+        elif PETSc.Sys.hasExternalPackage("superlu_dist"):
             solver_type = "superlu_dist"
         elif msh.comm.size > 1:
             raise RuntimeError("This demo requires a parallel LU solver.")
@@ -378,8 +383,11 @@ u_s = solve_scattering(mesh_data, radius)
 # with $J_{m}$ the Bessel function of the first kind, $H^{(1)}_{m}$ the
 # Hankel function of the first kind, which is the outgoing wave for the
 # $e^{-i \omega t}$ convention used here, and a prime denoting
-# differentiation with respect to the argument. The series is truncated a
-# few terms beyond $ka$, after which the coefficients decay rapidly.
+# differentiation with respect to the argument. Since $J_{-m} = (-1)^{m}
+# J_{m}$ and $H^{(1)}_{-m} = (-1)^{m} H^{(1)}_{m}$, the terms for $\pm m$
+# combine into one proportional to $\cos(m \theta)$. The series is
+# truncated a few terms beyond $ka$, after which the coefficients decay
+# rapidly.
 
 
 def mie_series(x, k: float, a: float):
@@ -398,12 +406,13 @@ def mie_series(x, k: float, a: float):
         Scattered field at ``x``.
     """
     r, theta = np.hypot(x[0], x[1]), np.arctan2(x[1], x[0])
-    num_terms = int(k * a) + 10
-    u_s = np.zeros_like(r, dtype=np.complex128)
-    for m in range(-num_terms, num_terms + 1):
-        c = 1j**m * scipy.special.jvp(m, k * a) / scipy.special.h1vp(m, k * a)
-        u_s -= c * scipy.special.hankel1(m, k * r) * np.exp(1j * m * theta)
-    return u_s
+    m = np.arange(int(k * a) + 11)
+    c = 1j**m * scipy.special.jvp(m, k * a) / scipy.special.h1vp(m, k * a)
+    c[1:] *= 2  # Terms for -m and m combined
+    field = np.zeros_like(r, dtype=np.complex128)
+    for m_i, c_i in zip(m, c, strict=True):
+        field -= c_i * scipy.special.hankel1(m_i, k * r) * np.cos(m_i * theta)
+    return field
 
 
 # The series solution is interpolated into a higher-degree space and
@@ -413,8 +422,7 @@ def mie_series(x, k: float, a: float):
 # the number, whereas moving $\Gamma_{R}$ further out reduces it.
 
 # +
-msh = mesh_data.mesh
-V_exact = fem.functionspace(msh, ("Lagrange", degree + 2))
+V_exact = fem.functionspace(mesh_data.mesh, ("Lagrange", degree + 2))
 u_exact = fem.Function(V_exact, dtype=dtype, name="u_exact")
 u_exact.interpolate(lambda x: mie_series(x, k, cylinder_radius).astype(dtype))
 
@@ -473,9 +481,7 @@ u_s = solve_scattering(mesh_data, radius)
 msh = mesh_data.mesh
 V = u_s.function_space
 u = fem.Function(V, dtype=dtype, name="u_total")
-u.interpolate(
-    fem.Expression(u_s + plane_wave(msh, k, direction), V.element.interpolation_points, dtype=dtype)
-)
+u.interpolate(fem.Expression(u_s + plane_wave(msh), V.element.interpolation_points, dtype=dtype))
 # -
 
 # To quantify the focusing, the root-mean-square amplitude over a
@@ -496,10 +502,8 @@ u.interpolate(
 # +
 sigma = wavelength / 2
 x_focus = ufl.as_vector((-focal_length, 0.0))
-w = ufl.exp(
-    -ufl.dot(ufl.SpatialCoordinate(msh) - x_focus, ufl.SpatialCoordinate(msh) - x_focus)
-    / (2 * sigma**2)
-)
+dx_focus = ufl.SpatialCoordinate(msh) - x_focus
+w = ufl.exp(-ufl.dot(dx_focus, dx_focus) / (2 * sigma**2))
 intensity_form = fem.form(w * ufl.inner(u, u) * ufl.dx, dtype=dtype)
 weight_form = fem.form(w * ufl.dx, dtype=dtype)
 intensity = msh.comm.allreduce(fem.assemble_scalar(intensity_form), MPI.SUM)
@@ -525,9 +529,7 @@ filename = results / "u_total.vtkhdf"
 
 u_cells = u.x.array[V.dofmap.list]
 values = np.zeros((msh.geometry.x.shape[0], 2), dtype=default_real_type)
-geometry_dofmap = msh.geometry.dofmaps[0]
-values[geometry_dofmap, 0] = u_cells.real
-values[geometry_dofmap, 1] = u_cells.imag
+values[msh.geometry.dofmaps[0]] = np.stack((u_cells.real, u_cells.imag), axis=-1)
 
 num_nodes_owned = msh.geometry.index_map().size_local
 io.vtkhdf.write_mesh(filename, msh)
