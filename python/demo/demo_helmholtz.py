@@ -23,8 +23,8 @@
 # - Create a complex-valued (sesquilinear) finite element formulation
 # - Generate an exterior scattering domain with [Gmsh](https://gmsh.info),
 #   using curved (second-order) cells and a mesh size field that refines
-#   towards the scatterers
-# - Apply a sound-hard (Neumann) condition on a scatterer and an
+#   towards the obstacles
+# - Apply a sound-hard (Neumann) condition on an obstacle and an
 #   approximate radiation condition on the truncation boundary
 # - Verify a computed field against an analytical (Mie series) solution
 # - Assemble and solve a complex-valued problem in a DOLFINx build with
@@ -55,13 +55,15 @@
 # $$
 # \frac{\partial u_{s}}{\partial n} = - \frac{\partial u_{i}}{\partial n}
 # = - i k (\boldsymbol{d} \cdot \boldsymbol{n}) u_{i} \quad
-# \text{on } \Gamma.
+# \text{on } \Gamma,
 # $$
 #
-# The scattered field is defined on an unbounded domain and satisfies the
-# Sommerfeld radiation condition at infinity. To get a finite
-# computational domain $\Omega$ we truncate at a circle $\Gamma_{R}$ of
-# radius $R$ centred at the origin, and impose there the first-order
+# where $\boldsymbol{n}$ is the unit normal pointing out of the
+# computational domain, into the obstacle. The scattered field is
+# defined on an unbounded domain and satisfies the Sommerfeld radiation
+# condition at infinity. To get a finite computational domain $\Omega$
+# we truncate at a circle $\Gamma_{R}$ of radius $R$ centred at the
+# origin, and impose there the first-order
 # Bayliss-Gunzburger-Turkel condition (Section 2 of
 # {cite:t}`bayliss1982exterior`)
 #
@@ -70,12 +72,13 @@
 # \frac{1}{2R} \right) u_{s} \quad \text{on } \Gamma_{R}.
 # $$
 #
-# The condition is cheap, but approximate: an outgoing circular wave is
-# reflected back into $\Omega$ with a relative amplitude $O((kR)^{-2})$,
-# and that reflection is the dominant error in this demo. A perfectly
-# matched layer (see the
-# {doc}`PML demo <demo_pml>`) absorbs more effectively, at the cost of
-# extra layers of cells.
+# The condition is cheap, but approximate: an outgoing wave of angular
+# mode $m$ is reflected back into $\Omega$ with relative amplitude
+# $\approx (4m^2 - 1) / (16 (kR)^2)$. The cylinder below excites modes up
+# to $m \approx ka$, which are reflected by a few per cent, and that
+# reflection is the dominant error in this demo. A perfectly matched
+# layer (see the {doc}`PML demo <demo_pml>`) absorbs more effectively,
+# at the cost of extra layers of cells.
 #
 # Multiplying by the conjugate of a test function $v$ and integrating by
 # parts gives the variational problem (Section 2.3 of
@@ -89,8 +92,7 @@
 # \quad \forall v \in V,
 # $$
 #
-# where $V = H^1(\Omega)$ and $\boldsymbol{n}$ is the outward unit
-# normal to $\Omega$ (pointing *into* an obstacle on $\Gamma$).
+# where $V = H^1(\Omega)$.
 #
 # ## Implementation
 #
@@ -120,8 +122,8 @@ except ModuleNotFoundError:
     pyvista = None
 # -
 
-# The radiation condition brings a factor $i$ into the problem, so the
-# solution and the form above are complex-valued and the form is
+# The incident wave and the radiation condition are complex-valued, so
+# the solution and the form above are complex-valued and the form is
 # sesquilinear rather than bilinear. DOLFINx can assemble it whatever
 # scalar type PETSc was built with, because the scalar type of a form is
 # fixed when the form is compiled. The *solver* must match the form: a
@@ -137,15 +139,12 @@ if not petsc_is_complex and MPI.COMM_WORLD.size > 1:
     sys.exit(0)
 # -
 
-# The parameters of the discrete problem. Resolving a wave needs a fixed
-# number of degrees-of-freedom per wavelength, so the cell size is set
-# from the wavelength and the polynomial degree. Holding that resolution
-# fixed does not hold the error fixed as $k$ grows -- the pollution
-# effect {cite}`ihlenburg1995pollution` -- for which raising the degree
-# is the cheaper remedy. Away from the obstacles the solution is a
-# smooth wave and `h` is adequate; the obstacle boundaries are curved
-# and carry the boundary data that drives the scattered field, so cells
-# are refined there.
+# The cell size `h` gives a fixed number of nodes per wavelength. This
+# does not hold the error fixed as $k$ grows, because of the pollution
+# effect {cite}`ihlenburg1995pollution`, for which raising the degree is
+# the cheaper remedy. Cells are refined to `h_obstacle` on the curved
+# obstacle boundaries, which carry the data that drives the scattered
+# field.
 
 # +
 wavelength = 0.5
@@ -165,9 +164,9 @@ h_obstacle = h / 2  # Cell size on the obstacle boundaries
 # which the boundary curves of the result are sorted into the obstacle
 # boundary $\Gamma$ and the truncation boundary $\Gamma_{R}$, and tagged
 # with named physical groups. A `Distance`/`Threshold` field pair grades
-# the cell size from `h_obstacle` on the obstacles to `h` beyond a
-# wavelength away from them, and `setOrder(2)` makes the cells curved so
-# that the circles are represented to second order.
+# the cell size from `h_obstacle` on the obstacles to `h` at a wavelength
+# or more from them, and `setOrder(2)` makes the cells curved so that the
+# circles are represented to second order.
 
 
 def generate_mesh(obstacles, radius: float) -> gmsh.model:  # type: ignore[no-any-unimported]
@@ -279,10 +278,10 @@ def plane_wave(msh):
 
 # The tagged boundaries carry the two surface terms of the form, and the
 # assembled system is factorised by a direct solver. Note the use of
-# {py:func}`ufl.inner` rather than {py:func}`ufl.dot` or ``*``: `inner`
-# conjugates its second argument, which makes the assembled form the
-# sesquilinear $(a, b) = \int_{\Omega} a \bar{b} \, {\rm d}x$. The test
-# function must therefore **always** be the second argument.
+# {py:func}`ufl.inner` rather than {py:func}`ufl.dot` or ``*``:
+# `ufl.inner(u, v)` is $u \bar{v}$, conjugating its second argument,
+# which makes `a` sesquilinear. The test function must therefore
+# **always** be the second argument.
 
 
 def solve_scattering(mesh_data: io.gmsh.MeshData, radius: float) -> fem.Function:
@@ -386,10 +385,10 @@ u_s = solve_scattering(mesh_data, radius)
 # Hankel function of the first kind, which is the outgoing wave for the
 # $e^{-i \omega t}$ convention used here, and a prime denoting
 # differentiation with respect to the argument. Since $J_{-m} = (-1)^{m}
-# J_{m}$ and $H^{(1)}_{-m} = (-1)^{m} H^{(1)}_{m}$, the terms for $\pm m$
-# combine into one proportional to $\cos(m \theta)$. The series is
-# truncated a few terms beyond $ka$, after which the coefficients decay
-# rapidly.
+# J_{m}$, $H^{(1)}_{-m} = (-1)^{m} H^{(1)}_{m}$ and $i^{-m} = (-1)^{m}
+# i^{m}$, the terms for $\pm m$ differ only in $e^{\pm i m \theta}$ and
+# combine into $2 \cos(m \theta)$. The series is truncated ten terms
+# beyond $ka$, after which the coefficients decay rapidly.
 
 
 def mie_series(x, k: float, a: float):
@@ -500,9 +499,8 @@ u.interpolate(fem.Expression(u_s + plane_wave(msh), V.element.interpolation_poin
 #
 # The window width $\sigma = \lambda / 2$ is comparable with the
 # diffraction-limited spot size $\lambda f / D$ of a reflector of
-# aperture $D$ (its full height, twice `half_aperture`). A value greater
-# than one means that the reflector
-# concentrates sound at the focus.
+# aperture $D$ (its full height, twice `half_aperture`). $G > 1$ means
+# that the reflector concentrates sound at the focus.
 
 # +
 sigma = wavelength / 2
@@ -522,12 +520,10 @@ PETSc.Sys.Print(f"Amplitude gain at the focus: {np.sqrt(abs(intensity) / abs(wei
 # components of a vector field, whose magnitude is the amplitude $|u|$.
 #
 # The field is first interpolated into the Lagrange space of the mesh's
-# coordinate element, whose degrees-of-freedom are the mesh nodes; with
-# the parameters above it has the same nodes as `V`. Taking that field
-# cell by cell through the two dofmaps moves its values into the node
-# ordering that VTKHDF expects. Only the values at nodes owned by this
-# process are written. VTKHDF output requires DOLFINx to be built with
-# HDF5.
+# coordinate element, whose degrees-of-freedom are the mesh nodes, and
+# its values are put in node order through the two dofmaps. Each process
+# writes the nodes it owns. This output requires DOLFINx to be built
+# with HDF5.
 
 # +
 results = Path("out_helmholtz")
