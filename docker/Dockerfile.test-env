@@ -185,9 +185,6 @@ COPY docker/petsc-superlu-dist-parsymbfact.patch /tmp/
 RUN git clone --depth=1 -b v${PETSC_VERSION} https://gitlab.com/petsc/petsc.git ${PETSC_DIR} && \
     cd ${PETSC_DIR} && \
     git apply /tmp/petsc-superlu-dist-parsymbfact.patch && \
-    # SuperLU_DIST uses PT-SCOTCH for parallel ordering and METIS for serial ordering.
-    ptscotch_libs='-lptesmumps -lptscotchparmetisv3 -lptscotch -lesmumps -lscotch' && \
-    superlu_dist_args="-DTPL_ENABLE_LAPACKLIB=ON -Denable_python=OFF -DTPL_ENABLE_PARMETISLIB=ON -DTPL_PARMETIS_INCLUDE_DIRS=/usr/include/parmetis -DTPL_PARMETIS_LIBRARIES='-lptscotchparmetisv3;-lmetis'" && \
     # Real64, 32-bit int
     ./configure \
     PETSC_ARCH=linux-gnu-real64-32 \
@@ -204,13 +201,13 @@ RUN git clone --depth=1 -b v${PETSC_VERSION} https://gitlab.com/petsc/petsc.git 
     --download-mumps \
     --with-parmetis=0 \
     --with-ptscotch-include=/usr/include/scotch \
-    --with-ptscotch-lib="${ptscotch_libs}" \
+    --with-ptscotch-lib="-lptesmumps -lptscotchparmetisv3 -lptscotch -lesmumps -lscotch" \
     --download-scalapack \
     --download-spai \
     --download-suitesparse \
     --download-superlu \
     --download-superlu_dist="https://github.com/xiaoyeli/superlu_dist/archive/refs/tags/v${SUPERLU_DIST_VERSION}.tar.gz" \
-    --download-superlu_dist-cmake-arguments="${superlu_dist_args}" \
+    --download-superlu_dist-cmake-arguments="-DTPL_ENABLE_LAPACKLIB=ON -Denable_python=OFF -DTPL_ENABLE_PARMETISLIB=ON -DTPL_PARMETIS_INCLUDE_DIRS=/usr/include/parmetis -DTPL_PARMETIS_LIBRARIES='-lptscotchparmetisv3;-lmetis'" \
     --with-scalar-type=real \
     --with-precision=double && \
     make PETSC_ARCH=linux-gnu-real64-32 -j${BUILD_NP} all && \
@@ -235,12 +232,12 @@ RUN git clone --depth=1 -b v${PETSC_VERSION} https://gitlab.com/petsc/petsc.git 
     --download-mumps \
     --with-parmetis=0 \
     --with-ptscotch-include=/usr/include/scotch \
-    --with-ptscotch-lib="${ptscotch_libs}" \
+    --with-ptscotch-lib="-lptesmumps -lptscotchparmetisv3 -lptscotch -lesmumps -lscotch" \
     --download-scalapack \
     --download-suitesparse \
     --download-superlu \
     --download-superlu_dist="https://github.com/xiaoyeli/superlu_dist/archive/refs/tags/v${SUPERLU_DIST_VERSION}.tar.gz" \
-    --download-superlu_dist-cmake-arguments="${superlu_dist_args}" \
+    --download-superlu_dist-cmake-arguments="-DTPL_ENABLE_LAPACKLIB=ON -Denable_python=OFF -DTPL_ENABLE_PARMETISLIB=ON -DTPL_PARMETIS_INCLUDE_DIRS=/usr/include/parmetis -DTPL_PARMETIS_LIBRARIES='-lptscotchparmetisv3;-lmetis'" \
     --with-scalar-type=complex \
     --with-precision=double && \
     make PETSC_ARCH=linux-gnu-complex128-32 -j${BUILD_NP} all && \
