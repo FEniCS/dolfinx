@@ -26,8 +26,6 @@ from __future__ import annotations
 import contextlib
 import ctypes as _ctypes
 import functools
-import os
-import pathlib
 import typing
 from collections.abc import Sequence
 from typing import overload
@@ -2505,37 +2503,6 @@ def assign(
     _assign(u, x)
 
 
-def get_petsc_lib() -> pathlib.Path:
-    """Find the full path of the PETSc shared library.
-
-    Returns:
-        Full path to the PETSc shared library.
-
-    Raises:
-        RuntimeError: If PETSc library cannot be found.
-    """
-    import petsc4py as _petsc4py
-
-    petsc_dir = _petsc4py.get_config()["PETSC_DIR"]
-    petsc_arch = _petsc4py.lib.getPathArchPETSc()[1]  # type: ignore
-    petsc_version = PETSc.Sys.getVersion()
-    major_minor_version = ".".join(str(v) for v in petsc_version[:2])
-    major_minor_patch_version = ".".join(str(v) for v in petsc_version[:3])
-    candidate_paths = [
-        os.path.join(petsc_dir, petsc_arch, "lib", f"libpetsc.so.{major_minor_patch_version}"),
-        os.path.join(petsc_dir, petsc_arch, "lib", f"libpetsc.{major_minor_patch_version}.dylib"),
-        os.path.join(petsc_dir, petsc_arch, "lib", f"libpetsc.so.{major_minor_version}"),
-        os.path.join(petsc_dir, petsc_arch, "lib", f"libpetsc.{major_minor_version}.dylib"),
-        os.path.join(petsc_dir, petsc_arch, "lib", "libpetsc.so"),
-        os.path.join(petsc_dir, petsc_arch, "lib", "libpetsc.dylib"),
-    ]
-    for candidate_path in candidate_paths:
-        if os.path.exists(candidate_path):
-            return pathlib.Path(candidate_path)
-
-    raise RuntimeError(f"Could not find a PETSc shared library. Candidate paths: {candidate_paths}")
-
-
 class numba_utils:
     """Utility attributes for working with Numba and PETSc.
 
@@ -2567,7 +2534,9 @@ class numba_utils:
         import numba.core.types as _numba_types
         import numba.core.typing as _numba_typing
 
-        _llvmlite.binding.load_library_permanently(str(get_petsc_lib()))
+        # Symbols resolve through petsc4py's extension module, which links
+        # the PETSc library
+        _llvmlite.binding.load_library_permanently(_PETSc.__file__)
 
         _int = _numba.from_dtype(_PETSc.IntType)
         _scalar = _numba.from_dtype(_PETSc.ScalarType)
@@ -2622,7 +2591,9 @@ class ctypes_utils:
     try:
         import petsc4py.PETSc as _PETSc
 
-        _lib_ctypes = _ctypes.cdll.LoadLibrary(str(get_petsc_lib()))
+        # Symbols resolve through petsc4py's extension module, which links
+        # the PETSc library
+        _lib_ctypes = _ctypes.cdll.LoadLibrary(_PETSc.__file__)
 
         # Note: ctypes does not have complex types, hence we use void* for
         # scalar data
@@ -2712,7 +2683,9 @@ class cffi_utils:
     try:
         from petsc4py import PETSc as _PETSc
 
-        _lib_cffi = _ffi.dlopen(str(get_petsc_lib()))
+        # Symbols resolve through petsc4py's extension module, which links
+        # the PETSc library
+        _lib_cffi = _ffi.dlopen(_PETSc.__file__)
 
         _CTYPES = {
             np.int32: "int32_t",
