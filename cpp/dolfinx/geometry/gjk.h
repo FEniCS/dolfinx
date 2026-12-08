@@ -37,7 +37,7 @@ namespace impl_gjk
 /// @param s Flattened array of four 3D vertices (row-major) 4x3.
 /// @returns Cofactors/determinants for each set of three vertices
 template <typename T>
-inline std::array<T, 4> det4(const std::array<T, 12>& s)
+std::array<T, 4> det4(const std::array<T, 12>& s)
 {
   std::span<const T, 3> s0(s.begin(), 3);
   std::span<const T, 3> s1(s.begin() + 3, 3);
@@ -65,7 +65,7 @@ inline std::array<T, 4> det4(const std::array<T, 12>& s)
 /// @param b Vector of size 3
 /// @returns a.b
 template <typename Vec>
-inline Vec::value_type dot3(const Vec& a, const Vec& b)
+Vec::value_type dot3(const Vec& a, const Vec& b)
 {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
@@ -355,7 +355,7 @@ void nearest_simplex(const std::array<T, 12>& s, std::array<T, 4>& coordinates)
 /// @param v A point in 3D
 /// @returns Index of point p in `bd` which maximises p.v
 template <typename T>
-inline int support(std::span<const T> bd, const std::array<T, 3>& v)
+int support(std::span<const T> bd, const std::array<T, 3>& v)
 {
   int i = 0;
   T qmax = bd[0] * v[0] + bd[1] * v[1] + bd[2] * v[2];
