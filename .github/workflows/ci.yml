@@ -44,7 +44,7 @@ jobs:
         include:
           - {mpi: openmpi, petsc: true, scalar: float32, index: int32,
              petsc_dep: "^petsc+mpi+hpddm+metis+mumps+ptscotch+scalapack+superlu-dist~hypre~suite-sparse~double~complex~int64 ^slepc+hpddm"}
-          - {mpi: openmpi, petsc: true, scalar: float64, index: int32,
+          - {mpi: openmpi, petsc: true, scalar: float64, index: int32, superlu_dist: "+superlu-dist",
              petsc_dep: "^petsc+mpi+hpddm+hypre+metis+mumps+ptscotch+scalapack+suite-sparse+superlu-dist+double~complex~int64 ^slepc+hpddm"}
           - {mpi: openmpi, petsc: true, scalar: complex64, index: int32,
              petsc_dep: "^petsc+mpi+hpddm+metis+mumps+ptscotch+scalapack~hypre~suite-sparse~superlu-dist~double+complex~int64 ^slepc+hpddm"}
@@ -58,7 +58,7 @@ jobs:
              petsc_dep: "^petsc+mpi+hpddm+hypre+metis+mumps+ptscotch+scalapack+suite-sparse+superlu-dist+double~complex~int64 ^slepc+hpddm"}
           - {mpi: mpich, petsc: true, scalar: complex128, index: int32,
              petsc_dep: "^petsc+mpi+hpddm+hypre+metis+mumps+ptscotch+scalapack+suite-sparse+superlu-dist+double+complex~int64 ^slepc+hpddm"}
-          - {mpi: openmpi, petsc: false}
+          - {mpi: openmpi, petsc: false, superlu_dist: "+superlu-dist"}
 
     steps:
       - name: Branch and commit SHA
@@ -154,7 +154,7 @@ jobs:
           # allocated in one zstd and freed in the other. This segfaults
           # Mesa's llvmpipe shader disk cache, so any PyVista render
           # following 'import dolfinx' crashes (see 'Run Python demos').
-          spack -e ci add fenics-dolfinx@main+adios2${{ matrix.petsc && '+petsc+slepc' || '~petsc~slepc+superlu-dist' }} commit=${{ github.sha }} build_type=Developer partitioners=parmetis \
+          spack -e ci add fenics-dolfinx@main+adios2${{ matrix.petsc && '+petsc+slepc' || '~petsc~slepc' }}${{ matrix.superlu_dist }} commit=${{ github.sha }} build_type=Developer partitioners=parmetis \
             ${{ matrix.petsc_dep }} ^adios2~libcatalyst~fortran~sz
           spack -e ci add py-fenics-dolfinx@main${{ matrix.petsc && '+petsc4py+slepc4py' || '~petsc4py~slepc4py' }} commit=${{ github.sha }} build_type=Developer
           spack -e ci add py-gmsh ^gmsh~med~fltk+external ^opencascade~draw py-pyamg py-matplotlib \
