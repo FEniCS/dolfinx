@@ -129,7 +129,7 @@ except ModuleNotFoundError:
 # factorisation otherwise, which limits the demo to a single process.
 
 # +
-# Complex scalar type matching the precision DOLFINx was built with
+# Complex scalar type at DOLFINx's precision
 dtype = np.complex64 if default_real_type == np.float32 else np.complex128
 petsc_is_complex = np.issubdtype(default_scalar_type, np.complexfloating)
 if not petsc_is_complex and MPI.COMM_WORLD.size > 1:
@@ -150,7 +150,7 @@ if not petsc_is_complex and MPI.COMM_WORLD.size > 1:
 # +
 wavelength = 0.5
 k = 2 * np.pi / wavelength  # Wavenumber
-direction = (1.0, 0.0)  # Propagation direction of the incident wave
+direction = (1.0, 0.0)  # Incident wave direction
 degree = 2  # Polynomial degree
 nodes_per_wavelength = 12  # Lagrange nodes per wavelength
 
@@ -195,10 +195,8 @@ def generate_mesh(obstacles, radius: float) -> gmsh.model:  # type: ignore[no-an
     (domain,), _ = model.occ.cut([(2, disc)], holes)
     model.occ.synchronize()
 
-    # Sort the boundary curves of the cut domain by evaluating each at
-    # the midpoint of its parameter range: a point on the truncation
-    # boundary is a distance `radius` from the origin, a point on an
-    # obstacle is closer
+    # Classify boundary curves by their midpoint: on the truncation
+    # boundary it is at distance `radius` from the origin
     obstacle_curves, radiating_curves = [], []
     for dim, tag in model.getBoundary([domain], oriented=False):
         t0, t1 = model.getParametrizationBounds(dim, tag)
@@ -210,8 +208,7 @@ def generate_mesh(obstacles, radius: float) -> gmsh.model:  # type: ignore[no-an
     model.addPhysicalGroup(1, obstacle_curves, name="obstacle")
     model.addPhysicalGroup(1, radiating_curves, name="radiating")
 
-    # The Distance field samples each curve at a fixed number of points
-    # (20 by default), which must be fine enough to resolve `h_obstacle`
+    # Default sampling (20 points per curve) is too coarse for `h_obstacle`
     longest = max(model.occ.getMass(1, c) for c in obstacle_curves)
     model.mesh.field.add("Distance", 1)
     model.mesh.field.setNumbers(1, "CurvesList", obstacle_curves)
@@ -254,7 +251,7 @@ def create_mesh(obstacles, radius: float) -> io.gmsh.MeshData:
     model = generate_mesh(obstacles, radius) if MPI.COMM_WORLD.rank == 0 else None
     mesh_data = io.gmsh.model_to_mesh(model, MPI.COMM_WORLD, rank=0, gdim=2)
     if model is not None:
-        model.remove()  # The Gmsh model is no longer needed
+        model.remove()
     return mesh_data
 
 
@@ -310,8 +307,7 @@ def solve_scattering(mesh_data: io.gmsh.MeshData, radius: float) -> fem.Function
     ds_obstacle = ds(mesh_data.physical_groups["obstacle"].tag)
     ds_radiating = ds(mesh_data.physical_groups["radiating"].tag)
 
-    # The radiation coefficient is a Constant, so that the form, and its
-    # compiled kernel, do not depend on the radius
+    # A Constant, so the compiled form is independent of the radius
     beta = fem.Constant(msh, dtype(1j * k - 1 / (2 * radius)))
     a = (
         ufl.inner(ufl.grad(u), ufl.grad(v)) * ufl.dx
@@ -323,9 +319,8 @@ def solve_scattering(mesh_data: io.gmsh.MeshData, radius: float) -> fem.Function
 
     u_s = fem.Function(V, dtype=dtype, name="u_scattered")
     if petsc_is_complex:
-        # Prefer MUMPS for the factorisation (not available for 64-bit
-        # indices), then SuperLU_DIST, then the built-in (serial) PETSc
-        # factorisation
+        # Prefer MUMPS (not with 64-bit indices), then SuperLU_DIST, then
+        # serial PETSc LU
         if PETSc.Sys.hasExternalPackage("mumps") and PETSc.IntType != np.int64:
             solver_type = "mumps"
         elif PETSc.Sys.hasExternalPackage("superlu_dist"):
@@ -349,9 +344,8 @@ def solve_scattering(mesh_data: io.gmsh.MeshData, radius: float) -> fem.Function
         )
         problem.solve()
     else:
-        # PETSc was built with real scalars and cannot hold the complex
-        # operator, so assemble into DOLFINx's own CSR matrix and
-        # factorise that with SciPy
+        # Real PETSc cannot hold the complex operator: assemble a DOLFINx
+        # CSR matrix and factorise it with SciPy
         A = fem.assemble_matrix(fem.form(a, dtype=dtype))
         A.scatter_reverse()
         b = fem.assemble_vector(fem.form(L, dtype=dtype))
@@ -416,7 +410,7 @@ def mie_series(x, k: float, a: float):
     r, theta = np.hypot(x[0], x[1]), np.arctan2(x[1], x[0])
     m = np.arange(int(k * a) + 11)
     c = 1j**m * scipy.special.jvp(m, k * a) / scipy.special.h1vp(m, k * a)
-    c[1:] *= 2  # Terms for -m and m combined
+    c[1:] *= 2  # Combine the -m and m terms
     field = np.zeros_like(r, dtype=np.complex128)
     for m_i, c_i in zip(m, c, strict=True):
         field -= c_i * scipy.special.hankel1(m_i, k * r) * np.cos(m_i * theta)
@@ -473,14 +467,13 @@ half_aperture = 2.0  # Half-height of the reflector
 
 y = np.linspace(-half_aperture, half_aperture, 13)
 centres = np.column_stack((-(y**2) / (4 * focal_length), y))
-# Larger than half the largest distance between neighbouring centres, so
-# that neighbouring discs overlap
+# Over half the largest centre spacing, so neighbouring discs overlap
 disc_radius = 0.6 * np.max(np.linalg.norm(np.diff(centres, axis=0), axis=1))
 reflector = [(x_c, y_c, disc_radius) for x_c, y_c in centres]
 
-radius = 3.5  # Leaves four wavelengths between the focus and the boundary
+radius = 3.5  # Four wavelengths beyond the focus
 mesh_data = create_mesh(reflector, radius)
-gmsh.finalize()  # No more meshing to do
+gmsh.finalize()
 
 u_s = solve_scattering(mesh_data, radius)
 # -
