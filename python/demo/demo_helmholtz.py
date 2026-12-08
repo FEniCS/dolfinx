@@ -62,7 +62,8 @@
 # Sommerfeld radiation condition at infinity. To get a finite
 # computational domain $\Omega$ we truncate at a circle $\Gamma_{R}$ of
 # radius $R$ centred at the origin, and impose there the first-order
-# Bayliss-Gunzburger-Turkel condition {cite}`bayliss1982exterior`
+# Bayliss-Gunzburger-Turkel condition (Section 2 of
+# {cite:t}`bayliss1982exterior`)
 #
 # $$
 # \frac{\partial u_{s}}{\partial n} = \left(i k -
@@ -70,9 +71,9 @@
 # $$
 #
 # The condition is cheap, but approximate: an outgoing circular wave is
-# reflected back into $\Omega$ with a relative amplitude $O((kR)^{-2})$
-# {cite}`bayliss1982exterior`, and that reflection is the dominant error
-# in this demo. A perfectly matched layer (see the
+# reflected back into $\Omega$ with a relative amplitude $O((kR)^{-2})$,
+# and that reflection is the dominant error in this demo. A perfectly
+# matched layer (see the
 # {doc}`PML demo <demo_pml>`) absorbs more effectively, at the cost of
 # extra layers of cells.
 #
