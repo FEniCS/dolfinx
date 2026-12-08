@@ -225,6 +225,7 @@ jobs:
         env:
           PIP_FIND_LINKS: ${{ github.workspace }}/basix/stack-wheels
           CIBW_ENVIRONMENT_LINUX: PIP_FIND_LINKS=/project/stack-wheels
+          CIBW_INHERIT: "environment-linux: append"
         run: |
           mkdir -p stack-wheels
           cp ../wheelhouse/fenics_ufl-*.whl stack-wheels/
