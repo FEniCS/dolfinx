@@ -16,8 +16,10 @@ from typing import Generic, Self
 import numpy as np
 import numpy.typing as npt
 
-import basix
-import ufl
+import basix.ufl
+import ufl.algorithms
+import ufl.argument
+import ufl.core.expr
 from dolfinx import cpp as _cpp
 from dolfinx import default_scalar_type, jit, la
 from dolfinx.fem.dofmap import DofMap
@@ -146,8 +148,11 @@ class Expression(Generic[Scalar]):
 
         Args:
             e: UFL expression.
-            X: Array of points of shape ``(num_points, tdim)`` on the
-                reference element.
+            X: Array of points on the reference cell of the entities
+                the Expression is evaluated on, of shape
+                ``(num_points, entity_dim)``: ``tdim`` for cells,
+                ``tdim - 1`` for facets, ``tdim - 2`` for ridges and
+                ``tdim - 3`` for peaks.
             comm: Communicator that the Expression is defined on.
             form_compiler_options: Options used in FFCx compilation of
                 this Expression. Run ``ffcx --help`` in the commandline
@@ -157,11 +162,19 @@ class Expression(Generic[Scalar]):
                 the dtype is deduced from the UFL expression.
             entity_maps: Maps between different meshes.
 
+        Raises:
+            ValueError: If ``e`` contains restrictions, including those
+                introduced by ``ufl.jump`` or ``ufl.avg``. Expression
+                evaluation provides data from only one cell at a time.
+
         Note:
             This wrapper is responsible for the FFCx compilation of the
             UFL Expr and attaching the correct data to the underlying
             C++ Expression.
         """
+        if ufl.algorithms.analysis.has_type(e, ufl.classes.Restricted):
+            raise ValueError("Expressions with restrictions are not supported.")
+
         if X.ndim >= 3:
             raise ValueError("X must be a 1D or 2D array of points.")
         num_points = X.shape[0] if X.ndim == 2 else 1
@@ -210,7 +223,12 @@ class Expression(Generic[Scalar]):
         ]
         ufl_constants = ufl.algorithms.analysis.extract_constants(e)
         constants = [constant._cpp_object for constant in ufl_constants]
-        arguments = ufl.algorithms.extract_arguments(e)
+        # extract_arguments, with base_form_op_as_expr=True.
+        # This disregards UFL BaseFormOperator's dual argument, i.e. treat
+        # it as an expression not as an operator between function spaces.
+        arguments = list(
+            ufl.algorithms.extract_type(e, ufl.argument.BaseArgument, base_form_op_as_expr=True)
+        )
         if len(arguments) == 0:
             self._argument_space = None
         elif len(arguments) == 1:
@@ -255,8 +273,9 @@ class Expression(Generic[Scalar]):
         Args:
             mesh: Mesh to evaluate Expression on.
             entities: Entities to evaluate the Expression over. For
-                cells, it is a list of cell indices. For facets, it is a
-                2D array of (cell index, local facet index).
+                cells, it is a list of cell indices. For facets, ridges
+                and peaks, it is a 2D array of (cell index, local entity
+                index).
             values: Array to fill with evaluated values. If ``None``,
                 storage will be allocated. Otherwise it must have shape
                 ``(entities.shape[0], num_points, *value_shape)`` if
@@ -272,21 +291,15 @@ class Expression(Generic[Scalar]):
             num_points, *value_shape, argument_space_dim)`` if the
             Expression does have an argument function.
         """
+        # Packing the coefficients checks that the Expression can be
+        # evaluated over `entities`
         _entities = np.asarray(entities, dtype=np.int32)
-        if (tdim := mesh.topology.dim) != (expr_dim := self._cpp_object.X().shape[1]):
-            if expr_dim != tdim - 1:
-                raise ValueError("Expression must be defined on the mesh or its facets.")
-            if entities.ndim != 2:
-                raise ValueError(
-                    "entities list should have two dimensions for expression evaluation on facets."
-                )
-
         if self.argument_space is None:
-            values_shape = (_entities.shape[0], self.X().shape[0], *self.value_shape)
+            values_shape = (_entities.shape[0], self.num_points, *self.value_shape)
         else:
             values_shape = (
                 _entities.shape[0],
-                self.X().shape[0],
+                self.num_points,
                 *self.value_shape,
                 self.argument_space.element.space_dimension,
             )
@@ -317,8 +330,23 @@ class Expression(Generic[Scalar]):
         return values
 
     def X(self) -> npt.NDArray:
-        """Evaluation points on the reference cell."""
+        """Evaluation points on the reference entity."""
         return self._cpp_object.X()
+
+    @property
+    def num_points(self) -> int:
+        """Number of evaluation points."""
+        return self._cpp_object.num_points
+
+    @property
+    def entity_dim(self) -> int:
+        """Topological dimension of the entities evaluated on.
+
+        The evaluation points are given on the reference entity, e.g. on a
+        tetrahedral mesh this is 3 for cells, 2 for facets, 1 for ridges
+        and 0 for peaks.
+        """
+        return self._cpp_object.entity_dim
 
     @property
     def ufl_expression(self) -> ufl.core.expr.Expr:
@@ -537,6 +565,31 @@ class Function(ufl.Coefficient, Generic[Scalar]):
                 interpolate over. If ``None``, then taken to be the same
                 cells as ``cells0``. If ``cells1`` is not ``None`` it
                 must have the same length as ``cells0``.
+
+        Note:
+            A symmetric rank-2 tensor space (``symmetry=True`` on the
+            element) stores only the ``d * (d + 1) / 2`` independent
+            components of a ``(d, d)`` tensor, but its value size is
+            ``d * d``. A callable ``u0`` may return either all ``d * d``
+            components, row-major, or only the ``d * (d + 1) / 2``
+            stored components: the lower triangle, row by row, i.e.
+            ``(0, 0), (1, 0), (1, 1), (2, 0), ...``. An
+            :class:`Expression` ``u0`` must supply all ``d * d``
+            components. All ``d * d`` components should be symmetric.
+            Symmetry is not checked. The diagonal is taken from the
+            diagonal of the input; the choice of off-diagonal components
+            retained from non-symmetric data is unspecified.
+
+            Direct Function-to-Function interpolation between a blocked
+            tensor element with ``symmetry=True`` and an element using a
+            full tensor representation is supported. Regge and HHJ
+            tensors are mathematically symmetric, but use a full tensor
+            representation. A blocked source with ``symmetry=True`` has
+            its stored components expanded to the full tensor. When
+            interpolating into a symmetric space, the input should be
+            symmetric. The diagonal is taken from the diagonal of the
+            input; the choice of off-diagonal components retained from
+            non-symmetric data is unspecified.
         """
 
         @singledispatch
@@ -845,6 +898,18 @@ class FunctionSpace(ufl.FunctionSpace, Generic[Real]):
         if not isinstance(other, FunctionSpace):
             return NotImplemented
         return super().__ne__(other) or self._cpp_object != other._cpp_object
+
+    def __hash__(self) -> int:
+        """Hash of the function space.
+
+        Note:
+            Combines the UFL hash data with the identity of the wrapped
+            C++ space, matching :meth:`__eq__`. Declaring ``__eq__``
+            without ``__hash__`` would otherwise set ``__hash__`` to
+            ``None`` and make the space unhashable, unlike the UFL base
+            class.
+        """
+        return hash((super().__hash__(), self._cpp_object))
 
     def ufl_function_space(self) -> Self:
         """UFL function space."""

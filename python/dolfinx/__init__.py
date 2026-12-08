@@ -16,6 +16,9 @@ import mpi4py as _mpi4py
 
 del _mpi4py
 
+# Template placeholder for injecting the wheel MPI check in CI
+# WHEELMPICHECK
+
 # The wheels do not bundle Basix, so import basix to load it first.
 import basix as _basix
 
@@ -61,6 +64,7 @@ from dolfinx.common import (
     has_adios2,
     has_complex_ufcx_kernels,
     has_debug,
+    has_hdf5,
     has_kahip,
     has_parmetis,
     has_petsc,
@@ -108,6 +112,7 @@ __all__ = [
     "has_adios2",
     "has_complex_ufcx_kernels",
     "has_debug",
+    "has_hdf5",
     "has_kahip",
     "has_parmetis",
     "has_petsc",

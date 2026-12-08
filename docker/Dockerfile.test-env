@@ -18,8 +18,9 @@
 ARG GMSH_VERSION=4_15_2
 ARG KAHIP_VERSION=3.25
 ARG OCCT_VERSION=7_9_3
-ARG PETSC_VERSION=3.26.0
+ARG PETSC_VERSION=3.26.1
 ARG SLEPC_VERSION=3.26.0
+ARG SUPERLU_DIST_VERSION=9.3.2
 
 ########################################
 
@@ -32,6 +33,7 @@ ARG KAHIP_VERSION
 ARG OCCT_VERSION
 ARG PETSC_VERSION
 ARG SLEPC_VERSION
+ARG SUPERLU_DIST_VERSION
 
 # The following ARGS are used in the dev-env layer.
 # They are safe defaults. They can be overridden by the user.
@@ -68,11 +70,9 @@ RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get -y install --no-install-recommends \
     catch2 \
     cmake \
-    doxygen \
     g++ \
     gfortran \
     git \
-    graphviz \
     libadios2-mpi-c++-dev \
     libboost-dev \
     libfltk1.3-dev \
@@ -197,12 +197,14 @@ RUN apt-get -qq update && \
     --download-metis \
     --download-mumps-avoid-mpi-in-place \
     --download-mumps \
+    --download-parmetis \
     --download-ptscotch \
     --download-scalapack \
     --download-spai \
     --download-suitesparse \
     --download-superlu \
-    --download-superlu_dist \
+    --download-superlu_dist="https://github.com/xiaoyeli/superlu_dist/archive/refs/tags/v${SUPERLU_DIST_VERSION}.tar.gz" \
+    --download-superlu_dist-cmake-arguments="-DTPL_ENABLE_LAPACKLIB=ON -Denable_python=OFF" \
     --with-scalar-type=real \
     --with-precision=double && \
     make PETSC_ARCH=linux-gnu-real64-32 -j${BUILD_NP} all && \
@@ -225,11 +227,13 @@ RUN apt-get -qq update && \
     --download-metis \
     --download-mumps-avoid-mpi-in-place \
     --download-mumps \
+    --download-parmetis \
     --download-ptscotch \
     --download-scalapack \
     --download-suitesparse \
     --download-superlu \
-    --download-superlu_dist \
+    --download-superlu_dist="https://github.com/xiaoyeli/superlu_dist/archive/refs/tags/v${SUPERLU_DIST_VERSION}.tar.gz" \
+    --download-superlu_dist-cmake-arguments="-DTPL_ENABLE_LAPACKLIB=ON -Denable_python=OFF" \
     --with-scalar-type=complex \
     --with-precision=double && \
     make PETSC_ARCH=linux-gnu-complex128-32 -j${BUILD_NP} all && \

@@ -23,8 +23,8 @@
 # - Create a complex-valued (sesquilinear) finite element formulation
 # - Generate an exterior scattering domain with [Gmsh](https://gmsh.info),
 #   using curved (second-order) cells and a mesh size field that refines
-#   towards the scatterers
-# - Apply a sound-hard (Neumann) condition on a scatterer and an
+#   towards the obstacles
+# - Apply a sound-hard (Neumann) condition on an obstacle and an
 #   approximate radiation condition on the truncation boundary
 # - Verify a computed field against an analytical (Mie series) solution
 # - Assemble and solve a complex-valued problem in a DOLFINx build with
@@ -58,27 +58,30 @@
 # $$
 # \frac{\partial u_{s}}{\partial n} = - \frac{\partial u_{i}}{\partial n}
 # = - i k (\boldsymbol{d} \cdot \boldsymbol{n}) u_{i} \quad
-# \text{on } \Gamma.
+# \text{on } \Gamma,
 # $$
 #
-# The scattered field is defined on an unbounded domain and satisfies the
-# Sommerfeld radiation condition at infinity. To get a finite
-# computational domain $\Omega$ we truncate at a circle $\Gamma_{R}$ of
-# radius $R$ centred at the origin, and impose there the first-order
-# Bayliss-Gunzburger-Turkel condition {cite}`bayliss1982exterior`
+# where $\boldsymbol{n}$ is the unit normal pointing out of the
+# computational domain, into the obstacle. The scattered field is
+# defined on an unbounded domain and satisfies the Sommerfeld radiation
+# condition at infinity. To get a finite computational domain $\Omega$
+# we truncate at a circle $\Gamma_{R}$ of radius $R$ centred at the
+# origin, and impose there the first-order
+# Bayliss-Gunzburger-Turkel condition (Section 2 of
+# {cite:t}`bayliss1982exterior`)
 #
 # $$
 # \frac{\partial u_{s}}{\partial n} = \left(i k -
 # \frac{1}{2R} \right) u_{s} \quad \text{on } \Gamma_{R}.
 # $$
 #
-# The condition is cheap, but approximate: an outgoing circular wave is
-# reflected back into $\Omega$ with a relative amplitude $O((kR)^{-2})$
-# {cite}`bayliss1982exterior`, and that reflection is one of the two
-# leading errors in this demo, the other being the finite element
-# discretisation itself. A perfectly matched layer (see the
-# {doc}`PML demo <demo_pml>`) absorbs more effectively, at the cost of
-# extra layers of cells.
+# The condition is cheap, but approximate: an outgoing wave of angular
+# mode $m$ is reflected back into $\Omega$ with relative amplitude
+# $\approx (4m^2 - 1) / (16 (kR)^2)$. The cylinder below excites modes up
+# to $m \approx ka$, which are reflected by a few per cent, and that
+# reflection is the leading error at the settings below. A perfectly
+# matched layer (see the {doc}`PML demo <demo_pml>`) absorbs more
+# effectively, at the cost of extra layers of cells.
 #
 # Multiplying by the conjugate of a test function $v$ and integrating by
 # parts gives the variational problem (Section 2.3 of
@@ -92,8 +95,7 @@
 # \quad \forall v \in V,
 # $$
 #
-# where $V = H^1(\Omega)$ and $\boldsymbol{n}$ is the outward unit
-# normal to $\Omega$ (pointing *into* an obstacle on $\Gamma$).
+# where $V = H^1(\Omega)$.
 #
 # ## Implementation
 #
@@ -115,12 +117,14 @@ import scipy.sparse.linalg
 import scipy.spatial
 import scipy.special
 
+import basix.ufl
 import ufl
 from dolfinx import (
     default_real_type,
     default_scalar_type,
     fem,
     graph,
+    has_hdf5,
     has_kahip,
     has_parmetis,
     has_ptscotch,
@@ -139,8 +143,8 @@ except ModuleNotFoundError:
     pyvista = None
 # -
 
-# The radiation condition brings a factor $i$ into the problem, so the
-# solution and the form above are complex-valued and the form is
+# The incident wave and the radiation condition are complex-valued, so
+# the solution and the form above are complex-valued and the form is
 # sesquilinear rather than bilinear. DOLFINx can assemble it whatever
 # scalar type PETSc was built with, because the scalar type of a form is
 # fixed when the form is compiled. The *solver* must match the form: a
@@ -148,7 +152,7 @@ except ModuleNotFoundError:
 # factorisation otherwise, which limits the demo to a single process.
 
 # +
-# Complex scalar type matching the precision DOLFINx was built with
+# Complex scalar type at DOLFINx's precision
 dtype = np.complex64 if default_real_type == np.float32 else np.complex128
 petsc_is_complex = np.issubdtype(default_scalar_type, np.complexfloating)
 if not petsc_is_complex and MPI.COMM_WORLD.size > 1:
@@ -156,20 +160,17 @@ if not petsc_is_complex and MPI.COMM_WORLD.size > 1:
     sys.exit(0)
 # -
 
-# The parameters of the discrete problem. Resolving a wave needs a fixed
-# number of degrees-of-freedom per wavelength, so the cell size is set
-# from the wavelength and the polynomial degree. Holding that resolution
-# fixed does not hold the error fixed as $k$ grows -- the pollution
-# effect {cite}`ihlenburg1995pollution` -- for which raising the degree
-# is the cheaper remedy. Away from the obstacles the solution is a
-# smooth wave and `h` is adequate; the obstacle boundaries are curved
-# and carry the boundary data that drives the scattered field, so cells
-# are refined there.
+# The cell size `h` gives a fixed number of nodes per wavelength. This
+# does not hold the error fixed as $k$ grows, because of the pollution
+# effect {cite}`ihlenburg1995pollution`, for which raising the degree is
+# the cheaper remedy. Cells are refined to `h_obstacle` on the curved
+# obstacle boundaries, which carry the data that drives the scattered
+# field.
 
 # +
 wavelength = 0.5
 k = 2 * np.pi / wavelength  # Wavenumber
-direction = (1.0, 0.0)  # Propagation direction of the incident wave
+direction = (1.0, 0.0)  # Incident wave direction
 degree = 2  # Polynomial degree
 nodes_per_wavelength = 12  # Lagrange nodes per wavelength
 
@@ -184,9 +185,9 @@ h_obstacle = h / 2  # Cell size on the obstacle boundaries
 # which the boundary curves of the result are sorted into the obstacle
 # boundary $\Gamma$ and the truncation boundary $\Gamma_{R}$, and tagged
 # with named physical groups. A `Distance`/`Threshold` field pair grades
-# the cell size from `h_obstacle` on the obstacles to `h` beyond a
-# wavelength away from them, and `setOrder(2)` makes the cells curved so
-# that the circles are represented to second order.
+# the cell size from `h_obstacle` on the obstacles to `h` at a wavelength
+# or more from them, and `setOrder(2)` makes the cells curved so that the
+# circles are represented to second order.
 
 
 def generate_mesh(obstacles, radius: float) -> gmsh.model:  # type: ignore[no-any-unimported]
@@ -214,23 +215,24 @@ def generate_mesh(obstacles, radius: float) -> gmsh.model:  # type: ignore[no-an
     (domain,), _ = model.occ.cut([(2, disc)], holes)
     model.occ.synchronize()
 
-    # Sort the boundary curves of the cut domain by evaluating each at
-    # the midpoint of its parameter range: a point on the truncation
-    # boundary is a distance `radius` from the origin, a point on an
-    # obstacle is closer
+    # Classify boundary curves by their midpoint: on the truncation
+    # boundary it is at distance `radius` from the origin
     obstacle_curves, radiating_curves = [], []
     for dim, tag in model.getBoundary([domain], oriented=False):
         t0, t1 = model.getParametrizationBounds(dim, tag)
         x, y, _ = model.getValue(dim, tag, [(t0[0] + t1[0]) / 2])
-        curves = radiating_curves if np.hypot(x, y) > 0.99 * radius else obstacle_curves
+        curves = radiating_curves if np.isclose(np.hypot(x, y), radius) else obstacle_curves
         curves.append(tag)
 
     model.addPhysicalGroup(2, [domain[1]], name="domain")
     model.addPhysicalGroup(1, obstacle_curves, name="obstacle")
     model.addPhysicalGroup(1, radiating_curves, name="radiating")
 
+    # Default sampling (20 points per curve) is too coarse for `h_obstacle`
+    longest = max(model.occ.getMass(1, c) for c in obstacle_curves)
     model.mesh.field.add("Distance", 1)
     model.mesh.field.setNumbers(1, "CurvesList", obstacle_curves)
+    model.mesh.field.setNumber(1, "Sampling", int(np.ceil(longest / h_obstacle)) + 1)
     model.mesh.field.add("Threshold", 2)
     model.mesh.field.setNumber(2, "InField", 1)
     model.mesh.field.setNumber(2, "SizeMin", h_obstacle)
@@ -270,9 +272,12 @@ def create_mesh(obstacles, radius: float) -> io.gmsh.MeshData:
         name to tag.
     """
     model = generate_mesh(obstacles, radius) if MPI.COMM_WORLD.rank == 0 else None
-    return io.gmsh.model_to_mesh(
+    mesh_data = io.gmsh.model_to_mesh(
         model, MPI.COMM_WORLD, rank=0, gdim=2, ghost_mode=mesh.GhostMode.shared_facet
     )
+    if model is not None:
+        model.remove()
+    return mesh_data
 
 
 # ## Solver
@@ -281,13 +286,14 @@ def create_mesh(obstacles, radius: float) -> io.gmsh.MeshData:
 # post-processing, so it is expressed once as a UFL expression.
 
 
-def plane_wave(msh, k: float, direction):
+def plane_wave(msh):
     """Incident plane wave of unit amplitude.
+
+    The wavenumber and direction are taken from the parameters set
+    above.
 
     Args:
         msh: Mesh the wave is expressed on.
-        k: Wavenumber.
-        direction: Unit propagation direction.
 
     Returns:
         UFL expression for ``exp(i k d.x)``.
@@ -298,10 +304,10 @@ def plane_wave(msh, k: float, direction):
 
 # The tagged boundaries carry the two surface terms of the form, and the
 # assembled system is factorised by a direct solver. Note the use of
-# {py:func}`ufl.inner` rather than {py:func}`ufl.dot` or ``*``: `inner`
-# conjugates its second argument, which makes the assembled form the
-# sesquilinear $(a, b) = \int_{\Omega} a \bar{b} \, {\rm d}x$. The test
-# function must therefore **always** be the second argument.
+# {py:func}`ufl.inner` rather than {py:func}`ufl.dot` or ``*``:
+# `ufl.inner(u, v)` is $u \bar{v}$, conjugating its second argument,
+# which makes `a` sesquilinear. The test function must therefore
+# **always** be the second argument.
 
 
 def scattering_forms(
@@ -328,10 +334,14 @@ def scattering_forms(
     ds_obstacle = ds(mesh_data.physical_groups["obstacle"].tag)
     ds_radiating = ds(mesh_data.physical_groups["radiating"].tag)
 
-    a = (ufl.inner(ufl.grad(u), ufl.grad(v)) - k**2 * ufl.inner(u, v)) * ufl.dx - (
-        1j * k - 1 / (2 * radius)
-    ) * ufl.inner(u, v) * ds_radiating
-    g = 1j * k * ufl.dot(d, n) * plane_wave(msh, k, direction)
+    # A Constant, so the compiled form is independent of the radius
+    beta = fem.Constant(msh, dtype(1j * k - 1 / (2 * radius)))
+    a = (
+        ufl.inner(ufl.grad(u), ufl.grad(v)) * ufl.dx
+        - k**2 * ufl.inner(u, v) * ufl.dx
+        - beta * ufl.inner(u, v) * ds_radiating
+    )
+    g = 1j * k * ufl.dot(d, n) * plane_wave(msh)
     L = -ufl.inner(g, v) * ds_obstacle
     return a, L, V
 
@@ -348,10 +358,9 @@ def factorisation(comm) -> str:
     Returns:
         Name of the factorisation package.
     """
-    petsc_sys = PETSc.Sys()
-    if petsc_sys.hasExternalPackage("mumps") and PETSc.IntType != np.int64:
+    if PETSc.Sys.hasExternalPackage("mumps") and PETSc.IntType != np.int64:
         return "mumps"
-    elif petsc_sys.hasExternalPackage("superlu_dist"):
+    elif PETSc.Sys.hasExternalPackage("superlu_dist"):
         return "superlu_dist"
     elif comm.size > 1:
         raise RuntimeError("This demo requires a parallel LU solver.")
@@ -388,9 +397,8 @@ def solve_scattering(mesh_data: io.gmsh.MeshData, radius: float) -> fem.Function
         )
         problem.solve()
     else:
-        # PETSc was built with real scalars and cannot hold the complex
-        # operator, so assemble into DOLFINx's own CSR matrix and
-        # factorise that with SciPy
+        # Real PETSc cannot hold the complex operator: assemble a DOLFINx
+        # CSR matrix and factorise it with SciPy
         A = fem.assemble_matrix(fem.form(a, dtype=dtype))
         A.scatter_reverse()
         b = fem.assemble_vector(fem.form(L, dtype=dtype))
@@ -430,8 +438,11 @@ u_s = solve_scattering(mesh_data, radius)
 # with $J_{m}$ the Bessel function of the first kind, $H^{(1)}_{m}$ the
 # Hankel function of the first kind, which is the outgoing wave for the
 # $e^{-i \omega t}$ convention used here, and a prime denoting
-# differentiation with respect to the argument. The series is truncated a
-# few terms beyond $ka$, after which the coefficients decay rapidly.
+# differentiation with respect to the argument. Since $J_{-m} = (-1)^{m}
+# J_{m}$, $H^{(1)}_{-m} = (-1)^{m} H^{(1)}_{m}$ and $i^{-m} = (-1)^{m}
+# i^{m}$, the terms for $\pm m$ differ only in $e^{\pm i m \theta}$ and
+# combine into $2 \cos(m \theta)$. The series is truncated ten terms
+# beyond $ka$, after which the coefficients decay rapidly.
 
 
 def mie_series(x, k: float, a: float):
@@ -450,26 +461,26 @@ def mie_series(x, k: float, a: float):
         Scattered field at ``x``.
     """
     r, theta = np.hypot(x[0], x[1]), np.arctan2(x[1], x[0])
-    num_terms = int(k * a) + 10
-    u_s = np.zeros_like(r, dtype=np.complex128)
-    for m in range(-num_terms, num_terms + 1):
-        c = 1j**m * scipy.special.jvp(m, k * a) / scipy.special.h1vp(m, k * a)
-        u_s -= c * scipy.special.hankel1(m, k * r) * np.exp(1j * m * theta)
-    return u_s
+    m = np.arange(int(k * a) + 11)
+    c = 1j**m * scipy.special.jvp(m, k * a) / scipy.special.h1vp(m, k * a)
+    c[1:] *= 2  # Combine the -m and m terms
+    field = np.zeros_like(r, dtype=np.complex128)
+    for m_i, c_i in zip(m, c, strict=True):
+        field -= c_i * scipy.special.hankel1(m_i, k * r) * np.cos(m_i * theta)
+    return field
 
 
 # The series solution is interpolated into a higher-degree space and
 # compared with the computed field. The error combines the finite element
 # discretisation error with the error made by the approximate radiation
-# condition, and the two are of a similar size here, so neither can be
-# removed on its own: halving the cell size alone, or moving $\Gamma_{R}$
-# from four to twelve wavelengths beyond the cylinder alone, each leave
-# the error at around $2 \times 10^{-2}$, while doing both together
-# brings it down to $3 \times 10^{-3}$.
+# condition. The second leads here, but neither can be removed on its
+# own: halving the cell size alone, or moving $\Gamma_{R}$ from four to
+# twelve wavelengths beyond the cylinder alone, leaves the error at
+# $1.8 \times 10^{-2}$, the larger domain carrying more pollution error,
+# while doing both brings it down to $3.4 \times 10^{-3}$.
 
 # +
-msh = mesh_data.mesh
-V_exact = fem.functionspace(msh, ("Lagrange", degree + 2))
+V_exact = fem.functionspace(mesh_data.mesh, ("Lagrange", degree + 2))
 u_exact = fem.Function(V_exact, dtype=dtype, name="u_exact")
 u_exact.interpolate(lambda x: mie_series(x, k, cylinder_radius).astype(dtype))
 
@@ -508,15 +519,17 @@ PETSc.Sys.Print(f"Relative L2 error in the scattered field: {relative_l2_error(u
 
 # +
 focal_length = 1.5
-aperture = 2.0  # Half-height of the reflector
-disc_radius = 0.2  # Larger than half the spacing, so neighbours overlap
+half_aperture = 2.0  # Half-height of the reflector
 
-y = np.linspace(-aperture, aperture, 13)  # Centres of the discs
-reflector = [(-(y_i**2) / (4 * focal_length), y_i, disc_radius) for y_i in y]
+y = np.linspace(-half_aperture, half_aperture, 13)
+centres = np.column_stack((-(y**2) / (4 * focal_length), y))
+# Over half the largest centre spacing, so neighbouring discs overlap
+disc_radius = 0.6 * np.max(np.linalg.norm(np.diff(centres, axis=0), axis=1))
+reflector = [(x_c, y_c, disc_radius) for x_c, y_c in centres]
 
-radius = 3.5  # Leaves three wavelengths between the focus and the boundary
+radius = 3.5  # Four wavelengths beyond the focus
 mesh_data = create_mesh(reflector, radius)
-gmsh.finalize()  # No more meshing to do
+gmsh.finalize()
 
 u_s = solve_scattering(mesh_data, radius)
 # -
@@ -528,9 +541,7 @@ u_s = solve_scattering(mesh_data, radius)
 msh = mesh_data.mesh
 V = u_s.function_space
 u = fem.Function(V, dtype=dtype, name="u_total")
-u.interpolate(
-    fem.Expression(u_s + plane_wave(msh, k, direction), V.element.interpolation_points, dtype=dtype)
-)
+u.interpolate(fem.Expression(u_s + plane_wave(msh), V.element.interpolation_points, dtype=dtype))
 # -
 
 # To quantify the focusing, the root-mean-square amplitude over a
@@ -540,21 +551,19 @@ u.interpolate(
 # $$
 # G = \left( \frac{\int_{\Omega} w |u|^2 \, {\rm d} x}
 # {\int_{\Omega} w \, {\rm d} x} \right)^{1/2}, \qquad
-# w = e^{-|\boldsymbol{x} - \boldsymbol{x}_{f}|^2 / 2 \sigma^2} .
+# w = e^{-|\boldsymbol{x} - \boldsymbol{x}_{f}|^2 / (2 \sigma^2)} .
 # $$
 #
 # The window width $\sigma = \lambda / 2$ is comparable with the
 # diffraction-limited spot size $\lambda f / D$ of a reflector of
-# aperture $D$. A value greater than one means that the reflector
-# concentrates sound at the focus.
+# aperture $D$ (its full height, twice `half_aperture`). $G > 1$ means
+# that the reflector concentrates sound at the focus.
 
 # +
 sigma = wavelength / 2
 x_focus = ufl.as_vector((-focal_length, 0.0))
-w = ufl.exp(
-    -ufl.dot(ufl.SpatialCoordinate(msh) - x_focus, ufl.SpatialCoordinate(msh) - x_focus)
-    / (2 * sigma**2)
-)
+dx_focus = ufl.SpatialCoordinate(msh) - x_focus
+w = ufl.exp(-ufl.dot(dx_focus, dx_focus) / (2 * sigma**2))
 intensity_form = fem.form(w * ufl.inner(u, u) * ufl.dx, dtype=dtype)
 weight_form = fem.form(w * ufl.dx, dtype=dtype)
 intensity = msh.comm.allreduce(fem.assemble_scalar(intensity_form), MPI.SUM)
@@ -567,26 +576,36 @@ PETSc.Sys.Print(f"Amplitude gain at the focus: {np.sqrt(abs(intensity) / abs(wei
 # real-valued, so the real and imaginary parts are written as the two
 # components of a vector field, whose magnitude is the amplitude $|u|$.
 #
-# The mesh geometry is second-order and the solution is of degree two,
-# so the degrees-of-freedom of `V` and the nodes of the mesh are the same
-# points. Taking the solution cell by cell through the two dofmaps moves
-# its values into the node ordering that VTKHDF expects. Only the values
-# at nodes owned by this process are written.
+# The field is first interpolated into the Lagrange space of the mesh's
+# coordinate element, whose degrees-of-freedom are the mesh nodes, and
+# its values are put in node order through the two dofmaps. Each process
+# writes the nodes it owns. This output requires DOLFINx to be built
+# with HDF5.
 
 # +
 results = Path("out_helmholtz")
 results.mkdir(exist_ok=True)
-filename = results / "u_total.vtkhdf"
 
-u_cells = u.x.array[V.dofmap.list]
-values = np.zeros((msh.geometry.x.shape[0], 2), dtype=default_real_type)
-geometry_dofmap = msh.geometry.dofmaps[0]
-values[geometry_dofmap, 0] = u_cells.real
-values[geometry_dofmap, 1] = u_cells.imag
+if has_hdf5:
+    cmap = msh.geometry.cmaps[0]
+    element = basix.ufl.element(
+        "Lagrange",
+        msh.basix_cell(),
+        cmap.degree,
+        lagrange_variant=basix.LagrangeVariant(cmap.variant),
+        dtype=default_real_type,
+    )
+    u_nodes = fem.Function(fem.functionspace(msh, element), dtype=dtype)
+    u_nodes.interpolate(u)
 
-num_nodes_owned = msh.geometry.index_map().size_local
-io.vtkhdf.write_mesh(filename, msh)
-io.vtkhdf.write_point_data(filename, msh, values[:num_nodes_owned].reshape(-1), 0.0)
+    u_cells = u_nodes.x.array[u_nodes.function_space.dofmap.list]
+    values = np.zeros((msh.geometry.x.shape[0], 2), dtype=default_real_type)
+    values[msh.geometry.dofmaps[0]] = np.stack((u_cells.real, u_cells.imag), axis=-1)
+
+    num_nodes_owned = msh.geometry.index_map().size_local
+    filename = results / "u_total.vtkhdf"
+    io.vtkhdf.write_mesh(filename, msh)
+    io.vtkhdf.write_point_data(filename, msh, values[:num_nodes_owned].reshape(-1), 0.0)
 # -
 
 # Finally, the real part of the total field is plotted, with the wave
@@ -917,9 +936,12 @@ def build_subdomains(mesh_data: io.gmsh.MeshData, V: fem.FunctionSpace, radius: 
         V_sub = fem.functionspace(sub_msh, ("Lagrange", degree))
         u, v = ufl.TrialFunction(V_sub), ufl.TestFunction(V_sub)
         ds_sub = ufl.Measure("ds", domain=sub_msh, subdomain_data=facet_tags)
-        a = (ufl.inner(ufl.grad(u), ufl.grad(v)) - k**2 * ufl.inner(u, v)) * ufl.dx - (
-            1j * k - 1 / (2 * radius)
-        ) * ufl.inner(u, v) * ds_sub(1)
+        beta = fem.Constant(sub_msh, dtype(1j * k - 1 / (2 * radius)))
+        a = (
+            ufl.inner(ufl.grad(u), ufl.grad(v)) * ufl.dx
+            - k**2 * ufl.inner(u, v) * ufl.dx
+            - beta * ufl.inner(u, v) * ds_sub(1)
+        )
         m = ufl.inner(u, v) * ds_sub(2)
         A = fem.assemble_matrix(fem.form(a, dtype=dtype)).to_scipy().tocsc()
         M = fem.assemble_matrix(fem.form(m, dtype=dtype)).to_scipy().tocsc()

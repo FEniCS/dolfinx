@@ -24,14 +24,52 @@ from dolfinx.cpp.io import perm_vtk as cell_perm_vtk
 from dolfinx.fem import Function
 from dolfinx.mesh import CellType, Geometry, GhostMode, Mesh, MeshTags, _get_mesh_partitioner
 
-__all__ = ["VTKFile", "XDMFFile", "cell_perm_gmsh", "cell_perm_vtk", "distribute_entity_data"]
+__all__ = ["VTKFile", "cell_perm_gmsh", "cell_perm_vtk", "distribute_entity_data"]
+
+
+def _serendipity_coordinate_element(
+    cell_shape: CellType, dtype: npt.DTypeLike
+) -> basix.ufl._ElementBase:
+    """Create quadratic serendipity with edge midpoint evaluations."""
+    s_el = basix.ufl.element(basix.ElementFamily.serendipity, cell_shape.name, 2, dtype=dtype)
+    # Replace edge moments with midpoint evaluations.
+    be = s_el.basix_element
+    geometry = basix.cell.geometry(be.cell_type)
+    topology = basix.cell.topology(be.cell_type)
+    e_x: list[list[npt.NDArray[np.floating]]] = [
+        be.x[0],
+        [np.array([(geometry[e[0]] + geometry[e[1]]) / 2], dtype=dtype) for e in topology[1]],
+        be.x[2],
+        be.x[3],
+    ]
+    e_m: list[list[npt.NDArray[np.floating]]] = [
+        be.M[0],
+        [np.ones((1, 1, 1, 1), dtype=dtype) for _ in be.M[1]],
+        be.M[2],
+        be.M[3],
+    ]
+    return basix.ufl.custom_element(
+        be.cell_type,
+        s_el.reference_value_shape,
+        be.wcoeffs,
+        e_x,
+        e_m,
+        0,
+        s_el.map_type,
+        be.sobolev_space,
+        s_el.discontinuous,
+        s_el.embedded_subdegree,
+        s_el.embedded_superdegree,
+        s_el.polyset_type,
+        s_el.dtype,
+    )
 
 
 # VTXWriter requires ADIOS2
 if _cpp.common.has_adios2:
     from dolfinx.cpp.io import VTXMeshPolicy
 
-    __all__ = [*__all__, "VTXWriter", "VTXMeshPolicy"]
+    __all__ += ["VTXMeshPolicy", "VTXWriter"]
 
     class VTXWriter:
         """Writer for VTX files, using ADIOS2 to create the files.
@@ -175,315 +213,283 @@ class VTKFile:
         self._cpp_object.write(cpp_objects, t)  # type: ignore[arg-type]
 
 
-class XDMFFile:
-    """Interface to manage XDMF files."""
+# XDMFFile requires HDF5
+if _cpp.common.has_hdf5:
+    __all__ += ["XDMFFile"]
 
-    Encoding = _cpp.io.XDMFFile.Encoding
+    class XDMFFile:
+        """Interface to manage XDMF files."""
 
-    _cpp_object: _cpp.io.XDMFFile
+        Encoding = _cpp.io.XDMFFile.Encoding
 
-    def __init__(
-        self,
-        comm: _MPI.Comm,
-        filename: str | Path,
-        file_mode: str,
-        encoding: _cpp.io.XDMFFile.Encoding = Encoding.HDF5,
-    ):
-        """Open an XDMF file.
+        _cpp_object: _cpp.io.XDMFFile
 
-        Args:
-            comm: MPI communicator used when opening the file.
-            filename: Name of the file to open.
-            file_mode: File opening mode, e.g. ``"r"`` for reading or
-                ``"w"`` for writing.
-            encoding: File encoding.
-        """
-        self._cpp_object = _cpp.io.XDMFFile(comm, filename, file_mode, encoding)
-
-    def __enter__(self) -> Self:
-        """Enter context manager."""
-        return self
-
-    def __exit__(
-        self,
-        exception_type: type[BaseException] | None,
-        exception_value: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        """Exit context manager and close file."""
-        self.close()
-
-    def close(self) -> None:
-        """Close the XDMF file."""
-        self._cpp_object.close()
-
-    @property
-    def comm(self) -> _MPI.Comm:
-        """MPI communicator that the file was opened with."""
-        return self._cpp_object.comm
-
-    def flush(self) -> None:
-        """Flush any buffered data to file."""
-        self._cpp_object.flush()
-
-    def write_information(self, name: str, value: str, xpath: str = "/Xdmf/Domain") -> None:
-        """Write information key-value pair to file.
-
-        Args:
-            name: Name of the key.
-            value: Value of the key.
-            xpath: XPath where the information is stored in the file.
-        """
-        self._cpp_object.write_information(name, value, xpath)
-
-    def read_information(self, name: str, xpath: str = "/Xdmf/Domain") -> str:
-        """Read information from file.
-
-        Args:
-            name: Name of the key to read.
-            xpath: XPath where the information is stored in the file.
-
-        Returns:
-            Value associated with ``name``.
-        """
-        return self._cpp_object.read_information(name, xpath)
-
-    def write_geometry(
-        self, geometry: Geometry, name: str = "geometry", xpath: str = "/Xdmf/Domain"
-    ) -> None:
-        """Write mesh geometry to file.
-
-        Args:
-            geometry: Mesh geometry to write.
-            name: Name of the grid node in the xml-scheme in the file.
-            xpath: XPath where the Geometry Grid is stored in the file.
-        """
-        cpp_geometry = geometry._cpp_object
-        if not isinstance(cpp_geometry, _cpp.mesh.Geometry_float64):
-            raise TypeError("write_geometry currently only supports float64 geometry.")
-        self._cpp_object.write_geometry(cpp_geometry, name, xpath)
-
-    def read_topology_data(
-        self, name: str = "mesh", xpath: str = "/Xdmf/Domain"
-    ) -> npt.NDArray[np.int64]:
-        """Read topology (cell connectivity) data for a mesh from file.
-
-        Args:
-            name: Name of the grid node in the xml-scheme in the file.
-            xpath: XPath where the Mesh Grid is stored in the file.
-
-        Returns:
-            Cell connectivity data.
-        """
-        return self._cpp_object.read_topology_data(name, xpath)
-
-    def read_geometry_data(
-        self, name: str = "mesh", xpath: str = "/Xdmf/Domain"
-    ) -> npt.NDArray[np.float32] | npt.NDArray[np.float64]:
-        """Read geometry (node coordinates) data for a mesh from file.
-
-        Args:
-            name: Name of the grid node in the xml-scheme in the file.
-            xpath: XPath where the Mesh Grid is stored in the file.
-
-        Returns:
-            Node coordinates, as float32 or float64 depending on how
-            the data is stored in the file.
-        """
-        return self._cpp_object.read_geometry_data(name, xpath)  # type: ignore[return-value]
-
-    def read_cell_type(
-        self, name: str = "mesh", xpath: str = "/Xdmf/Domain"
-    ) -> tuple[CellType, int]:
-        """Read the cell type and polynomial degree for a mesh from file.
-
-        Args:
-            name: Name of the grid node in the xml-scheme in the file.
-            xpath: XPath where the Mesh Grid is stored in the file.
-
-        Returns:
-            Cell type and polynomial degree.
-        """
-        return self._cpp_object.read_cell_type(name, xpath)
-
-    def write_mesh(self, mesh: Mesh, xpath: str = "/Xdmf/Domain") -> None:
-        """Write mesh to file."""
-        self._cpp_object.write_mesh(mesh._cpp_object, xpath)
-
-    def write_meshtags(
-        self,
-        tags: MeshTags,
-        x: Geometry,
-        geometry_xpath: str = "/Xdmf/Domain/Grid/Geometry",
-        xpath: str = "/Xdmf/Domain",
-    ) -> None:
-        """Write mesh tags to file."""
-        if not isinstance(tags._cpp_object, _cpp.mesh.MeshTags_int32):
-            raise TypeError("XDMF meshtags can only be written for int32-valued MeshTags.")
-        self._cpp_object.write_meshtags(tags._cpp_object, x._cpp_object, geometry_xpath, xpath)
-
-    def write_function(
-        self,
-        u: Function,
-        t: float = 0.0,
-        mesh_xpath: str = "/Xdmf/Domain/Grid[@GridType='Uniform'][1]",
-    ) -> None:
-        """Write function to file for a given time.
-
-        Note:
-            Function is interpolated onto the mesh nodes, as a Nth order
-            Lagrange function, where N is the order of the coordinate
-            map. If the Function is a cell-wise constant, it is saved as
-            a cell-wise constant.
-
-        Args:
-            u: Function to write to file.
-            t: Time associated with Function output.
-            mesh_xpath: Path to mesh associated with the Function in the
-                XDMFFile.
-        """
-        self._cpp_object.write_function(u._cpp_object, t, mesh_xpath)
-
-    def read_mesh(
-        self,
-        ghost_mode: GhostMode = GhostMode.shared_facet,
-        name: str = "mesh",
-        xpath: str = "/Xdmf/Domain",
-        max_facet_to_cell_links: int = 2,
-        num_threads: int = 1,
-    ) -> Mesh:
-        """Read mesh data from file.
-
-        Note:
-            Changing `max_facet_to_cell_links` from the default value
-            should only be required when working on branching manifolds.
-            Changing this value on non-branching meshes will only result in
-            a slower mesh partitioning and creation.
-
-        Args:
-            ghost_mode: Ghost mode to use for the cells in mesh creation.
-            name: Name of the grid node in the xml-scheme in the file
-            xpath: XPath where Mesh Grid is stored in the file.
-            max_facet_to_cell_links: Maximum number of cells that a facet
-                can be linked to.
-            num_threads: Number of threads to use to build mesh. Must be
-                greater than 0.
-        """
-        cell_shape, cell_degree = self.read_cell_type(name, xpath)
-        cells = self.read_topology_data(name, xpath)
-        x = np.asarray(self.read_geometry_data(name, xpath), dtype=np.float64)
-
-        # Get coordinate element, special handling for second order
-        # serendipity.
-        basix_el: basix.ufl._BasixElement | basix.ufl._BlockedElement
-        num_nodes_per_cell = cells.shape[1]
-        if (cell_shape == CellType.quadrilateral and num_nodes_per_cell == 8) or (
-            cell_shape == CellType.hexahedron and num_nodes_per_cell == 20
+        def __init__(
+            self,
+            comm: _MPI.Comm,
+            filename: str | Path,
+            file_mode: str,
+            encoding: _cpp.io.XDMFFile.Encoding = Encoding.HDF5,
         ):
-            s_el = basix.ufl.element(
-                basix.ElementFamily.serendipity,
-                cell_shape.name,
-                2,
+            """Open an XDMF file.
+
+            Args:
+                comm: MPI communicator used when opening the file.
+                filename: Name of the file to open.
+                file_mode: File opening mode, e.g. ``"r"`` for reading or
+                    ``"w"`` for writing.
+                encoding: File encoding.
+            """
+            self._cpp_object = _cpp.io.XDMFFile(comm, filename, file_mode, encoding)
+
+        def __enter__(self) -> Self:
+            """Enter context manager."""
+            return self
+
+        def __exit__(
+            self,
+            exception_type: type[BaseException] | None,
+            exception_value: BaseException | None,
+            traceback: TracebackType | None,
+        ) -> None:
+            """Exit context manager and close file."""
+            self.close()
+
+        def close(self) -> None:
+            """Close the XDMF file."""
+            self._cpp_object.close()
+
+        @property
+        def comm(self) -> _MPI.Comm:
+            """MPI communicator that the file was opened with."""
+            return self._cpp_object.comm
+
+        def flush(self) -> None:
+            """Flush any buffered data to file."""
+            self._cpp_object.flush()
+
+        def write_information(self, name: str, value: str, xpath: str = "/Xdmf/Domain") -> None:
+            """Write information key-value pair to file.
+
+            Args:
+                name: Name of the key.
+                value: Value of the key.
+                xpath: XPath where the information is stored in the file.
+            """
+            self._cpp_object.write_information(name, value, xpath)
+
+        def read_information(self, name: str, xpath: str = "/Xdmf/Domain") -> str:
+            """Read information from file.
+
+            Args:
+                name: Name of the key to read.
+                xpath: XPath where the information is stored in the file.
+
+            Returns:
+                Value associated with ``name``.
+            """
+            return self._cpp_object.read_information(name, xpath)
+
+        def write_geometry(
+            self, geometry: Geometry, name: str = "geometry", xpath: str = "/Xdmf/Domain"
+        ) -> None:
+            """Write mesh geometry to file.
+
+            Args:
+                geometry: Mesh geometry to write.
+                name: Name of the grid node in the xml-scheme in the file.
+                xpath: XPath where the Geometry Grid is stored in the file.
+            """
+            cpp_geometry = geometry._cpp_object
+            if not isinstance(cpp_geometry, _cpp.mesh.Geometry_float64):
+                raise TypeError("write_geometry currently only supports float64 geometry.")
+            self._cpp_object.write_geometry(cpp_geometry, name, xpath)
+
+        def read_topology_data(
+            self, name: str = "mesh", xpath: str = "/Xdmf/Domain"
+        ) -> npt.NDArray[np.int64]:
+            """Read topology (cell connectivity) data for a mesh from file.
+
+            Args:
+                name: Name of the grid node in the xml-scheme in the file.
+                xpath: XPath where the Mesh Grid is stored in the file.
+
+            Returns:
+                Cell connectivity data.
+            """
+            return self._cpp_object.read_topology_data(name, xpath)
+
+        def read_geometry_data(
+            self, name: str = "mesh", xpath: str = "/Xdmf/Domain"
+        ) -> npt.NDArray[np.float32] | npt.NDArray[np.float64]:
+            """Read geometry (node coordinates) data for a mesh from file.
+
+            Args:
+                name: Name of the grid node in the xml-scheme in the file.
+                xpath: XPath where the Mesh Grid is stored in the file.
+
+            Returns:
+                Node coordinates, as float32 or float64 depending on how
+                the data is stored in the file.
+            """
+            return self._cpp_object.read_geometry_data(name, xpath)  # type: ignore[return-value]
+
+        def read_cell_type(
+            self, name: str = "mesh", xpath: str = "/Xdmf/Domain"
+        ) -> tuple[CellType, int]:
+            """Read the cell type and polynomial degree of a mesh.
+
+            Args:
+                name: Name of the grid node in the xml-scheme in the file.
+                xpath: XPath where the Mesh Grid is stored in the file.
+
+            Returns:
+                Cell type and polynomial degree.
+            """
+            return self._cpp_object.read_cell_type(name, xpath)
+
+        def write_mesh(self, mesh: Mesh, xpath: str = "/Xdmf/Domain") -> None:
+            """Write mesh to file."""
+            self._cpp_object.write_mesh(mesh._cpp_object, xpath)
+
+        def write_meshtags(
+            self,
+            tags: MeshTags,
+            x: Geometry,
+            geometry_xpath: str = "/Xdmf/Domain/Grid/Geometry",
+            xpath: str = "/Xdmf/Domain",
+        ) -> None:
+            """Write mesh tags to file."""
+            if not isinstance(tags._cpp_object, _cpp.mesh.MeshTags_int32):
+                raise TypeError("XDMF meshtags can only be written for int32-valued MeshTags.")
+            self._cpp_object.write_meshtags(tags._cpp_object, x._cpp_object, geometry_xpath, xpath)
+
+        def write_function(
+            self,
+            u: Function,
+            t: float = 0.0,
+            mesh_xpath: str = "/Xdmf/Domain/Grid[@GridType='Uniform'][1]",
+        ) -> None:
+            """Write function to file for a given time.
+
+            Note:
+                Function is interpolated onto the mesh nodes, as a Nth
+                order Lagrange function, where N is the order of the
+                coordinate map. If the Function is a cell-wise constant,
+                it is saved as a cell-wise constant.
+
+            Args:
+                u: Function to write to file.
+                t: Time associated with Function output.
+                mesh_xpath: Path to mesh associated with the Function in
+                    the XDMFFile.
+            """
+            self._cpp_object.write_function(u._cpp_object, t, mesh_xpath)
+
+        def read_mesh(
+            self,
+            ghost_mode: GhostMode = GhostMode.shared_facet,
+            name: str = "mesh",
+            xpath: str = "/Xdmf/Domain",
+            max_facet_to_cell_links: int = 2,
+            num_threads: int = 1,
+        ) -> Mesh:
+            """Read mesh data from file.
+
+            Note:
+                Changing `max_facet_to_cell_links` from the default value
+                should only be required when working on branching
+                manifolds. Changing this value on non-branching meshes
+                will only result in a slower mesh partitioning and
+                creation.
+
+            Args:
+                ghost_mode: Ghost mode to use for the cells in mesh
+                    creation.
+                name: Name of the grid node in the xml-scheme in the file
+                xpath: XPath where Mesh Grid is stored in the file.
+                max_facet_to_cell_links: Maximum number of cells that a
+                    facet can be linked to.
+                num_threads: Number of threads to use to build mesh. Must
+                    be greater than 0.
+            """
+            cell_shape, cell_degree = self.read_cell_type(name, xpath)
+            cells = self.read_topology_data(name, xpath)
+            x = np.asarray(self.read_geometry_data(name, xpath), dtype=np.float64)
+
+            # Get coordinate element, special handling for second order
+            # serendipity.
+            basix_el: basix.ufl._BasixElement | basix.ufl._BlockedElement
+            num_nodes_per_cell = cells.shape[1]
+            if (cell_shape == CellType.quadrilateral and num_nodes_per_cell == 8) or (
+                cell_shape == CellType.hexahedron and num_nodes_per_cell == 20
+            ):
+                el = _serendipity_coordinate_element(cell_shape, x.dtype)
+                cmap = _cpp.fem.CoordinateElement_float64(el.basix_element._e)
+                basix_el = basix.ufl.blocked_element(el, shape=(x.shape[1],))
+            else:
+                basix_el = basix.ufl.element(
+                    "Lagrange",
+                    cell_shape.name,
+                    cell_degree,
+                    basix.LagrangeVariant.unset,
+                    shape=(x.shape[1],),
+                )
+                cmap = _cpp.fem.CoordinateElement_float64(cell_shape, cell_degree)
+
+            # Build the mesh
+            partitioner_fn, cell_weights = _get_mesh_partitioner(self.comm, None)
+            msh = _cpp.mesh.create_mesh(
+                self.comm,
+                cells,
+                cmap,
+                x,
+                partitioner_fn,
+                ghost_mode,
+                max_facet_to_cell_links,
+                num_threads,
+                cell_weights,
+                None,
             )
-            # Create a custom element that is serendipity but uses point
-            # evaluations on edges. Only the edge functionals differ, so
-            # the element's own rows carry the rest through and no array
-            # shape has to be restated here.
-            be = s_el.basix_element
-            geometry = basix.cell.geometry(be.cell_type)
-            topology = basix.cell.topology(be.cell_type)
-            e_x: list[list[npt.NDArray[np.floating]]] = [
-                be.x[0],
-                [np.array([(geometry[e[0]] + geometry[e[1]]) / 2]) for e in topology[1]],
-                be.x[2],
-                be.x[3],
-            ]
-            e_m: list[list[npt.NDArray[np.floating]]] = [
-                be.M[0],
-                [np.ones((1, 1, 1, 1)) for _ in be.M[1]],
-                be.M[2],
-                be.M[3],
-            ]
-            el = basix.ufl.custom_element(
-                be.cell_type,
-                s_el.reference_value_shape,
-                be.wcoeffs,
-                e_x,
-                e_m,
-                0,
-                s_el.map_type,
-                be.sobolev_space,
-                s_el.discontinuous,
-                s_el.embedded_subdegree,
-                s_el.embedded_superdegree,
-                s_el.polyset_type,
-                s_el.dtype,
-            )
-            cmap = _cpp.fem.CoordinateElement_float64(el.basix_element._e)
-            basix_el = basix.ufl.blocked_element(el, shape=(x.shape[1],))
-        else:
-            basix_el = basix.ufl.element(
-                "Lagrange",
-                cell_shape.name,
-                cell_degree,
-                basix.LagrangeVariant.unset,
-                shape=(x.shape[1],),
-            )
-            cmap = _cpp.fem.CoordinateElement_float64(cell_shape, cell_degree)
+            msh.name = name
+            domain = ufl.Mesh(basix_el)
+            return Mesh(msh, domain)
 
-        # Build the mesh
-        partitioner_fn, cell_weights = _get_mesh_partitioner(self.comm, None)
-        msh = _cpp.mesh.create_mesh(
-            self.comm,
-            cells,
-            cmap,
-            x,
-            partitioner_fn,
-            ghost_mode,
-            max_facet_to_cell_links,
-            num_threads,
-            cell_weights,
-            None,
-        )
-        msh.name = name
-        domain = ufl.Mesh(basix_el)
-        return Mesh(msh, domain)
+        def read_meshtags(
+            self,
+            mesh: Mesh,
+            name: str,
+            attribute_name: str | None = None,
+            xpath: str = "/Xdmf/Domain",
+        ) -> MeshTags:
+            """Read mesh tags with name given in the XMDF file.
 
-    def read_meshtags(
-        self,
-        mesh: Mesh,
-        name: str,
-        attribute_name: str | None = None,
-        xpath: str = "/Xdmf/Domain",
-    ) -> MeshTags:
-        """Read mesh tags with name given in the XMDF file.
+            Args:
+                mesh: Mesh that the input data is defined on.
+                name: Name of the grid node in the xml-scheme of the
+                    XDMF-file.
+                attribute_name: The name of the attribute to read. If
+                    ``attribute_name`` is empty, reads the first attribute
+                    in the file. If ``attribute_name`` is not empty but no
+                    attributes have the provided name, throws an error. If
+                    multiple attributes have the provided name, reads the
+                    first one found.
+                xpath: XPath where MeshTags Grid is stored in file.
 
-        Args:
-            mesh: Mesh that the input data is defined on.
-            name: Name of the grid node in the xml-scheme of the
-                XDMF-file.
-            attribute_name: The name of the attribute to read. If
-                ``attribute_name`` is empty, reads the first attribute in
-                the file. If ``attribute_name`` is not empty but no
-                attributes have the provided name, throws an error. If
-                multiple attributes have the provided name, reads the
-                first one found.
-            xpath: XPath where MeshTags Grid is stored in file.
-
-        Returns:
-            A MeshTags object containing the requested data read from
-            file.
-        """
-        cpp_mesh = mesh._cpp_object
-        if not isinstance(cpp_mesh, _cpp.mesh.Mesh_float64):
-            raise TypeError("read_meshtags currently only supports float64 meshes.")
-        mt = self._cpp_object.read_meshtags(cpp_mesh, name, attribute_name, xpath)
-        return MeshTags(mt)
+            Returns:
+                A MeshTags object containing the requested data read from
+                file.
+            """
+            cpp_mesh = mesh._cpp_object
+            if not isinstance(cpp_mesh, _cpp.mesh.Mesh_float64):
+                raise TypeError("read_meshtags currently only supports float64 meshes.")
+            mt = self._cpp_object.read_meshtags(cpp_mesh, name, attribute_name, xpath)
+            return MeshTags(mt)
 
 
 def distribute_entity_data(
     mesh: Mesh, entity_dim: int, entities: npt.NDArray[np.int64], values: np.ndarray
-) -> tuple[npt.NDArray[np.int64], np.ndarray]:
+) -> tuple[npt.NDArray[np.int32], np.ndarray]:
     """Distribute mesh entities and values to owning process.
 
     The entities are described by the global node indices of the mesh.
