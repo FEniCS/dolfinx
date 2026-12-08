@@ -15,6 +15,7 @@
 #include <basix/cell.h>
 #include <basix/finite-element.h>
 #include <basix/mdspan.hpp>
+#include <basix/polyset.h>
 #include <cassert>
 #include <concepts>
 #include <cstddef>
