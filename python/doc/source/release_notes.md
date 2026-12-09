@@ -174,13 +174,6 @@ Vectors with the same `common.IndexMap` can reuse a communication plan through t
 Start the exchange, compute using owned values, then complete the exchange before reading the receive buffer.
 [#4487](https://github.com/FEniCS/dolfinx/pull/4487), [#4489](https://github.com/FEniCS/dolfinx/pull/4489), [#4496](https://github.com/FEniCS/dolfinx/pull/4496).
 
-### Python type hints
-
-The Python package ships type stubs for its compiled bindings.
-Overloads describe how return types depend on the input.
-For example, a type checker can now distinguish a single `fem.form` result from a nested list of forms.
-[#4342](https://github.com/FEniCS/dolfinx/pull/4342), [#4383](https://github.com/FEniCS/dolfinx/pull/4383), [#4419](https://github.com/FEniCS/dolfinx/pull/4419).
-
 ### Exception types in Python and C++
 
 Code that catches `RuntimeError` for invalid input may need a more specific handler.
@@ -188,34 +181,6 @@ A wrong output shape for `Expression.eval` raises `ValueError`, and an out-of-ra
 In C++ catch `std::invalid_argument` for invalid arguments and `std::out_of_range` for out-of-range indices.
 Python raises `TypeError` for an unsupported mesh coordinate dtype and `KeyError` for a missing coefficient or constant in `fem.create_form`.
 [#4443](https://github.com/FEniCS/dolfinx/pull/4443), [#4519](https://github.com/FEniCS/dolfinx/pull/4519), [#4628](https://github.com/FEniCS/dolfinx/pull/4628).
-
-### Linking C++ applications
-
-CMake projects can link against `dolfinx::dolfinx` after `find_package(DOLFINX REQUIRED)`.
-CMake can now ask the Python interpreter to locate pip-installed PETSc and SLEPc.
-Set `PETSC_DIR` or `SLEPC_DIR` to select a specific installation.
-[#4274](https://github.com/FEniCS/dolfinx/pull/4274), [#4469](https://github.com/FEniCS/dolfinx/pull/4469).
-
-### C++ solver convergence
-
-The PETSc linear and nonlinear wrappers and the SLEPc eigensolver now return their convergence reason from `solve()`.
-Check the return value at the call site to detect divergence.
-The returned PETSc or SLEPc enum identifies the stopping criterion.
-[#4448](https://github.com/FEniCS/dolfinx/pull/4448).
-
-### Custom cell kernels in C++
-
-The custom kernel demo compares standard form assembly with direct calls to cell kernels.
-It assembles the same operator with handwritten and FFCx-generated kernels.
-The direct variants expose the kernel body to the compiler for inlining in the cell loop.
-[#4473](https://github.com/FEniCS/dolfinx/pull/4473), [#4553](https://github.com/FEniCS/dolfinx/pull/4553).
-
-### C++ logging
-
-DOLFINx now sends library messages to an spdlog logger named `dolfinx`.
-Call `dolfinx::init_logging` to initialize it and `dolfinx::logger()` to access it.
-Applications can set its verbosity independently of their own loggers.
-[#4650](https://github.com/FEniCS/dolfinx/pull/4650).
 
 ### Optional HDF5 support
 
@@ -235,19 +200,20 @@ Call `create_cell_permutations()` before `get_cell_permutation_info()` when you 
 Both computations now work directly from cell vertices, so call `create_entities(dim)` explicitly if later code needs those entities.
 [#3904](https://github.com/FEniCS/dolfinx/pull/3904), [#4620](https://github.com/FEniCS/dolfinx/pull/4620).
 
-### Transferring mesh tags to a submesh
+### Nuts and bolts
 
-The last two arguments to `mesh.transfer_meshtags_to_submesh` have swapped order.
-Pass `cell_to_parent` first and `vertex_to_parent` second.
-This matches the order of the maps returned by `mesh.create_submesh`.
-[#4518](https://github.com/FEniCS/dolfinx/pull/4518).
-
-### Loading PETSc symbols from Python
-
-`dolfinx.fem.petsc.get_petsc_lib()` has been removed.
-On Linux and macOS, use `ctypes.CDLL(petsc4py.PETSc.__file__)` after importing `petsc4py.PETSc`.
-The dynamic loader can resolve PETSc symbols through the extension’s linked library.
-[#4735](https://github.com/FEniCS/dolfinx/pull/4735).
+- Python type stubs cover the compiled bindings, and type checkers can infer whether `fem.form` returns a single form or a nested list. [#4342](https://github.com/FEniCS/dolfinx/pull/4342), [#4383](https://github.com/FEniCS/dolfinx/pull/4383), [#4419](https://github.com/FEniCS/dolfinx/pull/4419).
+- Pass `cell_to_parent` before `vertex_to_parent` in `mesh.transfer_meshtags_to_submesh`, matching the order returned by `mesh.create_submesh`. [#4518](https://github.com/FEniCS/dolfinx/pull/4518).
+- On Linux and macOS, load PETSc symbols with `ctypes.CDLL(PETSc.__file__)` after `from petsc4py import PETSc` to replace `get_petsc_lib()`. [#4735](https://github.com/FEniCS/dolfinx/pull/4735).
+- The C++ PETSc and SLEPc solver wrappers return the convergence reason from `solve()`. [#4448](https://github.com/FEniCS/dolfinx/pull/4448).
+- Sparsity-pattern construction stores cell contributions as blocks until finalization, reducing temporary memory use. [#4556](https://github.com/FEniCS/dolfinx/pull/4556).
+- `common::Scatterer` now exchanges ghost data using MPI neighbourhood collectives. [#4478](https://github.com/FEniCS/dolfinx/pull/4478).
+- HDF5 reads now size their buffers correctly when a rank reads more than 2³¹ elements. [#4612](https://github.com/FEniCS/dolfinx/pull/4612).
+- CMake applications can link against `dolfinx::dolfinx` after `find_package(DOLFINX REQUIRED)`. [#4274](https://github.com/FEniCS/dolfinx/pull/4274).
+- CMake can locate pip-installed PETSc and SLEPc through Python, with `PETSC_DIR` and `SLEPC_DIR` available as overrides. [#4469](https://github.com/FEniCS/dolfinx/pull/4469).
+- C++ applications can include individual FEM headers for form creation, sparsity patterns and geometry interpolation, or continue to include `dolfinx/fem/utils.h`. [#4548](https://github.com/FEniCS/dolfinx/pull/4548).
+- The C++ custom kernel demo shows how to inline handwritten and FFCx-generated kernels in the assembly loop. [#4473](https://github.com/FEniCS/dolfinx/pull/4473), [#4553](https://github.com/FEniCS/dolfinx/pull/4553).
+- After `dolfinx::init_logging`, use `dolfinx::logger()` to set the library’s log level independently of the application’s. [#4650](https://github.com/FEniCS/dolfinx/pull/4650).
 
 ## v0.11.0
 
