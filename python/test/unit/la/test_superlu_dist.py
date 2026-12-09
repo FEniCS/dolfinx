@@ -27,6 +27,11 @@ from dolfinx.la import InsertMode, matrix_csr, vector
 from dolfinx.mesh import create_unit_square, exterior_facet_indices
 from ufl import SpatialCoordinate, TestFunction, TrialFunction, as_vector, div, dx, grad, inner
 
+if dolfinx.has_superlu_dist:
+    from dolfinx.la.superlu_dist import superlu_dist_matrix, superlu_dist_solver
+else:
+    pytest.skip("No SuperLU_DIST", allow_module_level=True)
+
 
 @pytest.mark.parametrize(
     "dtype",
@@ -36,15 +41,13 @@ from ufl import SpatialCoordinate, TestFunction, TrialFunction, as_vector, div, 
         pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
     ],
 )
-@pytest.mark.skipif(not dolfinx.has_superlu_dist, reason="No SuperLU_DIST")
-def test_superlu_solver(dtype) -> None:
+@pytest.mark.parametrize("fact", ["DOFACT", "SamePattern"])
+def test_superlu_solver(dtype, fact) -> None:
     """Manufactured Poisson and screened problem with exact solution u = x[1]**3.
 
     Test includes various checks that SuperLU_DIST Factor option works correctly
     for efficient re-use of permutations and factors.
     """
-    from dolfinx.la.superlu_dist import superlu_dist_matrix, superlu_dist_solver
-
     mesh_dtype = dtype().real.dtype
     mesh = create_unit_square(MPI.COMM_WORLD, 5, 5, dtype=mesh_dtype)
     V = functionspace(mesh, ("Lagrange", 4))
@@ -115,8 +118,7 @@ def test_superlu_solver(dtype) -> None:
     uh_3 = solve_and_check(solver_2, b)
     check_error(u_ex, uh_3)
 
-    # Assemble a new operator and re-use row permutation from solve with old
-    # operator.
+    # Refactor a new operator with the same sparsity pattern.
     gamma = 1e-1
     a_2 = (inner(grad(u), grad(v)) + gamma * inner(u, v)) * dx
     a_2 = form(a_2, dtype=dtype)
@@ -134,7 +136,7 @@ def test_superlu_solver(dtype) -> None:
     A_3.scatter_reverse()
 
     A_superlu_3 = superlu_dist_matrix(A_3)
-    solver_2.set_A(A_superlu_3, "SamePattern")
+    solver_2.set_A(A_superlu_3, fact)
     uh_2 = solve_and_check(solver_2, b_2)
     check_error(u_ex, uh_2)
 
@@ -147,11 +149,8 @@ def test_superlu_solver(dtype) -> None:
         pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
     ],
 )
-@pytest.mark.skipif(not dolfinx.has_superlu_dist, reason="No SuperLU_DIST")
 def test_superlu_solver_blocked(dtype) -> None:
     """Vector Poisson problem on a vector Lagrange space (block size 2)."""
-    from dolfinx.la.superlu_dist import superlu_dist_matrix, superlu_dist_solver
-
     mesh_dtype = dtype().real.dtype
     mesh = create_unit_square(MPI.COMM_WORLD, 5, 5, dtype=mesh_dtype)
     V = functionspace(mesh, ("Lagrange", 3, (2,)))
@@ -200,12 +199,9 @@ def test_superlu_solver_blocked(dtype) -> None:
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64, np.complex128])
-@pytest.mark.skipif(not dolfinx.has_superlu_dist, reason="No SuperLU_DIST")
 @pytest.mark.skipif(MPI.COMM_WORLD.size > 1, reason="Hand-built single-rank matrix")
 def test_superlu_solver_asymmetric_blocks(dtype) -> None:
     """Hand-built MatrixCSR with bs[0] = 2 and bs[1] = 3 and final size 6 x 6."""
-    from dolfinx.la.superlu_dist import superlu_dist_matrix, superlu_dist_solver
-
     bs0, bs1 = 2, 3
     n_row_blocks, n_col_blocks = 3, 2
 
@@ -246,3 +242,68 @@ def test_superlu_solver_asymmetric_blocks(dtype) -> None:
     u.scatter_forward()
 
     assert np.allclose(u.array, x_expected)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"RowPerm": "NOROWPERM"},
+        {"ColPerm": "MMD_AT_PLUS_A"},
+        {"ColPerm": "METIS_AT_PLUS_A"},
+        {"ColPerm": "PARMETIS", "ParSymbFact": "YES"},
+    ],
+)
+def test_superlu_solver_default_ordering(options) -> None:
+    """Poisson problem on a mesh large enough to need a nontrivial ordering.
+
+    Ranks computing different column orderings deadlock in parallel, which
+    small meshes do not expose.
+    """
+    mesh = create_unit_square(MPI.COMM_WORLD, 32, 32)
+    V = functionspace(mesh, ("Lagrange", 2))
+    u, v = TrialFunction(V), TestFunction(V)
+    x = SpatialCoordinate(mesh)
+    u_ex = 1 + x[0] ** 2 + 2 * x[1] ** 2
+
+    a = form(inner(grad(u), grad(v)) * dx)
+    L = form(inner(-div(grad(u_ex)), v) * dx)
+
+    u_bc = Function(V)
+    u_bc.interpolate(lambda x: 1 + x[0] ** 2 + 2 * x[1] ** 2)
+    facetdim = mesh.topology.dim - 1
+    mesh.topology.create_connectivity(facetdim, mesh.topology.dim)
+    bdofs = locate_dofs_topological(V, facetdim, exterior_facet_indices(mesh.topology))
+    bc = dirichletbc(u_bc, bdofs)
+
+    b = assemble_vector(L)
+    apply_lifting(b.array, [a], bcs=[[bc]])
+    b.scatter_reverse(InsertMode.add)
+    bc.set(b.array)
+    A = assemble_matrix(a, bcs=[bc])
+    A.scatter_reverse()
+
+    solver = superlu_dist_solver(superlu_dist_matrix(A))
+    for name, value in options.items():
+        solver.set_option(name, value)
+    uh = Function(V)
+    assert solver.solve(b, uh.x) == 0
+    uh.x.scatter_forward()
+
+    error = mesh.comm.allreduce(assemble_scalar(form((u_ex - uh) ** 2 * dx)), op=MPI.SUM)
+    assert np.isclose(error, 0.0, atol=np.sqrt(np.finfo(np.float64).eps))
+
+
+def test_superlu_solver_parsymbfact_requires_parmetis() -> None:
+    """ParSymbFact without PARMETIS ordering is rejected before factorisation."""
+    mesh = create_unit_square(MPI.COMM_WORLD, 2, 2)
+    V = functionspace(mesh, ("Lagrange", 1))
+    u, v = TrialFunction(V), TestFunction(V)
+    A = assemble_matrix(form(inner(u, v) * dx))
+    A.scatter_reverse()
+    solver = superlu_dist_solver(superlu_dist_matrix(A))
+    solver.set_option("ColPerm", "MMD_AT_PLUS_A")
+    solver.set_option("ParSymbFact", "YES")
+    b = assemble_vector(form(inner(1.0, v) * dx))
+    with pytest.raises(ValueError):
+        solver.solve(b, Function(V).x)
