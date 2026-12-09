@@ -105,24 +105,26 @@ get_cell_entity_pairs(std::int32_t e, std::span<const std::int32_t> cells,
 /// function build the `(cell, local_entity)` pairs explicitly to fix
 /// the cell it is evaluated in.
 ///
-/// @pre For facet integrals, the topology facet-to-cell and
-/// cell-to-facet connectivity must be computed before calling this
-/// function.
+/// @pre For facet, ridge and peak integrals, the topology
+/// entity-to-cell and cell-to-entity connectivity must be computed
+/// before calling this function.
 ///
 /// @param[in] integral_type Integral type.
 /// @param[in] topology Mesh topology.
 /// @param[in] entities List of mesh entities. Depending on the `IntegralType`
 /// these are associated with different entities:
-///     `IntegralType::cell`:             cells
+///     `IntegralType::cell`:           cells
 ///     `IntegralType::exterior_facet`: facets
-///     `IntegralType::interior_facet`:   facets
+///     `IntegralType::interior_facet`: facets
+///     `IntegralType::ridge`:          ridges
 ///     `IntegralType::peak`:           peaks
 /// @return List of integration entity data, depending on the `IntegralType` the
 /// data per entity has different layouts
-///     `IntegralType::cell`:             cell
-///     `IntegralType::exterior_facet`:   (cell, local_facet)
-///     `IntegralType::interior_facet`:   (cell, local_facet)
-///     `IntegralType::peak`:             (cell, local_peak)
+///     `IntegralType::cell`:           cell
+///     `IntegralType::exterior_facet`: (cell, local_facet)
+///     `IntegralType::interior_facet`: (cell, local_facet) per side
+///     `IntegralType::ridge`:          (cell, local_ridge)
+///     `IntegralType::peak`:           (cell, local_peak)
 std::vector<std::int32_t>
 compute_integration_domains(IntegralType integral_type,
                             const mesh::Topology& topology,

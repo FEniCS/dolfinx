@@ -200,7 +200,7 @@ allocate_coefficient_storage(const Form<T, U>& form, IntegralType integral_type,
 
     // `domain()` returns entities flattened as (cell,) for cell
     // integrals, (cell, local_entity_index) pairs for exterior_facet/
-    // peak/ridge integrals, and (cell, local_facet, cell,
+    // ridge/peak integrals, and (cell, local_facet, cell,
     // local_facet) quadruples for interior_facet integrals (one '+'
     // and one '-' side). Dividing by 2 therefore gives the number of
     // entities for exterior_facet/ridge/peak integrals, but *twice*

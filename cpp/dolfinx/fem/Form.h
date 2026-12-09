@@ -218,14 +218,6 @@ public:
             std::cref(emap));
       }
 
-      if (type == IntegralType::peak)
-      {
-        throw std::invalid_argument(
-            "Peak integrals are not supported for a form with an argument "
-            "or coefficient on another mesh. Supported types are cell, "
-            "exterior facet, interior facet and ridge.");
-      }
-
       mesh::check_entity_cell_mapping(topology0, topology,
                                       integral_entity_dim(type, tdim));
 
