@@ -124,6 +124,7 @@
 import sys
 import time
 import typing
+import warnings
 
 from mpi4py import MPI
 from petsc4py import PETSc
@@ -624,7 +625,10 @@ def build_subdomains(mesh_data: io.gmsh.MeshData, V: fem.FunctionSpace, radius: 
 # distributed vector already provides: $R_i$ reads the owned and ghost
 # entries after a forward scatter, and $R_i^{T} D_i$ keeps owned entries
 # only, each from one of the process's subdomains, so it needs no
-# communication.
+# communication. The facet ghost layer may omit cells that share only
+# a vertex with an owned cell. Near a process boundary, an owned degree
+# of freedom can therefore lie on the artificial interface of the
+# subdomain that supplies its value.
 
 
 def schwarz(subdomains, scatter, num_owned: int):
@@ -740,7 +744,13 @@ def two_level(Z, matvec, one_level, comm):
         z = Z[:, j - offset].toarray().ravel() if rows.start <= j < rows.stop else empty
         AZ.append(scipy.sparse.csc_matrix(matvec(z)[:, np.newaxis]))
     E[rows] = (Z_adjoint @ scipy.sparse.hstack(AZ, format="csc")).toarray()
-    factorised = scipy.linalg.lu_factor(comm.allreduce(E, MPI.SUM))
+    E = comm.allreduce(E, MPI.SUM)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", scipy.linalg.LinAlgWarning)
+        try:
+            factorised = scipy.linalg.lu_factor(E)
+        except scipy.linalg.LinAlgWarning as error:
+            raise RuntimeError("The DtN coarse operator Z* A Z is singular.") from error
 
     def apply(r_owned):
         rhs = np.zeros(size, dtype=dtype)
@@ -759,8 +769,9 @@ def two_level(Z, matvec, one_level, comm):
 # preconditioner a Python `PC` inside PETSc's GMRES, which runs on any
 # number of processes. Otherwise DOLFINx's own matrix is passed to SciPy's
 # GMRES, on one process. Both also factorise the operator directly, for
-# comparison. The stopping tests differ: SciPy tests the true residual,
-# PETSc's left-preconditioned GMRES the preconditioned one.
+# comparison. PETSc uses right preconditioning and stops on an estimate
+# of the unpreconditioned residual norm. SciPy uses left preconditioning
+# and checks the true residual before returning a converged solution.
 
 
 class SchwarzPreconditioner:
@@ -801,26 +812,24 @@ def petsc_backend(a: ufl.Form, L: ufl.Form, comm):
             pc.setFactorSolverType(factorisation(comm))
         else:
             ksp.setType("gmres")
+            ksp.setPCSide(PETSc.PC.Side.RIGHT)
+            ksp.setNormType(PETSc.KSP.NormType.UNPRECONDITIONED)
             ksp.setGMRESRestart(restart)
-            ksp.setTolerances(rtol=float(tolerance), max_it=iteration_limit)
+            ksp.setTolerances(rtol=float(tolerance), atol=0.0, max_it=iteration_limit)
             pc.setType("python")
             pc.setPythonContext(SchwarzPreconditioner(preconditioner))
         try:
             ksp.solve(rhs, x)
             solution = x.array_r.copy()
-            iterations = (
-                ksp.getIterationNumber()
-                if preconditioner is not None and ksp.is_converged
-                else None
-            )
-            return solution, iterations
+            iterations = None if preconditioner is None else ksp.getIterationNumber()
+            return solution, iterations, ksp.is_converged
         finally:
             if preconditioner is not None:
                 pc.setPythonContext(None)
             ksp.destroy()
             x.destroy()
 
-    return matvec, solve
+    return matvec, solve, rhs.array_r.copy()
 
 
 def scipy_backend(a: ufl.Form, L: ufl.Form):
@@ -839,24 +848,26 @@ def scipy_backend(a: ufl.Form, L: ufl.Form):
 
     def solve(preconditioner):
         if preconditioner is None:
-            return scipy.sparse.linalg.spsolve(operator.tocsc(), rhs.array), None
+            x = scipy.sparse.linalg.spsolve(operator.tocsc(), rhs.array)
+            return x, None, bool(np.all(np.isfinite(x)))
 
         residuals: list[float] = []
+        cycle_length = min(restart, iteration_limit)
         x, info = scipy.sparse.linalg.gmres(
             operator,
             rhs.array,
             M=scipy.sparse.linalg.LinearOperator(
                 operator.shape, preconditioner, dtype=operator.dtype
             ),
-            restart=restart,
-            maxiter=iteration_limit // restart,
+            restart=cycle_length,
+            maxiter=iteration_limit // cycle_length,
             rtol=tolerance,
             callback=residuals.append,
             callback_type="pr_norm",
         )
-        return x, len(residuals) if info == 0 else None
+        return x, len(residuals), info == 0
 
-    return matvec, solve
+    return matvec, solve, rhs.array
 
 
 # ## Solving
@@ -865,7 +876,10 @@ def scipy_backend(a: ufl.Form, L: ufl.Form):
 # for the forward scatter that $R_i$ needs. The demo builds the
 # preconditioners, then runs the direct solver and both Schwarz methods
 # on whichever backends are available, reporting the elapsed time of the
-# slowest process. Errors are relative to the first direct solution.
+# slowest process. Each row reports the true residual relative to the
+# right-hand side and the error relative to the first successful direct
+# solution. A solve must meet the common residual tolerance to count as
+# converged.
 
 # +
 comm = msh.comm
@@ -892,7 +906,7 @@ if petsc_is_complex:
     backends["PETSc"] = petsc_backend(a, L, comm)
 if comm.size == 1:
     backends["SciPy"] = scipy_backend(a, L)
-matvec, _ = next(iter(backends.values()))
+matvec, _, _ = next(iter(backends.values()))
 
 start = time.perf_counter()
 subdomains = build_subdomains(mesh_data, V, radius)
@@ -910,24 +924,34 @@ PETSc.Sys.Print(
     f"{coarse_size} coarse modes, {index_map.size_global} degrees-of-freedom"
 )
 PETSc.Sys.Print(f"setup: subdomains {subdomain_time:.2f} s, coarse space {coarse_time:.2f} s")
-PETSc.Sys.Print(f"{'solver':<24}{'backend':>8}{'iterations':>12}{'solve (s)':>11}{'error':>10}")
+PETSc.Sys.Print(
+    f"{'solver':<24}{'backend':>8}{'iterations':>12}{'solve (s)':>11}"
+    f"{'residual':>12}{'error':>10}  status"
+)
 
 reference, norm = None, 1.0
+rhs_norms = {name: global_norm(rhs) for name, (_, _, rhs) in backends.items()}
 for label, preconditioner in (
     ("direct (LU)", None),
     ("one-level (ORAS)", one_level),
     ("two-level (ORAS + DtN)", two_level_apply),
 ):
-    for name, (_, solve) in backends.items():
+    for name, (backend_matvec, solve, rhs) in backends.items():
         start = time.perf_counter()
-        solution, iterations = solve(preconditioner)
+        solution, iterations, converged = solve(preconditioner)
         elapsed = comm.allreduce(time.perf_counter() - start, MPI.MAX)
-        if reference is None:
-            # The first direct solution is the reference
-            reference, norm = solution, global_norm(solution)
-        error = global_norm(solution - reference) / norm
+        residual_norm = global_norm(rhs - backend_matvec(solution))
+        rhs_norm = rhs_norms[name]
+        residual = residual_norm / rhs_norm if rhs_norm else (0.0 if residual_norm == 0 else np.inf)
+        converged = converged and residual <= tolerance
+        if preconditioner is None and converged and reference is None:
+            reference, norm = solution, global_norm(solution) or 1.0
+        error = "--" if reference is None else f"{global_norm(solution - reference) / norm:.1e}"
         count = "--" if iterations is None else str(iterations)
-        PETSc.Sys.Print(f"{label:<24}{name:>8}{count:>12}{elapsed:>11.2f}{error:>10.1e}")
+        status = "converged" if converged else "not converged"
+        PETSc.Sys.Print(
+            f"{label:<24}{name:>8}{count:>12}{elapsed:>11.2f}{residual:>12.1e}{error:>10}  {status}"
+        )
 # -
 
 # ORAS cuts the iterations from thousands to tens. Excluding setup, both
