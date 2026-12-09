@@ -15,6 +15,7 @@
 #include <basix/cell.h>
 #include <basix/finite-element.h>
 #include <basix/mdspan.hpp>
+#include <basix/polyset.h>
 #include <cassert>
 #include <concepts>
 #include <cstddef>
@@ -500,12 +501,26 @@ mesh::Mesh<U> read_mesh(MPI_Comm comm, const std::filesystem::path& filename,
   {
     std::int64_t num_nodes = offsets[i + 1] - offsets[i];
     auto [cell_type, degree] = io::cells::vtk_to_dolfinx(types[i]);
-    // If arbitrary order Lagrange VTK cell (indicated by -1), determine degree
-    // from number of nodes
 
-    std::uint8_t cell_degree
-        = degree == -1 ? io::cells::cell_degree(cell_type, num_nodes)
-                       : (std::uint8_t)degree;
+    // An arbitrary-degree Lagrange type (degree -1) takes the degree of
+    // the Lagrange cell with num_nodes nodes, or 0 if there is none. Degree
+    // 0 is rejected after the gather, so that all ranks throw together.
+    if (degree == -1)
+    {
+      const basix::cell::type cell = mesh::cell_type_to_basix_type(cell_type);
+      degree = 1;
+      while (basix::polyset::dim(cell, basix::polyset::type::standard, degree)
+             < num_nodes)
+      {
+        ++degree;
+      }
+      if (basix::polyset::dim(cell, basix::polyset::type::standard, degree)
+          != num_nodes)
+      {
+        degree = 0;
+      }
+    }
+    std::uint8_t cell_degree = degree;
     types_unique.push_back({types[i], cell_degree});
     cell_degrees.push_back(cell_degree);
   }
@@ -544,6 +559,28 @@ mesh::Mesh<U> read_mesh(MPI_Comm comm, const std::filesystem::path& filename,
     std::ranges::sort(recv_types);
     auto [unique_end, range_end] = std::ranges::unique(recv_types);
     recv_types.erase(unique_end, range_end);
+  }
+
+  // Reject arbitrary-degree Lagrange layouts that have no degree or that
+  // perm_vtk cannot permute. recv_types is the same on every rank, so all
+  // ranks throw.
+  for (std::array<std::uint8_t, 2> ct : recv_types)
+  {
+    auto [cell_type, degree] = io::cells::vtk_to_dolfinx(ct[0]);
+    if (degree == -1)
+    {
+      if (ct[1] == 0)
+      {
+        throw std::invalid_argument(
+            std::format("VTK cell type {} has a number of nodes that no "
+                        "Lagrange cell has.",
+                        static_cast<int>(ct[0])));
+      }
+      const std::size_t num_nodes
+          = basix::polyset::dim(mesh::cell_type_to_basix_type(cell_type),
+                                basix::polyset::type::standard, ct[1]);
+      io::cells::perm_vtk(cell_type, num_nodes);
+    }
   }
 
   // Map (VTK type, degree) to coordinate element index.

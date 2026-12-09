@@ -1,5 +1,5 @@
-// Copyright (C) 2013-2026 Johan Hake, Jan Blechta, Garth N. Wells and Paul T.
-// Kühner
+// Copyright (C) 2013-2026 Johan Hake, Jan Blechta, Garth N. Wells, Paul T.
+// Kühner and Jørgen S. Dokken
 //
 // This file is part of DOLFINx (https://www.fenicsproject.org)
 //
@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <dolfinx/mesh/Topology.h>
+#include <iterator>
 #include <ranges>
 #include <span>
 #include <vector>
@@ -25,98 +26,72 @@ namespace dolfinx::fem
 {
 namespace impl
 {
-/// Helper function to get an array of (cell, local_facet) pairs
-/// corresponding to a given facet index.
-/// @param[in] f Facet index
-/// @param[in] cells List of cells incident to the facet
-/// @param[in] c_to_f Cell to facet connectivity
-/// @return Vector of (cell, local_facet) pairs
-template <int num_cells>
-std::array<std::int32_t, 2 * num_cells>
-get_cell_facet_pairs(std::int32_t f, std::span<const std::int32_t> cells,
-                     const graph::AdjacencyList<std::int32_t>& c_to_f)
-{
-  // Loop over cells sharing facet
-  assert(cells.size() == num_cells);
-  std::array<std::int32_t, 2 * num_cells> cell_local_facet_pairs;
-  for (int c = 0; c < num_cells; ++c)
-  {
-    // Get local index of facet with respect to the cell
-    std::int32_t cell = cells[c];
-    auto cell_facets = c_to_f.links(cell);
-    auto facet_it = std::find(cell_facets.begin(), cell_facets.end(), f);
-    assert(facet_it != cell_facets.end());
-    int local_f = std::ranges::distance(cell_facets.begin(), facet_it);
-    cell_local_facet_pairs[2 * c] = cell;
-    cell_local_facet_pairs[2 * c + 1] = local_f;
-  }
-
-  return cell_local_facet_pairs;
-}
-
-/// Helper function to get an array of of (cell, local_entity) pairs
-/// corresponding to a given entity index.
-/// @note If the entity is connected to multiple cells, the first one is picked.
-/// @param[in] e entity index
-/// @param[in] cells List of cells incident to the entity
-/// @param[in] c_to_e Cell to entity connectivity
-/// @return Vector of (cell, local_entity) pairs
+/// @brief Get the (cell, local entity index) pair of an entity for each
+/// of the given cells.
+/// @tparam num_cells Number of cells, e.g. 1 for a one-sided integral
+/// and 2 for an interior facet integral.
+/// @param[in] e Entity index (local to the process).
+/// @param[in] cells Cells (local to the process) incident to `e`,
+/// exactly `num_cells` of them. For a one-sided integral over an entity
+/// with several incident cells, pass the one cell to integrate from.
+/// @param[in] c_to_e Cell-to-entity connectivity.
+/// @return Flattened (cell, local entity index) pairs, in the order of
+/// `cells`. The local entity index is the position of `e` among the
+/// entities of the cell, i.e. in `c_to_e.links(cell)`.
+/// @pre `cells.size() == num_cells`, and `e` is an entity of each cell.
 template <int num_cells>
 std::array<std::int32_t, 2 * num_cells>
 get_cell_entity_pairs(std::int32_t e, std::span<const std::int32_t> cells,
                       const graph::AdjacencyList<std::int32_t>& c_to_e)
 {
-  static_assert(num_cells == 1); // Patch assembly not supported.
+  static_assert(num_cells > 0);
+  assert(cells.size() == num_cells);
+  std::array<std::int32_t, 2 * num_cells> pairs;
+  for (int c = 0; c < num_cells; ++c)
+  {
+    std::span<const std::int32_t> cell_entities = c_to_e.links(cells[c]);
+    auto it = std::ranges::find(cell_entities, e);
+    assert(it != cell_entities.end());
+    pairs[2 * c] = cells[c];
+    pairs[2 * c + 1] = std::ranges::distance(cell_entities.begin(), it);
+  }
 
-  assert(cells.size() > 0);
-
-  // Use first cell for assembly over by default
-  std::int32_t cell = cells[0];
-
-  // Find local index of entity within cell
-  auto cell_entities = c_to_e.links(cell);
-  auto it = std::ranges::find(cell_entities, e);
-  assert(it != cell_entities.end());
-  std::int32_t local_index = std::ranges::distance(cell_entities.begin(), it);
-
-  return {cell, local_index};
+  return pairs;
 }
 
 } // namespace impl
 
-/// @brief Given an integral type and a set of entities, computes and
-/// return data for the entities that should be integrated over.
+/// @brief Compute the integration data of a list of entities.
 ///
-/// This function returns a list data, for each entity in  `entities`,
-/// that is used in assembly. For cell integrals it is simply the cell
-/// cell indices. For exterior facet integrals, a list of `(cell_index,
-/// local_facet_index)` pairs is returned. For interior facet integrals,
-/// a list of `(cell_index0, local_facet_index0, cell_index1,
-/// local_facet_index1)` tuples is returned.
-/// The data computed by this function is typically used as input to
+/// For each owned entity in `entities`, the data is
+/// - `IntegralType::cell`: the cell,
+/// - `IntegralType::interior_facet`: `(cell0, local_facet0, cell1,
+///   local_facet1)` for the two cells of the facet,
+/// - `IntegralType::exterior_facet`, `IntegralType::ridge` and
+///   `IntegralType::vertex`: `(cell, local_entity)` for the first cell
+///   of the entity.
+///
+/// Cell and entity indices are local to the process. `local_facet` and
+/// `local_entity` are the index of the entity among the entities of the
+/// cell.
+///
+/// Ghost entities are skipped, and for `IntegralType::interior_facet`
+/// so are facets with one cell. The data is typically passed to
 /// fem::create_form.
-///
-/// @note Owned mesh entities only are returned. Ghost entities are not
-/// included.
-///
-/// @pre For facet integrals, the topology facet-to-cell and
-/// cell-to-facet connectivity must be computed before calling this
-/// function.
 ///
 /// @param[in] integral_type Integral type.
 /// @param[in] topology Mesh topology.
-/// @param[in] entities List of mesh entities. Depending on the `IntegralType`
-/// these are associated with different entities:
-///     `IntegralType::cell`:             cells
-///     `IntegralType::exterior_facet`: facets
-///     `IntegralType::interior_facet`:   facets
-///     `IntegralType::vertex`:           vertices
-/// @return List of integration entity data, depending on the `IntegralType` the
-/// data per entity has different layouts
-///     `IntegralType::cell`:             cell
-///     `IntegralType::exterior_facet`:   (cell, local_facet)
-///     `IntegralType::interior_facet`:   (cell, local_facet)
-///     `IntegralType::vertex`:           (cell, local_vertex)
+/// @param[in] entities Indices (local to the process) of the cells,
+/// facets, ridges or vertices to integrate over, depending on
+/// `integral_type`.
+/// @return Flattened integration data of the owned entities, in the
+/// order of `entities`.
+/// @throws std::runtime_error If the entity-to-cell or cell-to-entity
+/// connectivity of `topology` has not been computed, for any
+/// `integral_type` except `IntegralType::cell`.
+/// @throws std::invalid_argument For `IntegralType::interior_facet`, if
+/// an owned facet with one cell is shared with another process, i.e.
+/// the mesh was not created with the shared-facet ghost mode.
 std::vector<std::int32_t>
 compute_integration_domains(IntegralType integral_type,
                             const mesh::Topology& topology,
