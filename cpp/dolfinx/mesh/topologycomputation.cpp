@@ -342,7 +342,7 @@ int get_ownership(const U& processes, const V& vertices)
 /// @param[in,out] send_index Entity index of each entry of
 /// `send_entities`. Appended to.
 /// @return Rows of `[global vertices..., entity index]`, one per
-/// (entity, sharing rank) candidate.
+/// candidate entity.
 std::vector<std::int64_t>
 build_candidates(std::int32_t e0, std::int32_t e1,
                  std::span<const std::int32_t> first_instance,
@@ -393,12 +393,11 @@ build_candidates(std::int32_t e0, std::int32_t e1,
         {
           vertex_map.local_to_global(entity, vglobal);
           std::ranges::sort(vglobal);
+          entity_to_local_idx.insert(entity_to_local_idx.end(), vglobal.begin(),
+                                     vglobal.end());
+          entity_to_local_idx.push_back(id);
           have_vglobal = true;
         }
-
-        entity_to_local_idx.insert(entity_to_local_idx.end(), vglobal.begin(),
-                                   vglobal.end());
-        entity_to_local_idx.push_back(id);
 
         // Only send entities that are not known to be ghosts
         if (ghost_status[id] != 1)
@@ -430,38 +429,25 @@ build_candidates(std::int32_t e0, std::int32_t e1,
 /// @param[in] entity_list List of entities, each entity represented by
 /// its local vertex indices
 /// @param[in] num_vertices_per_e Number of vertices per entity
-/// @param[in] ghost_status Ownership/ghost status of each row in
-/// `entity_list`
-/// @param[in] entity_index Initial numbering for each row in
-/// `entity_list`
+/// @param[in] ghost_status Ownership/ghost status of each entity.
 /// @param[in] first_instance An instance of each entity, i.e. a row of
 /// `entity_list` holding its vertices, in entity index order. All
 /// instances of an entity have the same (globally oriented) vertex
 /// list, so any one of them will do; the caller has them to hand from
 /// the labelling. Its size is the number of entities.
 /// @param[in] num_threads Number of threads to use.
-/// @returns Local indices, the index map and shared entities
-std::tuple<std::vector<int>, common::IndexMap, std::vector<std::int32_t>>
+/// @returns Entity index remap, index map and shared entities.
+std::tuple<std::vector<std::int32_t>, common::IndexMap,
+           std::vector<std::int32_t>>
 get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
                    std::span<const std::int32_t> entity_list,
                    int num_vertices_per_e,
                    std::span<const std::int8_t> ghost_status,
-                   std::span<const std::int32_t> entity_index,
                    std::span<const std::int32_t> first_instance,
                    int num_threads)
 {
   const std::int32_t entity_count
       = static_cast<std::int32_t>(first_instance.size());
-
-  // entity_list contains all the entities for all the cells,
-  // listed as local vertex indices, and entity_index contains
-  // the initial numbering of the entities.
-  //                   entity_list entity_index
-  // e.g. cell0-ent0: [0,1,2]      15
-  //      cell0-ent1: [1,2,3]      23
-  //      cell1-ent0: [0,1,2]      15
-  //      cell1-ent1: [1,2,6]      24
-  //      ...
 
   common::Timer timer_li("Entity local indexing");
 
@@ -495,6 +481,7 @@ get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
   // index
   std::vector<std::int64_t> entity_to_local_idx;
   std::vector<std::int32_t> perm;
+  if (!all_ranks.empty())
   {
     // Each thread takes a range of entities and appends to its own
     // buffers; concatenating those in range order gives the same
@@ -530,24 +517,10 @@ get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
     }
 
     // entity_to_local_idx rows are [vglobal..., id]; id depends only on
-    // vglobal, so excluding it from the sort key and uniqueness check
-    // below is safe. That lets a radix sort_by_perm on the leading
-    // num_vertices_per_e columns replace the previous, more costly
-    // generic lexicographical sort.
+    // vglobal, so only the vertex columns enter the sort key.
     perm = dolfinx::sort_by_perm<std::int64_t>(
         std::span<const std::int64_t>(entity_to_local_idx),
         num_vertices_per_e + 1, num_vertices_per_e);
-
-    auto range_by_key = [&entity_to_local_idx, shape1 = num_vertices_per_e + 1,
-                         ncols = num_vertices_per_e](auto e)
-    {
-      auto begin = std::next(entity_to_local_idx.begin(), e * shape1);
-      return std::ranges::subrange(begin, std::next(begin, ncols));
-    };
-
-    perm.erase(
-        std::ranges::unique(perm, std::ranges::equal, range_by_key).begin(),
-        perm.end());
   }
 
   timer_li_cand.stop();
@@ -770,24 +743,8 @@ get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
   timer_li_gi.stop();
   timer_li_gi.flush();
 
-  // Create map from initial numbering to new local indices
-  common::Timer timer_li_rn("Entity local indexing: renumber");
-  std::vector<std::int32_t> new_entity_index(entity_index.size());
-  common::parallel_for(entity_index.size(), num_threads,
-                       [entity_index, &local_index,
-                        &new_entity_index](int, std::size_t p0, std::size_t p1)
-                       {
-                         std::ranges::transform(
-                             entity_index.subspan(p0, p1 - p0),
-                             std::next(new_entity_index.begin(), p0),
-                             [&local_index](std::int32_t index)
-                             { return local_index[index]; });
-                       });
-  timer_li_rn.stop();
-  timer_li_rn.flush();
-
   common::IndexMap index_map(comm, num_local, ghost_indices, ghost_owners);
-  return {std::move(new_entity_index), std::move(index_map),
+  return {std::move(local_index), std::move(index_map),
           std::move(interprocess_entities)};
 }
 //-----------------------------------------------------------------------------
@@ -868,7 +825,7 @@ label_entities(std::span<const std::int32_t> sort_order, std::size_t p0,
 /// `representatives` range, and so is written once.
 ///
 /// @param[in] representatives First instance of each entity to build.
-/// @param[in] local_index Local entity index of each instance.
+/// @param[in] local_index Remap from initial to final entity indices.
 /// @param[in] entity_list Vertices of each instance, flattened.
 /// @param[in] num_vertices_per_entity Number of vertices per entity.
 /// @param[out] ev Entity-vertex connectivity, flattened, indexed by
@@ -879,12 +836,13 @@ void build_entity_vertices(std::span<const std::int32_t> representatives,
                            int num_vertices_per_entity,
                            std::span<std::int32_t> ev)
 {
-  for (std::int32_t idx : representatives)
+  for (std::size_t e = 0; e < representatives.size(); ++e)
   {
-    std::copy_n(
-        std::next(entity_list.begin(), idx * num_vertices_per_entity),
-        num_vertices_per_entity,
-        std::next(ev.begin(), local_index[idx] * num_vertices_per_entity));
+    const std::size_t idx = representatives[e];
+    const std::size_t output = local_index[e];
+    std::copy_n(std::next(entity_list.begin(), idx * num_vertices_per_entity),
+                num_vertices_per_entity,
+                std::next(ev.begin(), output * num_vertices_per_entity));
   }
 }
 //-----------------------------------------------------------------------------
@@ -955,63 +913,6 @@ compute_entities_by_key_matching(
   std::span<std::int32_t> entity_list(entity_list_storage.get(),
                                       entity_list_size);
 
-  // Scratch array used only for sorting and matching entities below
-  // (entity_list, not this, carries vertex data forward afterwards).
-  // Stored column-major, one span per vertex, so the sort needs no
-  // per-column extraction copy and the matching loop below can compare
-  // a single column directly instead of via a contiguous row span.
-  std::unique_ptr<std::int32_t[]> entity_list_sorted_storage
-      = std::make_unique_for_overwrite<std::int32_t[]>(entity_list_size);
-  std::vector<std::span<std::int32_t>> entity_list_sorted(
-      num_vertices_per_entity);
-  for (int col = 0; col < num_vertices_per_entity; ++col)
-  {
-    entity_list_sorted[col] = std::span<std::int32_t>(
-        entity_list_sorted_storage.get() + col * cell_type_offsets.back(),
-        cell_type_offsets.back());
-  }
-
-  for (std::size_t k = 0; k < cell_lists.size(); ++k)
-  {
-    // Get indices of desired entities within cell. Usually this will be
-    // all entities, but for prism or pyramid facets, we will just pick
-    // out triangle or quad facets.
-
-    // Create map from cell vertices to entity vertices
-    mesh::CellType cell_type = std::get<0>(cell_lists[k]);
-    std::size_t num_vertices_per_cell = num_cell_vertices(cell_type);
-    auto e_vertices = get_entity_vertices(cell_type, dim);
-
-    common::Timer t_thread("Threaded part");
-
-    std::span<const std::int32_t> cells = std::get<1>(cell_lists[k]);
-    int num_entities_per_cell = cell_type_entities[k].size();
-    std::size_t num_cells = cells.size() / num_cell_vertices(cell_type);
-
-    common::parallel_for(
-        num_cells, num_threads,
-        [k, &cell_type_offsets, num_vertices_per_entity, num_entities_per_cell,
-         entity_list, &entity_list_sorted, cells, num_vertices_per_cell,
-         &e_vertices, entity_type, &cell_type_entities,
-         &vertex_index_map](int, std::size_t c0, std::size_t c1)
-        {
-          std::size_t offset
-              = cell_type_offsets[k] * num_vertices_per_entity
-                + c0 * num_vertices_per_entity * num_entities_per_cell;
-          std::size_t count
-              = (c1 - c0) * num_vertices_per_entity * num_entities_per_cell;
-          std::size_t entity_offset
-              = cell_type_offsets[k] + c0 * num_entities_per_cell;
-          build_entity_list(
-              std::span(entity_list.data() + offset, count), entity_offset,
-              std::span<const std::span<std::int32_t>>(entity_list_sorted),
-              cells.subspan(c0 * num_vertices_per_cell,
-                            (c1 - c0) * num_vertices_per_cell),
-              num_vertices_per_cell, e_vertices, entity_type,
-              cell_type_entities[k], vertex_index_map);
-        });
-  }
-
   // Start numbering entities. Uninitialised for the reason given for
   // the scratch arrays above: `sort_order` is a permutation, so the
   // labelling below writes every entry before it is read.
@@ -1026,6 +927,65 @@ compute_entities_by_key_matching(
   // of them describes the entity (see ::label_entities)
   std::vector<std::int32_t> first_instance;
   {
+    // Scratch array used only for sorting and matching entities below
+    // (entity_list, not this, carries vertex data forward afterwards).
+    // Stored column-major, one span per vertex, so the sort needs no
+    // per-column extraction copy and the matching loop below can compare
+    // a single column directly instead of via a contiguous row span.
+    std::unique_ptr<std::int32_t[]> entity_list_sorted_storage
+        = std::make_unique_for_overwrite<std::int32_t[]>(entity_list_size);
+    std::vector<std::span<std::int32_t>> entity_list_sorted(
+        num_vertices_per_entity);
+    for (int col = 0; col < num_vertices_per_entity; ++col)
+    {
+      entity_list_sorted[col] = std::span<std::int32_t>(
+          entity_list_sorted_storage.get()
+              + static_cast<std::size_t>(col) * cell_type_offsets.back(),
+          cell_type_offsets.back());
+    }
+
+    for (std::size_t k = 0; k < cell_lists.size(); ++k)
+    {
+      // Get indices of desired entities within cell. Usually this will be
+      // all entities, but for prism or pyramid facets, we will just pick
+      // out triangle or quad facets.
+
+      // Create map from cell vertices to entity vertices
+      mesh::CellType cell_type = std::get<0>(cell_lists[k]);
+      std::size_t num_vertices_per_cell = num_cell_vertices(cell_type);
+      auto e_vertices = get_entity_vertices(cell_type, dim);
+
+      common::Timer t_thread("Threaded part");
+
+      std::span<const std::int32_t> cells = std::get<1>(cell_lists[k]);
+      int num_entities_per_cell = cell_type_entities[k].size();
+      std::size_t num_cells = cells.size() / num_vertices_per_cell;
+
+      common::parallel_for(
+          num_cells, num_threads,
+          [k, &cell_type_offsets, num_vertices_per_entity,
+           num_entities_per_cell, entity_list, &entity_list_sorted, cells,
+           num_vertices_per_cell, &e_vertices, entity_type, &cell_type_entities,
+           &vertex_index_map](int, std::size_t c0, std::size_t c1)
+          {
+            std::size_t offset
+                = static_cast<std::size_t>(cell_type_offsets[k])
+                      * num_vertices_per_entity
+                  + c0 * num_vertices_per_entity * num_entities_per_cell;
+            std::size_t count
+                = (c1 - c0) * num_vertices_per_entity * num_entities_per_cell;
+            std::size_t entity_offset
+                = cell_type_offsets[k] + c0 * num_entities_per_cell;
+            build_entity_list(
+                std::span(entity_list.data() + offset, count), entity_offset,
+                std::span<const std::span<std::int32_t>>(entity_list_sorted),
+                cells.subspan(c0 * num_vertices_per_cell,
+                              (c1 - c0) * num_vertices_per_cell),
+                num_vertices_per_cell, e_vertices, entity_type,
+                cell_type_entities[k], vertex_index_map);
+          });
+    }
+
     // First instance of each entity, grouped by the range that labelled
     // it
     std::vector<std::vector<std::int32_t>> representatives(num_threads);
@@ -1149,11 +1109,12 @@ compute_entities_by_key_matching(
   // end.
   auto [local_index, index_map, interprocess_entities] = get_local_indexing(
       comm, vertex_index_map, entity_list, num_vertices_per_entity,
-      ghost_status, entity_index, first_instance, num_threads);
+      ghost_status, first_instance, num_threads);
 
   // Entity-vertex connectivity, built once per entity from the
   // instance of it recorded above
-  std::vector<std::int32_t> ev_array(entity_count * num_vertices_per_entity);
+  std::vector<std::int32_t> ev_array(first_instance.size()
+                                     * num_vertices_per_entity);
   common::parallel_for(
       first_instance.size(), num_threads,
       [&first_instance, &local_index, entity_list, num_vertices_per_entity,
@@ -1161,7 +1122,8 @@ compute_entities_by_key_matching(
       {
         build_entity_vertices(
             std::span<const std::int32_t>(first_instance).subspan(e0, e1 - e0),
-            local_index, entity_list, num_vertices_per_entity, ev_array);
+            std::span<const std::int32_t>(local_index).subspan(e0, e1 - e0),
+            entity_list, num_vertices_per_entity, ev_array);
       });
   graph::AdjacencyList ev = graph::regular_adjacency_list(
       std::move(ev_array), num_vertices_per_entity);
@@ -1172,10 +1134,22 @@ compute_entities_by_key_matching(
   {
     if (!cell_type_entities[k].empty())
     {
-      std::vector tmp(std::next(local_index.begin(), cell_type_offsets[k]),
-                      std::next(local_index.begin(), cell_type_offsets[k + 1]));
+      std::span<const std::int32_t> instances = entity_index.subspan(
+          cell_type_offsets[k],
+          cell_type_offsets[k + 1] - cell_type_offsets[k]);
+      std::vector<std::int32_t> cell_entities(instances.size());
+      common::parallel_for(instances.size(), num_threads,
+                           [instances, &local_index,
+                            &cell_entities](int, std::size_t i0, std::size_t i1)
+                           {
+                             std::ranges::transform(
+                                 instances.subspan(i0, i1 - i0),
+                                 std::next(cell_entities.begin(), i0),
+                                 [&local_index](std::int32_t e)
+                                 { return local_index[e]; });
+                           });
       ce[k] = std::make_shared<graph::AdjacencyList<std::int32_t>>(
-          graph::regular_adjacency_list(std::move(tmp),
+          graph::regular_adjacency_list(std::move(cell_entities),
                                         cell_type_entities[k].size()));
     }
   }

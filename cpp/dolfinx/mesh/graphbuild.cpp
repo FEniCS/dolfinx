@@ -21,6 +21,7 @@
 #include <functional>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <mpi.h>
 #include <numeric>
 #include <optional>
@@ -576,9 +577,8 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
 /// @param[in] perm Facets, ordered by vertex key.
 /// @param[in] p0 First position in `perm` to match.
 /// @param[in] p1 One past the last position in `perm` to match.
-/// @param[in] facets Facet vertices, column-major, with the attached
-/// cell index in column `max_vertices_per_facet`.
-/// @param[in] max_vertices_per_facet Number of vertex columns.
+/// @param[in] facets Facet vertices, column-major.
+/// @param[in] facet_cells Attached cell index for each facet instance.
 /// @param[in] max_facet_to_cell_links Number of attached cells at
 /// which a facet counts as matched, as for ::build_local_dual_graph.
 /// @return Tuple of (vertices of each unmatched facet, flattened; cell
@@ -588,26 +588,22 @@ std::tuple<std::vector<std::int64_t>, std::vector<std::int32_t>,
            std::vector<std::array<std::int32_t, 2>>>
 match_facets(std::span<const std::int32_t> perm, std::size_t p0, std::size_t p1,
              std::span<const std::span<std::int64_t>> facets,
-             int max_vertices_per_facet,
+             std::span<const std::int32_t> facet_cells,
              std::optional<std::int32_t> max_facet_to_cell_links)
 {
   std::vector<std::int64_t> unmatched_facets;
   std::vector<std::int32_t> local_cells;
   std::vector<std::array<std::int32_t, 2>> edges;
 
-  auto facets_equal
-      = [facets, max_vertices_per_facet](std::int32_t idx0, std::int32_t idx1)
+  auto facets_equal = [facets](std::int32_t idx0, std::int32_t idx1)
   {
-    for (int col = 0; col < max_vertices_per_facet; ++col)
+    for (std::span<const std::int64_t> col : facets)
     {
-      if (facets[col][idx0] != facets[col][idx1])
+      if (col[idx0] != col[idx1])
         return false;
     }
     return true;
   };
-
-  auto facet_cell = [facets, max_vertices_per_facet](std::int32_t idx)
-  { return static_cast<std::int32_t>(facets[max_vertices_per_facet][idx]); };
 
   std::size_t p = p0;
 
@@ -636,9 +632,9 @@ match_facets(std::span<const std::int32_t> perm, std::size_t p0, std::size_t p1,
       for (std::size_t i = first; i < p; ++i)
       {
         std::int32_t idx = perm[i];
-        for (int col = 0; col < max_vertices_per_facet; ++col)
-          unmatched_facets.push_back(facets[col][idx]);
-        local_cells.push_back(facet_cell(idx));
+        for (std::span<const std::int64_t> col : facets)
+          unmatched_facets.push_back(col[idx]);
+        local_cells.push_back(facet_cells[idx]);
       }
     }
 
@@ -646,9 +642,9 @@ match_facets(std::span<const std::int32_t> perm, std::size_t p0, std::size_t p1,
     // later). All combinations within [first, p) are added.
     for (std::size_t a = first; a < p; ++a)
     {
-      std::int32_t cell_a = facet_cell(perm[a]);
+      std::int32_t cell_a = facet_cells[perm[a]];
       for (std::size_t b = a + 1; b < p; ++b)
-        edges.push_back({cell_a, facet_cell(perm[b])});
+        edges.push_back({cell_a, facet_cells[perm[b]]});
     }
   }
 
@@ -735,21 +731,8 @@ mesh::build_local_dual_graph(
   timer0.stop();
   timer0.flush();
 
-  // 2) Build a list of (all) facets, defined by sorted vertices, with
-  //    the connected cell index after the vertices. For v_ij the j-th
-  //    vertex of the i-th facet. The last index is the cell index (non
-  //    unique). Stored column-major (SoA): `facets` is one span per
-  //    column, backed by a single contiguous allocation
-  //    (`facets_storage`), so sorting the leading max_vertices_per_facet
-  //    columns (via the column-major sort_by_perm overload below) needs
-  //    no per-column extraction copy, unlike the row-major layout this
-  //    replaced.
-  // facets[0] = [v_11, v_21, ..., v_n1]
-  // facets[1] = [v_12, v_22, ..., v_n2]
-  //                ⋮      ⋮  ⋱     ⋮
-  // facets[k] = [-1,   -1,  ..., -1]    (padding, mixed-topology only)
-  // facets[max_vertices_per_facet] = [0, 1, ..., n]   (attached cell)
-
+  // 2) Build facet keys (sorted vertex indices with padding for mixed
+  // topology) in columns for radix sorting. Store attached cells separately.
   common::Timer timer1("Compute local part of mesh dual graph: 1");
 
   auto build_facets_fn
@@ -757,7 +740,8 @@ mesh::build_local_dual_graph(
            std::size_t cell_offset, std::size_t facet_offset,
            const graph::AdjacencyList<int>& cell_facets,
            std::span<const std::int64_t> cells,
-           std::span<const std::span<std::int64_t>> facets)
+           std::span<const std::span<std::int64_t>> facets,
+           std::span<std::int32_t> facet_cells)
   {
     constexpr std::int32_t padding_value = -1;
     std::vector<std::int64_t> row(num_vertices_per_facet_max);
@@ -814,18 +798,22 @@ mesh::build_local_dual_graph(
         std::size_t idx = facet_offset + c * cell_facets.num_nodes() + f;
         for (int k = 0; k < num_vertices_per_facet_max; ++k)
           facets[k][idx] = row[k];
-        facets[num_vertices_per_facet_max][idx] = c + cell_offset;
+        facet_cells[idx] = c + cell_offset;
       }
     }
   };
 
-  const int shape1 = max_vertices_per_facet + 1;
-  std::vector<std::int64_t> facets_storage(facet_count * shape1);
-  std::vector<std::span<std::int64_t>> facets(shape1);
-  for (int col = 0; col < shape1; ++col)
+  // Every entry is set by build_facets_fn.
+  auto facets_storage = std::make_unique_for_overwrite<std::int64_t[]>(
+      facet_count * max_vertices_per_facet);
+  auto cell_storage
+      = std::make_unique_for_overwrite<std::int32_t[]>(facet_count);
+  std::span<std::int32_t> facet_cells(cell_storage.get(), facet_count);
+  std::vector<std::span<std::int64_t>> facets(max_vertices_per_facet);
+  for (int col = 0; col < max_vertices_per_facet; ++col)
   {
     facets[col] = std::span<std::int64_t>(
-        facets_storage.data() + col * facet_count, facet_count);
+        facets_storage.get() + col * facet_count, facet_count);
   }
 
   std::size_t facet_offset = 0;
@@ -840,15 +828,15 @@ mesh::build_local_dual_graph(
     common::parallel_for(
         num_cells_j, num_threads,
         [&build_facets_fn, max_vertices_per_facet, num_cell_vertices, j,
-         &cell_offsets, facet_offset, &cell_facets, _cells,
-         &facets](int, std::size_t c0, std::size_t c1)
+         &cell_offsets, facet_offset, &cell_facets, _cells, &facets,
+         facet_cells](int, std::size_t c0, std::size_t c1)
         {
           build_facets_fn(
               max_vertices_per_facet, num_cell_vertices, cell_offsets[j] + c0,
               facet_offset + c0 * cell_facets.num_nodes(), cell_facets,
               _cells.subspan(c0 * num_cell_vertices,
                              (c1 - c0) * num_cell_vertices),
-              std::span<const std::span<std::int64_t>>(facets));
+              facets, facet_cells);
         });
 
     facet_offset += num_cells_j * cell_facets.num_nodes();
@@ -867,28 +855,23 @@ mesh::build_local_dual_graph(
     std::iota(perm.begin(), perm.end(), 0);
     boost::sort::block_indirect_sort(
         perm.begin(), perm.end(),
-        // Compare only the vertex columns (`max_vertices_per_facet` of
-        // the `shape1` columns) -- the trailing column is the attached
-        // cell index, which the matching step below never compares on.
-        [facets = std::cref(facets), max_vertices_per_facet](auto f0, auto f1)
+        [facets = std::span<const std::span<std::int64_t>>(facets)](
+            std::int32_t f0, std::int32_t f1)
         {
-          for (int col = 0; col < max_vertices_per_facet; ++col)
+          for (std::span<const std::int64_t> col : facets)
           {
-            std::int64_t v0 = facets.get()[col][f0];
-            std::int64_t v1 = facets.get()[col][f1];
-            if (v0 != v1)
-              return v0 < v1;
+            if (col[f0] != col[f1])
+              return col[f0] < col[f1];
           }
-          return false;
+          // Preserve the order of equal keys from the stable serial sort.
+          return f0 < f1;
         },
         num_threads);
   }
   else
   {
-    // Exclude the trailing cell-index column from the sort key, as
-    // above.
-    std::vector<std::span<const std::int64_t>> sort_cols(
-        facets.begin(), std::next(facets.begin(), max_vertices_per_facet));
+    std::vector<std::span<const std::int64_t>> sort_cols(facets.begin(),
+                                                         facets.end());
     perm = dolfinx::sort_by_perm(std::span(sort_cols));
   }
 
@@ -907,16 +890,19 @@ mesh::build_local_dual_graph(
   std::vector<std::vector<std::int64_t>> unmatched_facets_t(num_threads);
   std::vector<std::vector<std::int32_t>> local_cells_t(num_threads);
   std::vector<std::vector<std::array<std::int32_t, 2>>> edges_t(num_threads);
-  common::parallel_for(
-      perm.size(), num_threads,
-      [&perm, &facets, max_vertices_per_facet, max_facet_to_cell_links,
-       &unmatched_facets_t, &local_cells_t,
-       &edges_t](int i, std::size_t p0, std::size_t p1)
-      {
-        std::tie(unmatched_facets_t[i], local_cells_t[i], edges_t[i])
-            = match_facets(perm, p0, p1, facets, max_vertices_per_facet,
-                           max_facet_to_cell_links);
-      });
+  common::parallel_for(perm.size(), num_threads,
+                       [&perm, &facets, facet_cells, max_facet_to_cell_links,
+                        &unmatched_facets_t, &local_cells_t,
+                        &edges_t](int i, std::size_t p0, std::size_t p1)
+                       {
+                         std::tie(unmatched_facets_t[i], local_cells_t[i],
+                                  edges_t[i])
+                             = match_facets(perm, p0, p1, facets, facet_cells,
+                                            max_facet_to_cell_links);
+                       });
+
+  facets_storage.reset();
+  cell_storage.reset();
 
   // Concatenate the unmatched facets. The dual graph edges are left
   // as they are and consumed range by range below, which needs no

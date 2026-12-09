@@ -17,6 +17,7 @@
 // observe it.
 
 #include "cube.h"
+#include <algorithm>
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <cstdint>
@@ -29,8 +30,10 @@
 #include <dolfinx/mesh/Mesh.h>
 #include <dolfinx/mesh/Topology.h>
 #include <dolfinx/mesh/cell_types.h>
+#include <dolfinx/mesh/graphbuild.h>
 #include <dolfinx/mesh/utils.h>
 #include <optional>
+#include <random>
 #include <span>
 #include <stdexcept>
 #include <vector>
@@ -42,8 +45,8 @@ namespace
 
 /// @brief Everything about a mesh's topology that threading must not
 /// perturb: for each dimension, the index map (local/ghost counts,
-/// ghost global indices and their owners) and the entity-vertex
-/// connectivity, plus the cell permutations and inter-process facets.
+/// ghost global indices and their owners), entity-vertex
+/// and cell-entity connectivity, plus permutations and inter-process facets.
 struct Fingerprint
 {
   std::vector<std::int64_t> ints;
@@ -83,6 +86,13 @@ Fingerprint build(MPI_Comm comm, std::span<const std::int64_t> cells,
 
     if (auto c = mesh.topology()->connectivity(d, 0))
     {
+      f.ints.insert(f.ints.end(), c->array().begin(), c->array().end());
+      f.ints.insert(f.ints.end(), c->offsets().begin(), c->offsets().end());
+    }
+    if (d > 0 and d < tdim)
+    {
+      auto c = mesh.topology()->connectivity(tdim, d);
+      REQUIRE(c);
       f.ints.insert(f.ints.end(), c->array().begin(), c->array().end());
       f.ints.insert(f.ints.end(), c->offsets().begin(), c->offsets().end());
     }
@@ -143,4 +153,34 @@ TEST_CASE("Mesh creation rejects num_threads < 1", "[mesh][threading]")
   auto [cells, x] = test::cube(comm, n);
   std::array<std::size_t, 2> xshape = {x.size() / 3, 3};
   CHECK_THROWS_AS(build(comm, cells, x, xshape, 0), std::invalid_argument);
+}
+
+TEST_CASE("Local dual graph preserves equal-facet order", "[mesh][threading]")
+{
+  // Each group of three tetrahedra shares a facet. Shuffle the cells
+  // so that the two sorting paths must order interleaved equal keys.
+  constexpr std::int64_t num_groups = 24000;
+  std::vector<std::array<std::int64_t, 4>> tetrahedra;
+  tetrahedra.reserve(3 * num_groups);
+  for (std::int64_t i = 0; i < num_groups; ++i)
+  {
+    std::int64_t v = 6 * i;
+    for (int j = 3; j < 6; ++j)
+      tetrahedra.push_back({v, v + 1, v + 2, v + j});
+  }
+  std::mt19937 rng(5);
+  std::ranges::shuffle(tetrahedra, rng);
+
+  std::vector<std::int64_t> cells;
+  cells.reserve(4 * tetrahedra.size());
+  for (const auto& cell : tetrahedra)
+    cells.insert(cells.end(), cell.begin(), cell.end());
+
+  const std::array types{mesh::CellType::tetrahedron};
+  const std::vector<std::span<const std::int64_t>> input{cells};
+  const auto serial
+      = mesh::build_local_dual_graph(types, input, std::nullopt, 1);
+  const auto threaded
+      = mesh::build_local_dual_graph(types, input, std::nullopt, 4);
+  CHECK(threaded == serial);
 }

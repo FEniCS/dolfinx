@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -23,7 +24,9 @@ namespace dolfinx::common
 ///
 /// Chunk 0 runs on the calling thread and the call returns once every
 /// chunk is complete. The number of chunks is capped at `N`, so a
-/// chunk is never empty.
+/// chunk is never empty, except for the single chunk when `N == 0`.
+/// If a worker cannot be launched, the calling thread executes the
+/// remaining chunks.
 ///
 /// @param[in] N Size of the range to split.
 /// @param[in] num_threads Maximum number of threads to use. Must be
@@ -42,17 +45,25 @@ void parallel_for(std::int64_t N, int num_threads, F f)
       std::max<std::int64_t>(1, std::min<std::int64_t>(num_threads, N)));
   std::vector<std::jthread> threads;
   threads.reserve(nchunks - 1);
-  for (int i = 1; i < nchunks; ++i)
+  auto run_chunk = [&f, N, nchunks](int i)
   {
     std::array<std::int64_t, 2> r = local_range(i, N, nchunks);
-    threads.emplace_back(
-        [&f, i, r]
-        {
-          f(i, static_cast<std::size_t>(r[0]), static_cast<std::size_t>(r[1]));
-        });
+    f(i, static_cast<std::size_t>(r[0]), static_cast<std::size_t>(r[1]));
+  };
+
+  int i = 1;
+  try
+  {
+    for (; i < nchunks; ++i)
+      threads.emplace_back(run_chunk, i);
+  }
+  catch (const std::system_error&)
+  {
+    // The chunks already launched still run and are joined on return.
   }
 
-  std::array<std::int64_t, 2> r = local_range(0, N, nchunks);
-  f(0, static_cast<std::size_t>(r[0]), static_cast<std::size_t>(r[1]));
+  run_chunk(0);
+  for (; i < nchunks; ++i)
+    run_chunk(i);
 }
 } // namespace dolfinx::common

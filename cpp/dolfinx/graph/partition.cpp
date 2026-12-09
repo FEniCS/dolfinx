@@ -17,10 +17,12 @@
 #include <dolfinx/common/log.h>
 #include <dolfinx/common/parallel.h>
 #include <dolfinx/common/sort.h>
+#include <iterator>
 #include <memory>
 #include <numeric>
 #include <span>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 using namespace dolfinx;
@@ -170,8 +172,8 @@ void pack_send_rows(std::span<const std::array<int, 3>> dest_to_index,
 /// order the rows were received in. A call writes the owned rows it
 /// finds from `owned_pos` on and the ghost rows from `ghost_pos` on;
 /// with those two positions set from the counts of the preceding
-/// ranges (see ::count_owned_rows), the ranges write disjoint output
-/// and together reproduce what one serial pass gives.
+/// ranges (see the owned-row count in ::distribute), the ranges write disjoint
+/// output and together reproduce what one serial pass gives.
 ///
 /// @param[in] recv_buffer Received rows, flattened row-major.
 /// @param[in] buffer_shape1 Number of entries per received row.
@@ -429,19 +431,23 @@ graph::build::distribute(MPI_Comm comm, std::span<const std::int64_t> list,
   // Pack send buffer. Allocated without initialisation (hence
   // std::unique_ptr, not std::vector): every entry of every row is
   // written below before it is sent.
-  assert(plan.send_disp.back() == (std::int32_t)plan.dest_to_index.size());
   const std::size_t send_size = buffer_shape1 * plan.send_disp.back();
   std::unique_ptr<std::int64_t[]> send_storage
       = std::make_unique_for_overwrite<std::int64_t[]>(send_size);
   std::span<std::int64_t> send_buffer(send_storage.get(), send_size);
-  common::parallel_for(plan.dest_to_index.size(), num_threads,
-                       [&plan, &list, shape, buffer_shape1, offset_global,
-                        send_buffer](int, std::size_t i0, std::size_t i1)
-                       {
-                         pack_send_rows(plan.dest_to_index, i0, i1, list,
-                                        shape[1], buffer_shape1, offset_global,
-                                        send_buffer);
-                       });
+  {
+    const std::vector<std::array<int, 3>> dest_to_index
+        = std::move(plan.dest_to_index);
+    assert(plan.send_disp.back() == std::ssize(dest_to_index));
+    common::parallel_for(
+        dest_to_index.size(), num_threads,
+        [&dest_to_index, list, shape, buffer_shape1, offset_global,
+         send_buffer](int, std::size_t i0, std::size_t i1)
+        {
+          pack_send_rows(dest_to_index, i0, i1, list, shape[1], buffer_shape1,
+                         offset_global, send_buffer);
+        });
+  }
 
   // Prepare receive displacement
   MPI_Wait(&plan.request, MPI_STATUS_IGNORE);
@@ -461,16 +467,14 @@ graph::build::distribute(MPI_Comm comm, std::span<const std::int64_t> list,
                          plan.send_disp.data(), compound_type,
                          recv_buffer.data(), plan.num_items_recv.data(),
                          recv_disp.data(), compound_type, plan.neigh_comm);
+  send_storage.reset();
   MPI_Type_free(&compound_type);
   MPI_Comm_free(&plan.neigh_comm);
 
   logger().debug("Received {} data on {} [{}]", recv_disp.back(), rank,
                  shape[1]);
 
-  // Unpack receive buffer. Counting the owned rows first lets the
-  // output arrays be sized and written exactly once, in place;
-  // appending to separate vectors and joining them afterwards would
-  // copy, and reallocate, every row a second time.
+  // Count owned rows to size the outputs before unpacking.
   const std::size_t num_recv = recv_disp.back();
   std::vector<std::int32_t> owned_offsets(num_threads + 1, 0);
   common::parallel_for(
