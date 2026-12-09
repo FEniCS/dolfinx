@@ -137,28 +137,44 @@
 # $$
 #
 # and $0 \le \lVert u - w \rVert^{2}$ gives $2u^{T}w \le u^{T}u +
-# w^{T}w$. For the Schur complement with $N$ dropped, the eigenvalues of
-# $\hat{S}^{-1} S$ therefore lie in $[1/2, 1]$ whatever the mesh size,
-# the time step and $\lambda$. This is the bound proved by
+# w^{T}w$. With $N$ dropped, the eigenvalues of $\hat{S}^{-1} S$
+# therefore lie in $[1/2, 1]$ whatever the mesh size, the time step and
+# $\lambda$. This is the bound proved by
 # {cite:t}`Bergermann2023phasefield`.
 #
-# The bound does not cover the dropped term
-# $\theta \Delta t\, N M^{-1} K$. Treating $f''(c)$ as locally constant,
-# so that $N \approx f''(c) M$, this term is
-# $\theta \Delta t\, f''(c) K$. Since $\hat{S} \ge 2aK$, its size
-# relative to $\hat{S}$ is at most
+# $N$ is not small, though. $f''(c) = 100(2 - 12c + 12c^2)$ is negative
+# for $0.21 < c < 0.79$, which contains the initial mixture, and there
+# $\theta \Delta t\, N M^{-1} K$ is of the same order as the rest of $S$.
+# Freezing $f''$, so that $N = f'' M$, shows its effect. For a
+# generalised eigenvector $K \phi = k M \phi$, with $x = ak$,
 #
 # $$
-# \frac{\theta \Delta t\, |f''(c)|}{2a}
-#   = \frac{|f''(c)|}{2} \sqrt{\frac{\theta \Delta t}{\lambda}} .
+# \frac{\phi^{T} S \phi}{\phi^{T} \hat{S} \phi}
+#   = \frac{1 + \beta x + x^{2}}{(1 + x)^{2}}
+#   = 1 + \frac{(\beta - 2)\, x}{(1 + x)^{2}},
+# \qquad
+# \beta = f'' \sqrt{\frac{\theta \Delta t}{\lambda}} .
 # $$
 #
-# This ratio is independent of the mesh size, which is why the iteration
-# counts at the end of this demo barely move under refinement. It is not
-# small, though. At the initial $c \approx 0.63$, $f''(c) \approx -80$
-# and the ratio is about $0.6$. As the phases separate, $c$ approaches 0
-# or 1, where $f'' = 200$, and the ratio rises to about $1.6$. The
-# ratio grows with $\Delta t$ and as $\lambda$ decreases.
+# Since $0 \le x/(1 + x)^{2} \le 1/4$, the eigenvalues lie in
+# $[(2 + \beta)/4, 1]$ for $\beta < 2$ and in $[1, (2 + \beta)/4]$
+# otherwise; $\beta = 0$ recovers the bound above. $\beta$ does not
+# depend on the mesh size, which is why the iteration counts at the end
+# of this demo barely move under refinement, but it does depend on
+# $\Delta t / \lambda$. Near the pure phases $f'' \to 200$,
+# $\beta \approx 3.2$ and the bound is $[1, 1.3]$, which is harmless.
+# Inside the spinodal region the lower end falls: at the initial
+# $c \approx 0.63$, $\beta \approx -1.3$ and the bound is $[0.19, 1]$,
+# and at $c = 1/2$, where $f'' = -100$ is smallest, $\beta \approx -1.6$
+# and the bound is $[0.11, 1]$. The lower end reaches zero at
+# $\beta = -2$, that is when
+#
+# $$
+# \theta \Delta t \, (\min f'')^{2} = 4 \lambda ,
+# $$
+#
+# which here is $\Delta t = 8 \times 10^{-6}$. Beyond it $S$ is
+# indefinite and the bound no longer keeps the spectrum away from zero.
 #
 # The point of the construction is that $M + aK$ is a shifted Laplacian:
 # symmetric, positive definite, and exactly what algebraic multigrid is
@@ -236,7 +252,9 @@ theta = 0.5  # time stepping family
 # held in *separate* function spaces rather than one mixed space: a
 # blocked assembly needs a space per block, so that each block of the
 # Jacobian is a matrix in its own right and the preconditioner can
-# address them. `clone` gives a second, distinct space on the same mesh.
+# address them. `clone` gives a second, distinct space on the same mesh,
+# and {py:class}`ufl.MixedFunctionSpace` groups the two so that test and
+# trial functions can be drawn from both at once.
 #
 # The demo doubles as a test. That run only has to exercise the code, so
 # under CI it takes a coarse mesh and a few steps; run on its own it
@@ -249,13 +267,14 @@ n = 16 if ci else 64
 msh = mesh.create_unit_cube(MPI.COMM_WORLD, n, n, n, mesh.CellType.tetrahedron)
 V = fem.functionspace(msh, ("Lagrange", 1))
 W = V.clone()
+Z = ufl.MixedFunctionSpace(V, W)
 # -
 
 c, mu = fem.Function(V, name="c"), fem.Function(W, name="mu")
 c0, mu0 = fem.Function(V), fem.Function(W)
 
-q, v = ufl.TestFunction(V), ufl.TestFunction(W)
-dc, dmu = ufl.TrialFunction(V), ufl.TrialFunction(W)
+q, v = ufl.TestFunctions(Z)
+dc, dmu = ufl.TrialFunctions(Z)
 
 # The free energy and the residual are those of the original demo.
 
@@ -274,17 +293,16 @@ F1 = (
 )
 # -
 
-# The residual and Jacobian are given as a list and a list of lists. This
-# is what marks the problem as blocked; the shape of these containers is
+# {py:func}`ufl.extract_blocks` splits the residual into one form per
+# test function, and the Jacobian into one form per pair of test and
+# trial functions. The result is a list and a list of lists. This is
+# what marks the problem as blocked; the shape of these containers is
 # the block structure of the system. The $(1,0)$ block is kept as `J10`
 # for the Jacobian callback below.
 
-F = fem.form([F0, F1])
-J10 = fem.form(ufl.derivative(F1, c, dc))
-J = [
-    [fem.form(ufl.derivative(F0, c, dc)), fem.form(ufl.derivative(F0, mu, dmu))],
-    [J10, fem.form(ufl.derivative(F1, mu, dmu))],
-]
+F = fem.form(ufl.extract_blocks(F0 + F1))
+J = fem.form(ufl.extract_blocks(ufl.derivative(F0 + F1, [c, mu], [dc, dmu])))
+J10 = J[1][0]
 
 # The Schur approximation needs $M + aK$ and $M$. $M + aK$ is
 # independent of the solution and of time, so it is assembled once. $M$
@@ -293,8 +311,11 @@ J = [
 
 # +
 a_schur = np.sqrt(theta * dt * lmbda)
+u_w, v_w = ufl.TrialFunction(W), ufl.TestFunction(W)
 S_mat = assemble_matrix(
-    fem.form(ufl.inner(dmu, v) * ufl.dx + a_schur * ufl.inner(ufl.grad(dmu), ufl.grad(v)) * ufl.dx)
+    fem.form(
+        ufl.inner(u_w, v_w) * ufl.dx + a_schur * ufl.inner(ufl.grad(u_w), ufl.grad(v_w)) * ufl.dx
+    )
 )
 S_mat.assemble()
 # -
@@ -302,7 +323,9 @@ S_mat.assemble()
 # A PETSc Python preconditioner is any object with an `apply` method.
 # This one applies $\hat{S}^{-1} = (M + aK)^{-1} M (M + aK)^{-1}$. The
 # inner solver is a single AMG V-cycle: the approximation is already
-# inexact, so solving with it accurately would be wasted work.
+# inexact, so solving with it accurately would be wasted work. PETSc
+# calls the optional `destroy` method when the preconditioner is freed,
+# which frees the PETSc objects the context holds.
 
 
 class MatchedSchur:
@@ -323,6 +346,11 @@ class MatchedSchur:
         self.ksp.solve(x, self.work)
         self.M.mult(self.work, self.rhs)
         self.ksp.solve(self.rhs, y)
+
+    def destroy(self, _pc: PETSc.PC) -> None:
+        """Free the inner solver and work objects with the owning PC."""
+        for obj in (self.ksp, self.M, self.work, self.rhs):
+            obj.destroy()
 
 
 # The Jacobian is assembled into a nested matrix. `MATNEST` keeps each
@@ -357,6 +385,10 @@ A.assemble()
 # "assemble, then reverse-scatter the contributions each process made to
 # entries it does not own".
 #
+# The sub-vectors and sub-matrices returned by `getNestSubVecs` and
+# `getNestSubMatrix` are new references to blocks the nest owns.
+# Destroying them releases only those references; the blocks remain.
+#
 # Only one of the four Jacobian blocks depends on the solution: the
 # $(1,0)$ block $-(N + \lambda K)$, through $f''(c)$ in $N$. The other
 # three are $M$, $\theta \Delta t\, K$ and $M$, which is why the matrix
@@ -369,6 +401,7 @@ def ghost_update(vec: PETSc.Vec, insert: PETSc.InsertMode, mode: PETSc.ScatterMo
     """Scatter between owned and ghost entries of each block."""
     for sub in vec.getNestSubVecs():
         sub.ghostUpdate(addv=insert, mode=mode)
+        sub.destroy()
 
 
 def residual(_snes: PETSc.SNES, x: PETSc.Vec, b: PETSc.Vec) -> None:
@@ -379,6 +412,7 @@ def residual(_snes: PETSc.SNES, x: PETSc.Vec, b: PETSc.Vec) -> None:
     for sub in b.getNestSubVecs():
         with sub.localForm() as sub_local:
             sub_local.set(0.0)
+        sub.destroy()
     assemble_vector(b, F)
 
     # Add contributions made to entries owned by other processes. SNES
@@ -394,6 +428,7 @@ def jacobian(_snes: PETSc.SNES, x: PETSc.Vec, J_mat: PETSc.Mat, _P: PETSc.Mat) -
     A10 = J_mat.getNestSubMatrix(1, 0)
     A10.zeroEntries()
     assemble_matrix(A10, J10)
+    A10.destroy()
 
     # Assembling the nest assembles each block, A10 included, and marks
     # the nest as changed, so PCFIELDSPLIT sees the new block
@@ -494,8 +529,10 @@ assign([c, mu], x)
 ksp = snes.getKSP()
 ksp.setOperators(A, A)
 pc = ksp.getPC()
-index_sets = A.getNestISs()
-pc.setFieldSplitIS(("c", index_sets[0][0]), ("mu", index_sets[0][1]))
+row_sets, col_sets = A.getNestISs()
+pc.setFieldSplitIS(("c", row_sets[0]), ("mu", row_sets[1]))
+for index_set in row_sets + col_sets:
+    index_set.destroy()
 pc.setUp()
 
 schur_pc = pc.getFieldSplitSubKSP()[1].getPC()
@@ -581,6 +618,20 @@ if msh.comm.rank == 0:
         print(f"Krylov iterations per Newton:  {krylov_total / newton_total:.1f}")
 # -
 
+# Destroying a PETSc object can be collective, and Python's garbage
+# collector runs at different times on different processes, so the
+# objects are destroyed explicitly rather than left to it. Releasing the
+# last reference to the Schur preconditioner calls
+# `MatchedSchur.destroy`. `PETSc.garbage_cleanup` then frees,
+# collectively, any object whose Python wrapper was collected without
+# being destroyed.
+
+# +
+for obj in (schur_pc, pc, ksp, snes, A, b, x, S_mat):
+    obj.destroy()
+PETSc.garbage_cleanup(msh.comm)  # type: ignore[arg-type]
+# -
+
 # Measured on this problem, running the thirty steps above on one
 # process and refining the mesh with everything else held fixed. The
 # comparison is against PETSc's own Schur complement approximation,
@@ -636,10 +687,12 @@ if msh.comm.rank == 0:
 # cent only because the random initial condition is drawn per process
 # and so depends on how many there are.
 #
-# The usable range of $\Delta t$ and $\lambda$ here is set by the
-# nonlinear problem rather than by the preconditioner: at
+# The usable range of $\Delta t$ and $\lambda$ is limited by the
+# condition $\theta \Delta t\, (\min f'')^{2} < 4 \lambda$ above, and the
+# nonlinear problem gives out beyond it as well: at
 # $\Delta t = 5 \times 10^{-5}$, or at $\lambda = 10^{-3}$ with this time
-# step, Newton's method fails with a direct solver too.
+# step, $\beta \approx -5$, and Newton's method fails with a direct
+# solver too.
 #
 # ## References
 # ```{bibliography}
