@@ -703,7 +703,7 @@ def dtn_coarse_space(subdomains, num_owned: int, threshold: float, comm):
         try:
             weighted = dtn_modes(s, threshold)[s.weight]
             basis, singular_values, _ = scipy.linalg.svd(weighted, full_matrices=False)
-        except (RuntimeError, ValueError, np.linalg.LinAlgError) as error:
+        except (RuntimeError, ValueError) as error:
             failure = f"rank {comm.rank}, subdomain {i}: {error}"
             break
         if singular_values.size == 0:
@@ -822,8 +822,11 @@ def petsc_backend(a: ufl.Form, L: ufl.Form, comm):
             pc.setFactorSolverType(factorisation(comm))
         else:
             ksp.setType("gmres")
-            ksp.setPCSide(PETSc.PC.Side.RIGHT)
-            ksp.setNormType(PETSc.KSP.NormType.UNPRECONDITIONED)
+            # petsc4py's stubs type the enum constants as int.
+            ksp.setPCSide(PETSc.PC.Side.RIGHT)  # type: ignore[bad-argument-type]
+            ksp.setNormType(
+                PETSc.KSP.NormType.UNPRECONDITIONED  # type: ignore[bad-argument-type]
+            )
             ksp.setGMRESRestart(restart)
             ksp.setTolerances(rtol=float(tolerance), atol=0.0, max_it=iteration_limit)
             pc.setType("python")
