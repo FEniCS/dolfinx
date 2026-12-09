@@ -2191,7 +2191,7 @@ def test_ridge_peak_integral_rejects_multi_valued(
     else:
         dm = measure(domain=msh)
     with pytest.raises(ValueError, match="not single-valued on the integration entities"):
-        fem.form(inner(f, _weight(f)) * dm, dtype=dtype)
+        fem.form(inner(_weight(f), f) * dm, dtype=dtype)
 
 
 @pytest.mark.parametrize("as_argument", [False, True], ids=["coefficient", "argument"])
@@ -2210,7 +2210,7 @@ def test_ridge_peak_integral_accepts_single_valued(make_element, tdim, measure, 
     msh = _unit_mesh(tdim, default_real_type)
     V = fem.functionspace(msh, make_element(msh.basix_cell()))
     f = ufl.TestFunction(V) if as_argument else fem.Function(V)
-    F = fem.form(inner(f, _weight(f)) * measure(domain=msh))
+    F = fem.form(inner(_weight(f), f) * measure(domain=msh))
     if as_argument:
         fem.assemble_vector(F)
     else:
