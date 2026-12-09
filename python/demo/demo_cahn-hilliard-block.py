@@ -84,13 +84,7 @@
 # where $S$ is the Schur complement of $M$ in $J$. This is Gaussian
 # elimination applied to blocks: multiplying the first block row by
 # $(N + \lambda K) M^{-1}$ and adding it to the second removes the
-# $(1,0)$ block and leaves $S$ in the $(1,1)$ position. Multiplying the
-# factors out recovers $J$. The $(0,0)$, $(0,1)$ and $(1,0)$ blocks
-# follow directly, and the $(1,1)$ block is
-#
-# $$
-# -(N + \lambda K) M^{-1} \theta \Delta t\, K + S = M .
-# $$
+# $(1,0)$ block and leaves $S$ in the $(1,1)$ position.
 #
 # The factorisation is useful because each factor is easy to invert.
 # $L$ and $U$ are block triangular with identity diagonal blocks, so
@@ -112,38 +106,44 @@
 #
 # ## Approximating the Schur complement
 #
-# Dropping $N$, the Schur complement is
-# $S \approx M + \theta \Delta t\, \lambda\, K M^{-1} K$: a sum of a mass
-# term and a term that is fourth order in the mesh size. Neither AMG nor
-# a simple relaxation handles that sum well on its own, but it factorises
-# almost exactly. Following the *matching* strategy of
-# {cite:t}`Pearson2012schur`, look for an approximation of the form
-# $\hat{S} = S_1 M^{-1} S_2$ and choose the factors so that the product
-# reproduces both terms. Taking $S_1 = S_2 = M + a K$ gives
+# Dropping $N$ leaves
 #
 # $$
-# (M + a K) M^{-1} (M + a K) = M + 2 a K + a^{2} K M^{-1} K ,
+# S_0 = M + \theta \Delta t\, \lambda\, K M^{-1} K ,
+# $$
+#
+# a mass matrix plus a discrete fourth-order (biharmonic) operator.
+# $M^{-1}$ makes $S_0$ dense, so it cannot be assembled and handed to
+# AMG. Following the *matching* strategy of {cite:t}`Pearson2012schur`,
+# look instead for an approximation $\hat{S} = S_1 M^{-1} S_2$ with
+# sparse factors, chosen so that the product reproduces both terms.
+# Taking $S_1 = S_2 = B = M + aK$ gives
+#
+# $$
+# B M^{-1} B = M + 2 a K + a^{2} K M^{-1} K ,
 # $$
 #
 # so setting $a = \sqrt{\theta \Delta t \lambda}$ matches the first and
 # the third term exactly. The only error is the middle term $2aK$, and
-# it is bounded. Writing $u = a M^{-1/2} K v$ and $w = M^{1/2} v$, the
-# Rayleigh quotient is
+# it is bounded. For a vector $z$, writing $y = a M^{-1/2} K z$ and
+# $w = M^{1/2} z$, the Rayleigh quotient is
 #
 # $$
-# \frac{v^{T} S v}{v^{T} \hat{S} v}
-#   = \frac{u^{T}u + w^{T}w}{u^{T}u + w^{T}w + 2 u^{T}w} ,
-# \qquad u^{T} w = a\, v^{T} K v \ge 0 ,
+# \frac{z^{T} S_0 z}{z^{T} \hat{S} z}
+#   = \frac{y^{T}y + w^{T}w}{y^{T}y + w^{T}w + 2 y^{T}w} ,
+# \qquad y^{T} w = a\, z^{T} K z \ge 0 ,
 # $$
 #
-# and $0 \le \lVert u - w \rVert^{2}$ gives $2u^{T}w \le u^{T}u +
-# w^{T}w$. With $N$ dropped, the eigenvalues of $\hat{S}^{-1} S$
-# therefore lie in $[1/2, 1]$ whatever the mesh size, the time step and
-# $\lambda$. This is the bound proved by
-# {cite:t}`Bergermann2023phasefield`.
+# and $0 \le \lVert y - w \rVert^{2}$ gives $2y^{T}w \le y^{T}y +
+# w^{T}w$. The eigenvalues of $\hat{S}^{-1} S_0$ therefore lie in
+# $[1/2, 1]$ whatever the mesh size, the time step and $\lambda$.
+# {cite:t}`Bergermann2023phasefield` prove this bound (their Lemma 3.1)
+# for a semi-implicit scheme, in which $f'$ is evaluated at the previous
+# step, so that $N$ never appears.
 #
-# $N$ is not small, though. $f''(c) = 100(2 - 12c + 12c^2)$ is negative
-# for $0.21 < c < 0.79$, which contains the initial mixture, and there
+# Here Newton's method treats $f'$ implicitly, and $N$ is not small.
+# $f''(c) = 100(2 - 12c + 12c^2)$ is negative for $0.21 < c < 0.79$,
+# which contains the initial mixture, and there
 # $\theta \Delta t\, N M^{-1} K$ is of the same order as the rest of $S$.
 # Freezing $f''$, so that $N = f'' M$, shows its effect. For a
 # generalised eigenvector $K \phi = k M \phi$, with $x = ak$,
@@ -173,20 +173,20 @@
 # \theta \Delta t \, (\min f'')^{2} = 4 \lambda ,
 # $$
 #
-# which here is $\Delta t = 8 \times 10^{-6}$. Beyond it $S$ is
-# indefinite and the bound no longer keeps the spectrum away from zero.
+# which here is $\Delta t = 8 \times 10^{-6}$. Beyond it, in this
+# frozen-$f''$ model, $S$ is indefinite.
 #
-# The point of the construction is that $M + aK$ is a shifted Laplacian:
-# symmetric, positive definite, and exactly what algebraic multigrid is
-# good at. Applying
+# The point of the construction is that $B = M + aK$ is a shifted
+# Laplacian: sparse, symmetric, positive definite, and exactly what
+# algebraic multigrid is good at. Applying
 #
 # $$
-# \hat{S}^{-1} = (M + a K)^{-1}\, M\, (M + a K)^{-1}
+# \hat{S}^{-1} = B^{-1} M B^{-1}
 # $$
 #
 # costs two AMG applications and one sparse matrix-vector product, and
-# $M + aK$ does not change from step to step, so it is assembled and its
-# AMG hierarchy built once.
+# $B$ does not change from step to step, so it is assembled and its AMG
+# hierarchy built once.
 #
 # ## The preconditioner
 #
@@ -207,17 +207,26 @@
 #   0 & \hat{S}^{-1}
 # \end{bmatrix},
 # \qquad
-# \hat{S} = (M + aK) M^{-1} (M + aK) .
+# \hat{S} = B M^{-1} B .
 # $$
 #
-# With $\hat{S} = S$, $P = DU$ and the preconditioned matrix is
-# $J P^{-1} = L$. $L - I$ has only an off-diagonal block, so
-# $(L - I)^2 = 0$ and GMRES converges in two iterations. The eigenvalue
-# bounds above measure how far $\hat{S}$ is from $S$.
+# The preconditioned matrix is
+#
+# $$
+# J P^{-1} = L D U (\hat{D} U)^{-1} = L D \hat{D}^{-1}
+#   = L\, {\rm diag}(I, S \hat{S}^{-1}) ,
+# $$
+#
+# which is block lower triangular, so its eigenvalues are 1 and those of
+# $S \hat{S}^{-1}$, which are the eigenvalues of $\hat{S}^{-1} S$
+# bounded above. With $\hat{S} = S$ it is $L$, and since $L - I$ has
+# only an off-diagonal block, $(L - I)^2 = 0$ and GMRES converges in two
+# iterations.
+#
 # Applying $P^{-1}$ takes one solve with $\hat{S}$, one product with
 # $\theta \Delta t\, K$ and one solve with $M$. In the code, $M^{-1}$ is
 # applied by conjugate gradients with a Jacobi preconditioner to a
-# relative tolerance of $10^{-2}$, and each $(M + aK)^{-1}$ by a single
+# relative tolerance of $10^{-2}$, and each $B^{-1}$ by a single
 # AMG V-cycle. This is PETSc's `PCFIELDSPLIT` with a Schur complement
 # factorisation of type `upper`.
 
@@ -302,21 +311,21 @@ J = [
     [J10, fem.form(ufl.derivative(F1, mu, dmu))],
 ]
 
-# The Schur approximation needs $M + aK$ and $M$. $M + aK$ is
+# The Schur approximation needs $B = M + aK$ and $M$. $B$ is
 # independent of the solution and of time, so it is assembled once. $M$
 # is the $(1,1)$ Jacobian block, which never changes, so it is taken
 # from the Jacobian below rather than assembled again.
 
 # +
 a_schur = np.sqrt(theta * dt * lmbda)
-S_mat = assemble_matrix(
+B_mat = assemble_matrix(
     fem.form(ufl.inner(dmu, v) * ufl.dx + a_schur * ufl.inner(ufl.grad(dmu), ufl.grad(v)) * ufl.dx)
 )
-S_mat.assemble()
+B_mat.assemble()
 # -
 
 # A PETSc Python preconditioner is any object with an `apply` method.
-# This one applies $\hat{S}^{-1} = (M + aK)^{-1} M (M + aK)^{-1}$. The
+# This one applies $\hat{S}^{-1} = B^{-1} M B^{-1}$. The
 # inner solver is a single AMG V-cycle: the approximation is already
 # inexact, so solving with it accurately would be wasted work. PETSc
 # calls the optional `destroy` method when the preconditioner is freed,
@@ -326,11 +335,11 @@ S_mat.assemble()
 class MatchedSchur:
     """Apply the inverse of the matched Schur approximation."""
 
-    def __init__(self, S: PETSc.Mat, M: PETSc.Mat, prefix: str):
-        """Build the AMG solver for the repeated factor ``S``."""
+    def __init__(self, B: PETSc.Mat, M: PETSc.Mat, prefix: str):
+        """Build the AMG solver for the repeated factor ``B``."""
         self.M = M
-        self.ksp = PETSc.KSP().create(S.getComm())
-        self.ksp.setOperators(S)
+        self.ksp = PETSc.KSP().create(B.getComm())
+        self.ksp.setOperators(B)
         self.ksp.setOptionsPrefix(prefix)
         self.ksp.setFromOptions()
         self.work = M.createVecLeft()
@@ -438,14 +447,9 @@ snes.setJacobian(jacobian, A, None)
 # The solver options. The Schur part of the preconditioner is a fixed
 # linear operator -- one AMG V-cycle per factor -- but the $(0,0)$ block
 # is solved by CG to a relative tolerance, which is not, so the outer
-# method has to be flexible and is FGMRES. Giving the $(0,0)$ block a
-# fixed number of Chebyshev iterations instead would make the whole
-# preconditioner linear and let plain GMRES be used, for the same
-# iteration count and about 5% less memory; a tolerance is kept here
-# because it needs no mesh-dependent iteration count to be chosen.
-# `schur_fact_type upper` needs one solve with the $(0,0)$ block per
-# application rather than the two a full factorisation needs, for the
-# same iteration count here.
+# method has to be flexible and is FGMRES. `schur_fact_type upper`
+# needs one solve with the $(0,0)$ block per application rather than the
+# two a full factorisation needs, for the same iteration count here.
 #
 # Both inner tolerances are deliberately loose. A linear solve only has
 # to return a Newton direction good enough not to cost Newton steps, so
@@ -478,7 +482,7 @@ petsc_options: dict[str, str | float | int] = {
     "fieldsplit_c_ksp_rtol": 1.0e-2,
     "fieldsplit_c_pc_type": "jacobi",
     "fieldsplit_mu_ksp_type": "preonly",
-    # One AMG V-cycle per application of (M + aK)^{-1}
+    # One AMG V-cycle per application of B^{-1}
     "schur_ksp_type": "preonly",
     "schur_pc_type": amg,
 }
@@ -532,7 +536,7 @@ pc.setUp()
 
 schur_pc = pc.getFieldSplitSubKSP()[1].getPC()
 schur_pc.setType("python")
-schur_pc.setPythonContext(MatchedSchur(S_mat, A.getNestSubMatrix(1, 1), prefix + "schur_"))
+schur_pc.setPythonContext(MatchedSchur(B_mat, A.getNestSubMatrix(1, 1), prefix + "schur_"))
 schur_pc.setUp()
 
 for key in petsc_options:
@@ -622,7 +626,7 @@ if msh.comm.rank == 0:
 # being destroyed.
 
 # +
-for obj in (schur_pc, pc, ksp, snes, A, b, x, S_mat):
+for obj in (schur_pc, pc, ksp, snes, A, b, x, B_mat):
     obj.destroy()
 PETSc.garbage_cleanup(msh.comm)  # type: ignore[arg-type]
 # -
@@ -630,8 +634,8 @@ PETSc.garbage_cleanup(msh.comm)  # type: ignore[arg-type]
 # Measured on this problem, running the thirty steps above on one
 # process and refining the mesh with everything else held fixed. The
 # comparison is against PETSc's own Schur complement approximation,
-# `-pc_fieldsplit_schur_precondition selfp`, which builds
-# $A_{10} \, {\rm diag}(A_{00})^{-1} A_{01}$ automatically and is given
+# `-pc_fieldsplit_schur_precondition selfp`, which assembles
+# $A_{11} - A_{10} \, {\rm diag}(A_{00})^{-1} A_{01}$ and is given
 # the same multigrid settings; everything else is identical.
 #
 # The matched approximation, as the demo runs it:
@@ -659,22 +663,16 @@ PETSc.garbage_cleanup(msh.comm)  # type: ignore[arg-type]
 # take the same Newton steps, 116 to 118, and agree to twelve
 # significant figures.
 #
-# The matched approximation needs more iterations than `selfp` on the
-# coarsest mesh, 13.8 against 9.0, and fewer on the finest, 17.2 against
-# 25.7. Its iteration count rises by a quarter over a fifty-six-fold
-# increase in problem size, consistent with the mesh-independent
-# estimate above, whereas the automatic approximation nearly triples;
-# the two cross at about $2 \times 10^{5}$ unknowns. In wall-clock terms
-# the matched approximation is ahead at every size, by 30% at the
-# coarsest mesh and by a factor of two and a third at the finest,
-# because an application of it is cheaper even where it converges more
-# slowly.
-#
-# The cost of an application explains the rest. $M + aK$ is fixed, so
-# its multigrid hierarchy is built once for the whole run, whereas
-# $A_{10} \, {\rm diag}(A_{00})^{-1} A_{01}$ contains $f''(c)$ and has
-# to be re-formed and re-coarsened at every Newton step. That product
-# is also denser than $M + aK$, which is where the extra memory goes.
+# Over a fifty-six-fold increase in problem size, the iteration count of
+# the matched approximation rises by a quarter, consistent with the
+# mesh-independent bound above, whereas that of `selfp` nearly triples.
+# The matched approximation is also cheaper to apply. $B$ is fixed, so
+# its multigrid hierarchy is built once for the whole run, whereas the
+# `selfp` matrix contains $f''(c)$, has to be re-formed and re-coarsened
+# at every Newton step, and is denser, which is where the extra memory
+# goes. So the matched approximation is faster at every size, even on
+# the coarser meshes where it needs more iterations: by 30% on the
+# coarsest mesh and by a factor of 2.3 on the finest.
 #
 # The demo is not threaded, but it is parallel. The 549 250-unknown
 # case takes 185.8 s on one process, 117.3 s on two and 69.0 s on four.
