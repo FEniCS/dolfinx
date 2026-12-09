@@ -2,7 +2,7 @@
 
 ## v0.12.0
 
-Since v0.11.0, we have merged 359 pull requests into DOLFINx, with contributions from 17 people.
+Since v0.11.0, we have merged 360 pull requests into DOLFINx, with contributions from 17 people.
 
 See the [full diff from v0.11.0 to v0.12.0](https://github.com/FEniCS/dolfinx/compare/v0.11.0...v0.12.0).
 
