@@ -640,15 +640,18 @@ if pyvista is not None:
 # M^{-1} = \sum_i R_i^{T} D_i A_i^{-1} R_i,
 # $$
 #
-# where $R_i$ restricts to the degrees of freedom of $\Omega_i$ and the
-# diagonal $D_i$ form a partition of unity.
+# where $R_i$ restricts to the degrees of freedom of $\Omega_i$, $A_i$ is
+# the Helmholtz operator on $\Omega_i$ with a transmission condition on its
+# artificial interface $\Gamma_i = \partial \Omega_i \setminus \partial
+# \Omega$, and the diagonal $D_i$, with entries 0 or 1 here, form a
+# partition of unity, $\sum_i R_i^{T} D_i R_i = I$.
 #
-# **Transmission condition.** A Dirichlet condition on the artificial
-# interface $\Gamma_i$ reflects outgoing waves, and is nearly singular when
-# $k^2$ is near a subdomain Dirichlet eigenvalue. Optimised restricted
-# additive Schwarz (ORAS) {cite}`stcyr2007oras` instead uses the impedance
-# condition of Després {cite}`despres1990helmholtz`, as on the outer
-# boundary,
+# **Transmission condition.** A Dirichlet condition on $\Gamma_i$ reflects
+# outgoing waves, and is nearly singular when $k^2$ is near a subdomain
+# Dirichlet eigenvalue. Optimised restricted additive Schwarz (ORAS)
+# {cite}`stcyr2007oras` instead uses the impedance condition of Després
+# {cite}`despres1990helmholtz`, which is the outer boundary condition
+# without its curvature term,
 #
 # $$
 # \frac{\partial u}{\partial n} - i k u = 0 \quad \text{on } \Gamma_i.
@@ -666,16 +669,25 @@ if pyvista is not None:
 #
 # where $I$ denotes the remaining degrees of freedom. Eigenmodes of
 # $S_i g = \lambda M_{\Gamma} g$, where $M_{\Gamma}$ is the interface mass
-# matrix, are selected using $\operatorname{Re} \lambda < k^{4/3}$
-# {cite}`bootland2021dtn`. We extend them by a local Helmholtz solve and
-# weight them by the partition of unity. A local SVD removes dependencies
-# introduced by the weights. The retained basis vectors form the columns
-# of $Z$, and the coarse correction is applied by deflation,
+# matrix, are selected using $\operatorname{Re} \lambda < k^{4/3}$, a
+# threshold {cite:t}`bootland2021dtn` found effective for homogeneous
+# problems on the unit square. Since $\lambda$ and $k$ both scale as one
+# over length but $k^{4/3}$ does not, the number of modes selected
+# depends on the unit of length. We extend the modes by a local Helmholtz
+# solve and weight them by the partition of unity. A local SVD removes
+# dependencies introduced by the weights. The extension solves with
+# $A_{II}$, the operator with a Dirichlet condition on $\Gamma_i$, and so
+# breaks down when $k^2$ is near one of its eigenvalues, the problem that
+# impedance transmission avoids in the local solves. The retained basis
+# vectors form the columns of $Z$, and the coarse correction is applied
+# by adapted deflation, as with ORAS in {cite:t}`bootland2021comparison`,
 #
 # $$
 # M_{2}^{-1} = Q + M^{-1} (I - A Q), \qquad Q = Z E^{-1} Z^{*},
 # \qquad E = Z^{*} A Z .
 # $$
+#
+# As $A$ is indefinite, $E$ is not guaranteed to be invertible either.
 #
 # ## Subdomains in parallel
 #
@@ -880,7 +892,11 @@ def dtn_coarse_space(subdomains, num_owned: int, threshold: float):
         S = s.neumann[interface][:, interface].toarray()
         S += s.neumann[interface][:, interior] @ extension
         mass = s.mass[interface][:, interface].toarray()
-        eigenvalues, modes = scipy.linalg.eig(S, mass)
+        if s.neumann.imag.count_nonzero() == 0:
+            # No radiation facets: S is real symmetric, M_Gamma SPD
+            eigenvalues, modes = scipy.linalg.eigh((S + S.conj().T) / 2, mass)
+        else:
+            eigenvalues, modes = scipy.linalg.eig(S, mass)
         traces = modes[:, eigenvalues.real < threshold]
         local = np.empty((s.dofs.size, traces.shape[1]), dtype=dtype)
         local[interface] = traces

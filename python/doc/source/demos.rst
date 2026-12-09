@@ -113,8 +113,8 @@ Linear solvers, preconditioners and matrix-free methods
 * :doc:`demos/demo_helmholtz` -- see *Acoustics and wave scattering*:
   precondition the Helmholtz equation with a two-level overlapping
   Schwarz method that runs in parallel, using impedance transmission
-  between subdomains and a Dirichlet-to-Neumann coarse space (the
-  solver section requires complex PETSc scalars).
+  between subdomains and a Dirichlet-to-Neumann coarse space (with real
+  PETSc scalars the solver section runs on one process only).
 
 
 Custom and advanced finite elements
