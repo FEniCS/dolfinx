@@ -92,9 +92,9 @@ Both compute thresholds from owned entries and return local indices, so update g
 
 **Authors**: [Jørgen S. Dokken](https://github.com/jorgensd)
 
-Cells can now move independently while sharing the original mesh topology.
-Create a coordinate element with `discontinuous=True` and pass it to `fem.interpolate_geometry`.
-Forms can be assembled on the resulting mesh even when neighbouring cells give their shared facet different coordinates.
+With a discontinuous coordinate element, each cell has its own coordinate degrees of freedom.
+To use one on an existing mesh, create a coordinate element with `discontinuous=True` and pass it to `fem.interpolate_geometry`.
+The resulting mesh retains the original topology, and forms can be assembled using each cell’s geometry.
 [#4544](https://github.com/FEniCS/dolfinx/pull/4544).
 
 ### Expressions and forms on lower-dimensional entities
