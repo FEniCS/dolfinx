@@ -192,7 +192,17 @@ set_target_properties(
 )
 
 if(DOLFINX_BUNDLE_CPP_LIBRARY)
-  set_property(TARGET cpp APPEND PROPERTY INSTALL_RPATH "$ORIGIN/lib")
+  if(LINUX)
+    set_property(TARGET cpp APPEND PROPERTY INSTALL_RPATH "$ORIGIN/lib")
+  elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    set_property(TARGET cpp APPEND PROPERTY INSTALL_RPATH "@loader_path/lib")
+  else()
+    message(
+      FATAL_ERROR
+      "DOLFINX_BUNDLE_CPP_LIBRARY supports Linux and macOS only."
+    )
+  endif()
+
   install(
     IMPORTED_RUNTIME_ARTIFACTS dolfinx::dolfinx
     LIBRARY DESTINATION dolfinx/lib
