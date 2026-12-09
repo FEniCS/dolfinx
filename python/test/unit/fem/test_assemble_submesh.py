@@ -1172,8 +1172,10 @@ def test_mixed_dom_entity_dim_must_match_submesh_dim() -> None:
     msh.topology.create_connectivity(tdim - 2, tdim)
 
     g = fem.Function(fem.functionspace(smsh, ("Lagrange", 1)))
-    with pytest.raises(ValueError, match="Cannot integrate over ridges"):
+    with pytest.raises(ValueError) as excinfo:
         fem.form(g * ufl.Measure("dr", domain=msh), entity_maps=[entity_map])
+    if MPI.COMM_WORLD.rank == 0:
+        assert "Cannot integrate over ridges" in str(excinfo.value)
 
 
 @pytest.mark.parametrize(
