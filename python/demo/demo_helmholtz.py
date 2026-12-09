@@ -971,14 +971,20 @@ def petsc_backend(a: ufl.Form, L: ufl.Form, comm):
             ksp.setTolerances(rtol=tolerance, max_it=iteration_limit)
             pc.setType("python")
             pc.setPythonContext(SchwarzPreconditioner(preconditioner))
-        ksp.solve(rhs, x)
-        solution = x.array_r.copy()
-        iterations = (
-            ksp.getIterationNumber() if preconditioner is not None and ksp.is_converged else None
-        )
-        ksp.destroy()
-        x.destroy()
-        return solution, iterations
+        try:
+            ksp.solve(rhs, x)
+            solution = x.array_r.copy()
+            iterations = (
+                ksp.getIterationNumber()
+                if preconditioner is not None and ksp.is_converged
+                else None
+            )
+            return solution, iterations
+        finally:
+            if preconditioner is not None:
+                pc.setPythonContext(None)
+            ksp.destroy()
+            x.destroy()
 
     return matvec, solve
 
@@ -1098,9 +1104,10 @@ for label, preconditioner in (
 #
 # The coarse setup, a dense eigenproblem per subdomain, costs more than
 # the iterations saved here, from 1.4 s at 4 subdomains to 15 s at 32; it
-# can pay off with many right-hand sides. For a homogeneous medium,
-# {cite}`bootland2021dtn` report two-level iteration counts that do not
-# grow with the number of subdomains.
+# can pay off with many right-hand sides. For a homogeneous waveguide
+# decomposed into uniform squares, {cite:t}`bootland2021dtn` report
+# nearly constant two-level iteration counts as the number of subdomains
+# increases. The counts vary more on nonuniform partitions.
 #
 # The transmission condition matters too. With 16 subdomains, one-level
 # ORAS takes 48 iterations, against 366 with Dirichlet transmission; with
