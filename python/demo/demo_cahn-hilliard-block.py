@@ -130,9 +130,9 @@
 # step, so that $N$ never appears.
 #
 # Here Newton's method treats $f'$ implicitly, and $N$ is not small.
-# $f''(c) = 100(2 - 12c + 12c^2)$ is negative for $0.21 < c < 0.79$,
-# which contains the initial mixture, and there
-# $\theta \Delta t\, N M^{-1} K$ is of the same order as the rest of $S$.
+# $f''(c) = 100(2 - 12c + 12c^2)$ is negative when
+# $|c - 1/2| < \sqrt{3}/6$, which includes the initial mixture.
+# $\theta \Delta t\, N M^{-1} K$ can then be comparable to the rest of $S$.
 # Freezing $f''$, so that $N = f'' M$, shows its effect. For a
 # generalised eigenvector $K \phi = k M \phi$, with $x = ak$,
 #
@@ -489,8 +489,13 @@ snes.setOptionsPrefix(prefix)
 snes.setFromOptions()
 # -
 
-# The initial condition is a small random perturbation of a uniform
-# mixture.
+# The initial concentration is a small random perturbation of a uniform
+# mixture. As in the original demo, the initial chemical potential is
+# zero. A consistent initial potential would satisfy
+# $M\mu_0 = b(c_0) + \lambda Kc_0$, where $b(c_0)$ is the load vector
+# for $f'(c_0)$. The zero value enters the time discretisation, so the
+# first step uses $\mu_{0+\theta} = \theta\mu$ in the concentration
+# residual.
 
 rng = np.random.default_rng(42)
 c.x.array[:] = 0.63 + 0.02 * (0.5 - rng.random(c.x.array.shape[0]))
@@ -545,57 +550,61 @@ for key in petsc_options:
 snes.setConvergenceHistory(reset=True)
 
 # Step in time, reporting the work each step took. The solution of the
-# previous step is kept as well as the current one, so that each solve
-# can start from an extrapolation rather than from a standstill.
+# previous step is kept as well as the current one for extrapolation.
+#
+# The XDMF context manager closes the file when the loop exits.
+# PETSc destruction can be collective, so the `finally` block releases
+# the solver objects even if SNES reports a failure. Releasing the
+# Schur PC calls `MatchedSchur.destroy`. `PETSc.garbage_cleanup`
+# releases PETSc references deferred by Python garbage collection.
 
 # +
-out = Path("demo_ch_block" if matched else "demo_ch_block_selfp")
-out.mkdir(parents=True, exist_ok=True)
-file = io.XDMFFile(msh.comm, out / "output.xdmf", "w")
-file.write_mesh(msh)
-file.write_function(c, 0.0)  # the initial condition, before any step
-
 t = 0.0
 newton_total, krylov_total = 0, 0
 c_prev, mu_prev = np.zeros_like(c.x.array), np.zeros_like(mu.x.array)
-for step in range(num_steps):
-    t += dt
-    c_prev[:], mu_prev[:] = c0.x.array, mu0.x.array
-    c0.x.array[:] = c.x.array
-    mu0.x.array[:] = mu.x.array
+try:
+    out = Path("demo_ch_block" if matched else "demo_ch_block_selfp")
+    out.mkdir(parents=True, exist_ok=True)
+    with io.XDMFFile(msh.comm, out / "output.xdmf", "w") as file:
+        file.write_mesh(msh)
+        file.write_function(c, 0.0)
 
-    # Start the solve from a linear extrapolation of the last two steps
-    # rather than from the last one. Two vector operations, and Newton
-    # needs roughly one iteration per step fewer. It takes two solved
-    # steps to extrapolate from: only $c$ is given at $t = 0$, and
-    # $\mu$ there is the zero it was initialised with, so neither is
-    # extrapolated until the third step
-    if step > 1:
-        c.x.array[:] = 2.0 * c0.x.array - c_prev
-        mu.x.array[:] = 2.0 * mu0.x.array - mu_prev
+        for step in range(num_steps):
+            t += dt
+            c_prev[:], mu_prev[:] = c0.x.array, mu0.x.array
+            c0.x.array[:] = c.x.array
+            mu0.x.array[:] = mu.x.array
 
-    assign([c, mu], x)
-    snes.solve(None, x)
-    assign(x, [c, mu])
-    c.x.scatter_forward()
-    mu.x.scatter_forward()
+            # Extrapolate from the last two solved steps.
+            if step > 1:
+                c.x.array[:] = 2.0 * c0.x.array - c_prev
+                mu.x.array[:] = 2.0 * mu0.x.array - mu_prev
 
-    if snes.getConvergedReason() < 0:  # type: ignore[operator]
-        raise RuntimeError(f"Step {step} did not converge: {snes.getConvergedReason()}")
-    num_newton = snes.getIterationNumber()
-    num_krylov = snes.getLinearSolveIterations()
-    newton_total += num_newton
-    krylov_total += num_krylov
-    if msh.comm.rank == 0:
-        # Entry 0 of the history is the initial residual, before any step
-        per_step = " ".join(str(k) for k in snes.getConvergenceHistory()[1][1:])
-        print(
-            f"step {step + 1:3d}  t = {t:.2e}  Newton {num_newton}  "
-            f"Krylov {num_krylov} ({per_step})"
-        )
-    file.write_function(c, t)
+            assign([c, mu], x)
+            snes.solve(None, x)
+            reason = snes.getConvergedReason()
+            if reason < 0:  # type: ignore[operator]
+                raise RuntimeError(f"Step {step + 1} did not converge: {reason}")
 
-file.close()
+            assign(x, [c, mu])
+            c.x.scatter_forward()
+            mu.x.scatter_forward()
+            num_newton = snes.getIterationNumber()
+            num_krylov = snes.getLinearSolveIterations()
+            newton_total += num_newton
+            krylov_total += num_krylov
+            if msh.comm.rank == 0:
+                # Skip the initial residual in the history.
+                per_step = " ".join(str(k) for k in snes.getConvergenceHistory()[1][1:])
+                print(
+                    f"step {step + 1:3d}  t = {t:.2e}  Newton {num_newton}  "
+                    f"Krylov {num_krylov} ({per_step})"
+                )
+            file.write_function(c, t)
+finally:
+    for obj in (pc, ksp, snes, A, b, x):
+        obj.destroy()
+    PETSc.garbage_cleanup(msh.comm)  # type: ignore[arg-type]
 # -
 
 # Compare the average number of Krylov iterations per Newton step
@@ -608,20 +617,6 @@ if msh.comm.rank == 0:
     print(f"Newton iterations:             {newton_total}")
     if newton_total > 0:
         print(f"Krylov iterations per Newton:  {krylov_total / newton_total:.1f}")
-# -
-
-# Destroying a PETSc object can be collective, and Python's garbage
-# collector runs at different times on different processes, so the
-# objects are destroyed explicitly rather than left to it. Releasing the
-# last reference to the Schur preconditioner calls
-# `MatchedSchur.destroy`. `PETSc.garbage_cleanup` then frees,
-# collectively, any object whose Python wrapper was collected without
-# being destroyed.
-
-# +
-for obj in (pc, ksp, snes, A, b, x):
-    obj.destroy()
-PETSc.garbage_cleanup(msh.comm)  # type: ignore[arg-type]
 # -
 
 # ## Results
