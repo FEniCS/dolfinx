@@ -195,10 +195,9 @@ public:
   ///
   /// Solves linear system Au = b via LU decomposition.
   ///
-  /// The SuperLU_DIST solver has options set to upstream defaults,
-  /// except PrintStat (verbose solver output) set to NO and, when
-  /// SuperLU_DIST is built with ParMETIS support, ColPerm set to
-  /// PARMETIS.
+  /// The solver sets PrintStat to NO, ColPerm to PARMETIS and
+  /// ParSymbFact to YES. All other options keep their upstream defaults.
+  /// Selecting METIS_AT_PLUS_A uses the same column ordering on every rank.
   ///
   /// @param A Assembled left-hand side matrix.
   SuperLUDistSolver(std::shared_ptr<const SuperLUDistMatrix<T>> A);

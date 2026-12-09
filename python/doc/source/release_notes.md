@@ -2,6 +2,35 @@
 
 ## v0.12.0 (draft)
 
+### Removal of `get_petsc_lib()`
+
+`dolfinx.fem.petsc.get_petsc_lib()` has been removed. On Linux and macOS,
+code that used it to load PETSc C symbols can pass `petsc4py.PETSc.__file__`
+to the library loader. The petsc4py extension is linked to PETSc, so the
+loader can resolve symbols from that dependency.
+
+```python
+from ctypes import CDLL
+
+from petsc4py import PETSc
+
+petsc = CDLL(PETSc.__file__)
+MatSetValuesLocal = petsc.MatSetValuesLocal
+```
+
+### Interpolating the independent components of a symmetric tensor
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+A callable interpolated into a symmetric rank-2 tensor space
+(`symmetry=True`) may now return only the `d * (d + 1) / 2` components the
+space stores, the lower triangle row by row, instead of all `d * d`
+components of the `(d, d)` tensor. For a `(3, 3)` tensor that is 6 rows
+ordered `(0, 0), (1, 0), (1, 1), (2, 0), (2, 1), (2, 2)`. Returning all
+`d * d` components still works. The same applies to `fem::interpolate` and
+`Function::interpolate` with a callable in C++
+([\#3159](https://github.com/FEniCS/dolfinx/issues/3159)).
+
 ### Expressions on ridges and peaks
 
 **Authors**: [Jørgen S. Dokken](https://github.com/jorgensd)
@@ -62,6 +91,21 @@ creating such spaces invalidates existing {py:class}`dolfinx.fem.Function`
 data on them.
 In C++, `FiniteElement::depends_on_cell_orientation` is renamed
 `FiniteElement::depends_on_facet_orientations`.
+
+
+### Consistent cell orientations of surfaces
+
+**Authors**: [Jørgen S. Dokken](https://github.com/jorgensd)
+
+{py:func}`dolfinx.mesh.compute_cell_orientations` returns, for each cell of
+an orientable surface, the sign, `1` or `-1`, that makes the normals of all cells
+agree. Nothing is stored on the topology. Multiplying
+{py:class}`ufl.CellNormal` by these signs, through a piecewise constant
+function, gives a consistent normal, as needed for the surface curl
+`dot(n, curl(w))` in vorticity formulations.
+{doc}`demos/demo_manifold_vorticity` solves mixed Poisson on the sphere with a
+rotated Nédélec flux and reproduces the Raviart-Thomas solution.
+
 
 ### Assembly over ridges with data on a codimension-2 submesh
 
@@ -153,6 +197,20 @@ hyperelasticity demo has a full example of use.
 
 Python users should use {py:class}`dolfinx.fem.petsc.NonlinearProblem`, which
 works with petsc4py's SNES interface directly.
+
+### HDF5 is now an optional dependency
+
+**Authors**: [Paul T. Kühner](https://github.com/schnellerhase)
+
+HDF5 is no longer required to build DOLFINx. It is found and used by
+default, and can be required or disabled with the CMake switch
+`DOLFINX_ENABLE_HDF5` (`AUTO`, `ON` or `OFF`), like the other optional
+packages. Without HDF5, `dolfinx::io::XDMFFile`, `dolfinx::io::VTKHDF`
+and `dolfinx::io::hdf5` are not compiled (the `HAS_HDF5` macro is not
+defined), and `dolfinx.io.XDMFFile` and `dolfinx.io.vtkhdf` are not
+available from Python. `dolfinx.has_hdf5` reports whether the build has
+HDF5, and the Python tests that need it carry the `hdf5` pytest marker
+and can be deselected with `-m "not hdf5"`.
 
 ### `transfer_meshtags_to_submesh` argument order change
 
