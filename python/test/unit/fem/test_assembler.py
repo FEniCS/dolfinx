@@ -2152,6 +2152,18 @@ def _weight(f):
     return x[0] if f.ufl_shape == () else ufl.as_vector([x[0]] * f.ufl_shape[0])
 
 
+def _computed_entities_measure(msh, measure, tagged):
+    """Ridge/peak measure whose integration entities DOLFINx computes."""
+    if tagged:
+        edim = msh.topology.dim - (2 if measure is dr else 3)
+        msh.topology.create_entities(edim)
+        entities = np.arange(msh.topology.index_map(edim).size_local, dtype=np.int32)
+        tags = mesh.meshtags(msh, edim, entities, np.ones_like(entities))
+        return measure(domain=msh, subdomain_data=tags, subdomain_id=1)
+    else:
+        return measure(domain=msh)
+
+
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("tagged", [False, True], ids=["everywhere", "meshtags"])
 @pytest.mark.parametrize("as_argument", [False, True], ids=["coefficient", "argument"])
@@ -2182,14 +2194,7 @@ def test_ridge_peak_integral_rejects_multi_valued(
     msh = _unit_mesh(tdim, dtype)
     V = fem.functionspace(msh, make_element(msh.basix_cell(), dtype))
     f = ufl.TestFunction(V) if as_argument else fem.Function(V, dtype=dtype)
-    if tagged:
-        edim = tdim - (2 if measure is dr else 3)
-        msh.topology.create_entities(edim)
-        entities = np.arange(msh.topology.index_map(edim).size_local, dtype=np.int32)
-        tags = mesh.meshtags(msh, edim, entities, np.ones_like(entities))
-        dm = measure(domain=msh, subdomain_data=tags, subdomain_id=1)
-    else:
-        dm = measure(domain=msh)
+    dm = _computed_entities_measure(msh, measure, tagged)
     with pytest.raises(ValueError, match="not single-valued on the integration entities"):
         fem.form(inner(_weight(f), f) * dm, dtype=dtype)
 
@@ -2260,3 +2265,66 @@ def test_ridge_peak_integral_explicit_entities_discontinuous(tdim, measure):
 
     value = fem.assemble_scalar(fem.form(u * dm))
     assert value == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("tagged", [False, True], ids=["everywhere", "meshtags"])
+@pytest.mark.parametrize("tdim, measure", [(2, dr), (3, dr), (3, dp)], ids=["dr2D", "dr3D", "dp3D"])
+@pytest.mark.parametrize(
+    "integrand",
+    [
+        lambda u: ufl.grad(u)[0],
+        lambda u: ufl.CellDiameter(u.function_space.mesh),
+        lambda u: ufl.Interpolate(u, fem.functionspace(u.function_space.mesh, ("DG", 1))),
+        lambda u: ufl.Interpolate(ufl.grad(u)[0], u.function_space),
+    ],
+    ids=["grad", "CellDiameter", "interpolate_into_DG", "interpolate_grad"],
+)
+def test_ridge_peak_integral_rejects_multi_valued_expression(integrand, tdim, measure, tagged):
+    """Reject expressions of H1 functions that depend on the cell.
+
+    Derivatives, cell geometry, and interpolation into a discontinuous
+    space or of a derivative (evaluated cell by cell) are multi-valued
+    on a ridge/peak.
+    """
+    msh = _unit_mesh(tdim, default_real_type)
+    u = fem.Function(fem.functionspace(msh, ("Lagrange", 1)))
+    dm = _computed_entities_measure(msh, measure, tagged)
+    with pytest.raises(ValueError, match="not single-valued on the integration entities"):
+        fem.form(integrand(u) * dm)
+
+
+@pytest.mark.parametrize("tdim, measure", [(2, dr), (3, dr), (3, dp)], ids=["dr2D", "dr3D", "dp3D"])
+def test_ridge_peak_integral_explicit_entities_gradient(tdim, measure):
+    """Accept a gradient when the integration entities fix the cell.
+
+    The "everywhere" integral of the same measure uses computed
+    integration entities and is still checked.
+    """
+    msh = _unit_mesh(tdim, default_real_type)
+    edim = tdim - (2 if measure is dr else 3)
+    top = msh.topology
+    top.create_entities(edim)
+    top.create_connectivity(edim, tdim)
+    top.create_connectivity(tdim, edim)
+    e_to_c, c_to_e = top.connectivity(edim, tdim), top.connectivity(tdim, edim)
+
+    entities = np.arange(top.index_map(edim).size_local, dtype=np.int32)
+    if edim == 0:
+        expected = float(entities.size)
+    else:
+        nodes = mesh.entities_to_geometry(msh, edim, entities)
+        x = msh.geometry.x
+        expected = np.linalg.norm(x[nodes[:, 1]] - x[nodes[:, 0]], axis=1).sum()
+    pairs = []
+    for e in entities:
+        c = e_to_c.links(e)[-1]
+        pairs += [c, int(np.flatnonzero(c_to_e.links(c) == e)[0])]
+    dm = measure(domain=msh, subdomain_data=[(1, np.array(pairs, dtype=np.int32))])
+
+    u = fem.Function(fem.functionspace(msh, ("Lagrange", 1)))
+    u.interpolate(lambda x: x[0])
+    value = fem.assemble_scalar(fem.form(ufl.grad(u)[0] * dm(1)))
+    assert value == pytest.approx(expected)
+
+    with pytest.raises(ValueError, match="not single-valued on the integration entities"):
+        fem.form(u * dm(1) + ufl.grad(u)[0] * dm)

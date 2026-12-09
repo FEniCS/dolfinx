@@ -19,7 +19,6 @@ from mpi4py import MPI
 import numpy as np
 import numpy.typing as npt
 
-import basix
 import ffcx
 import ufl.algorithms
 from dolfinx import cpp as _cpp
@@ -277,50 +276,72 @@ _ufl_to_dolfinx_domain = {
 }
 
 
-def _check_single_valued_on_ridges_and_peaks(form: ufl.Form) -> None:
-    """Reject ridge/peak integrals that evaluate multi-valued functions.
+def _check_single_valued_on_ridges_and_peaks(
+    form: ufl.Form, entity_maps: Sequence[_cpp.mesh.EntityMap]
+) -> None:
+    """Reject ridge/peak integrals that are not well defined.
 
-    Integration entities for ``dr``/``dp`` integrals computed from a
-    :class:`MeshTags <dolfinx.mesh.MeshTags>` or from no subdomain data
-    attach each ridge/peak to one arbitrary cell. Only a function
-    single-valued on the entity is then well defined, i.e. one in an
-    H1-conforming space (not L2, H(div), H(curl), ...), unless its mesh
-    cells are the ridges/peaks themselves.
+    Computed integration entities (no subdomain data, a
+    :class:`MeshTags <dolfinx.mesh.MeshTags>`, or the ``"everywhere"``
+    integral) pair each ridge/peak with the first cell attached to it.
+    The integrand must then be single-valued on the entity, see
+    :func:`ufl.algorithms.check_single_valued`. A submesh of the
+    integration domain with the same topological dimension may not hold
+    that cell, so any quantity on it is multi-valued.
 
-    Integrals whose subdomain data is an explicit list of ``(cell,
-    local_entity)`` pairs fix the cell and are not checked.
+    Explicit ``(cell, local_entity)`` integration entities with an
+    integer subdomain id fix the cell and are not checked.
 
     Args:
         form: UFL form to check.
+        entity_maps: Entity maps passed with the form.
 
     Raises:
-        ValueError: If a ridge/peak integral with automatically computed
-            integration entities has an argument or coefficient that is
-            not single-valued on the integration entities.
+        ValueError: If a ridge/peak integral over computed integration
+            entities has an integrand that is not single-valued on them.
     """
-    H1 = basix.SobolevSpace.H1
+    from dolfinx.mesh import _mesh_from_ufl_domain
+
     for integral_type, codim in (("ridge", 2), ("peak", 3)):
         for integral in form.integrals_by_type(integral_type):
-            if isinstance(integral.subdomain_data(), list):
+            # Explicit (cell, local_entity) pairs fix the cell. The
+            # "everywhere" integral uses computed entities even when
+            # explicit ones are given for other ids.
+            fixed_cells = (
+                isinstance(integral.subdomain_data(), list)
+                and integral.subdomain_id() != "everywhere"
+            )
+            if fixed_cells:
                 continue
-            entity_dim = integral.ufl_domain().topological_dimension - codim
-            integrand = integral.integrand()
-            functions = ufl.algorithms.extract_arguments(
-                integrand
-            ) + ufl.algorithms.extract_coefficients(integrand)
-            for f in functions:
-                space = f.ufl_function_space()
-                if space.ufl_domain().topological_dimension <= entity_dim:
+            domain = integral.ufl_domain()
+            tdim = domain.topological_dimension
+            topology = _mesh_from_ufl_domain(domain).topology._cpp_object
+            partial_domains = []
+            for d in ufl.domain.extract_domains(integral.integrand()):
+                if not isinstance(d, ufl.Mesh) or d == domain:
                     continue
-                sobolev_space = space.ufl_element().basix_sobolev_space
-                if basix.sobolev_spaces.intersection([sobolev_space, H1]) != H1:
-                    raise ValueError(
-                        f"{f} in a '{integral_type}' integral is not single-valued on "
-                        "the integration entities (its element is not H1-conforming). "
-                        "Use an H1-conforming space, or pass explicit (cell, "
-                        "local_entity) integration entities as subdomain data to fix "
-                        "the cell the function is evaluated in."
-                    )
+                # Cells of d map one-to-one to cells of the integration
+                # mesh
+                same_dim = d.topological_dimension == tdim
+                # d is a submesh of the integration mesh, so it may lack
+                # the cell an entity is paired with
+                d_topology = _mesh_from_ufl_domain(d).topology._cpp_object
+                is_submesh = any(
+                    emap.topology is topology and emap.sub_topology is d_topology
+                    for emap in entity_maps
+                )
+                if same_dim and is_submesh:
+                    partial_domains.append(d)
+            try:
+                ufl.algorithms.check_single_valued(
+                    integral.integrand(), tdim - codim, partial_domains
+                )
+            except ValueError as e:
+                raise ValueError(
+                    f"In a '{integral_type}' integral: {e} Pass explicit (cell, local_entity) "
+                    "integration entities as subdomain data, with an integer subdomain id, to "
+                    "fix the cell."
+                ) from None
 
 
 def mixed_topology_form(
@@ -369,6 +390,9 @@ def mixed_topology_form(
     for data in sd.get(domain).values():
         if not all(d is data[0] for d in data if d is not None):
             raise ValueError("Subdomain data must be the same for each integral type.")
+
+    for form in forms:
+        _check_single_valued_on_ridges_and_peaks(form, [])
 
     from dolfinx.mesh import _mesh_from_ufl_domain
 
@@ -522,7 +546,7 @@ def form(
             if not all(d is data[0] for d in data if d is not None):
                 raise ValueError("Subdomain data must be the same for each integral type.")
 
-        _check_single_valued_on_ridges_and_peaks(form)
+        _check_single_valued_on_ridges_and_peaks(form, _entity_maps)
 
         from dolfinx.mesh import _mesh_from_ufl_domain
 

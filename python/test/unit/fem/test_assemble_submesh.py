@@ -1241,3 +1241,30 @@ def test_mixed_dom_vertex_integral_vertex_submesh(cell_type, ghost_mode, dtype) 
     )
     np.testing.assert_allclose(b.array[:num_owned], u_ref.x.array[:num_owned], atol=tol)
     assert all_ok
+
+
+@pytest.mark.parametrize("measure", ["dr", "dp"])
+def test_ridge_peak_partial_submesh(measure):
+    """A function on a same-dimension submesh is multi-valued on parent ridges/peaks.
+
+    Computed integration entities pair an entity with its first cell,
+    which may lie outside the submesh, even for an H1 function. Over the
+    submesh's own entities, a function on the parent is single-valued.
+    """
+    msh = create_unit_cube(MPI.COMM_WORLD, 2, 2, 2)
+    tdim = msh.topology.dim
+    cells = locate_entities(msh, tdim, lambda x: x[0] >= 0.5 - 1e-12)
+    smsh, entity_map = create_submesh(msh, tdim, cells)[:2]
+
+    u = fem.Function(fem.functionspace(smsh, ("Lagrange", 1)))
+    with pytest.raises(ValueError, match="not single-valued on the integration entities"):
+        fem.form(u * ufl.Measure(measure, domain=msh), entity_maps=[entity_map])
+
+    w = fem.Function(fem.functionspace(msh, ("Lagrange", 1)))
+    w.x.array[:] = 1
+    u.x.array[:] = 1
+    value = fem.assemble_scalar(
+        fem.form(w * ufl.Measure(measure, domain=smsh), entity_maps=[entity_map])
+    )
+    reference = fem.assemble_scalar(fem.form(u * ufl.Measure(measure, domain=smsh)))
+    assert np.isclose(value, reference)

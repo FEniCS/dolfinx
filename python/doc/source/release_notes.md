@@ -164,6 +164,26 @@ dr = ufl.Measure("dr", domain=mesh, subdomain_data=[(1, entities.ravel())])
 J = g * dr(1)
 ```
 
+Without explicit pairs, the integrand must have the same value from every cell
+that shares a ridge or peak. DOLFINx then computes the integration entities and
+picks the cell itself, so {py:func}`dolfinx.fem.form` raises a `ValueError` for
+an integrand whose value depends on that choice. DOLFINx computes the entities
+when
+
+- no subdomain data is given,
+- the subdomain data is a {py:class}`MeshTags <dolfinx.mesh.MeshTags>`, or
+- the integral has no subdomain id, so it covers all entities.
+
+Four kinds of integrand depend on the cell:
+
+- discontinuous fields,
+- derivatives of continuous fields, such as `ufl.grad(u)`,
+- cell quantities, such as `ufl.CellDiameter`, and
+- functions on a submesh of the same dimension as the mesh, which may not
+  contain the picked cell.
+
+To integrate any of these, pass the `(cell, local entity)` pairs as shown above.
+
 ### Entity permutations are computed per dimension
 
 **Authors**: [Jørgen S. Dokken](https://github.com/jorgensd)
