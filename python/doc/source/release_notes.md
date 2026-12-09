@@ -7,399 +7,247 @@ opened 351 of them, and Dependabot opened the other eight.
 
 See the [full diff from v0.11.0 to v0.12.0](https://github.com/FEniCS/dolfinx/compare/v0.11.0...v0.12.0).
 
-### Partitioning and ordering parallel meshes
+### Experimental pip wheels
 
-A mesh can now be partitioned across MPI ranks along a Morton or Hilbert
-space-filling curve. A hybrid partitioner combines geometric and graph
-partitioning. For problems where cells have different assembly costs, pass
-`(partitioner, cell_weights)` to `mesh.create_mesh` to balance the work
-with PT-SCOTCH or ParMETIS.
+Test PyPI now carries development wheels of `fenics-dolfinx` for CPython 3.12 and later on Linux, macOS and Windows.
+The wheels include SuperLU_DIST for sparse direct solves and are built without PETSc.
+Follow the platform-specific instructions to install a compatible MPI runtime alongside the wheel.
+[Per-platform pip commands](https://github.com/FEniCS/dolfinx/blob/f867adaac6/README.md#pip-beta), [wheels on Test PyPI](https://test.pypi.org/project/fenics-dolfinx/), [#4248](https://github.com/FEniCS/dolfinx/pull/4248), [#4570](https://github.com/FEniCS/dolfinx/pull/4570), [#4652](https://github.com/FEniCS/dolfinx/pull/4652).
 
-Once cells have been distributed, DOLFINx uses reverse Cuthill–McKee ordering
-within each rank by default. Use `reorder_fn` to choose a geometric ordering
-or supply your own. The {doc}`partitioning demo <demos/demo_partition>`
-compares load imbalance and the number of facets cut by each partition.
-Graphs can also be partitioned directly from Python with `dolfinx.graph.partition`.
-[#4286](https://github.com/FEniCS/dolfinx/pull/4286), [#4439](https://github.com/FEniCS/dolfinx/pull/4439), [#4403](https://github.com/FEniCS/dolfinx/pull/4403), [#4474](https://github.com/FEniCS/dolfinx/pull/4474), [#4635](https://github.com/FEniCS/dolfinx/pull/4635).
+### Parallel mesh partitioning
+
+Meshes can be partitioned along a Morton or Hilbert curve, or with a hybrid geometric and graph partitioner.
+Pass `(partitioner, cell_weights)` to `mesh.create_mesh` to balance unequal per-cell work with PT-SCOTCH or ParMETIS.
+The {doc}`partitioning demo <demos/demo_partition>` compares load imbalance and the number of facets cut by each partition.
+Use `dolfinx.graph.partition` to partition a graph directly from Python.
+[#4439](https://github.com/FEniCS/dolfinx/pull/4439), [#4403](https://github.com/FEniCS/dolfinx/pull/4403), [#4635](https://github.com/FEniCS/dolfinx/pull/4635).
+
+### Local cell ordering
+
+After partitioning, DOLFINx orders each rank’s cells using reverse Cuthill–McKee by default.
+Pass `reorder_fn` to `mesh.create_mesh` to select a space-filling curve or your own ordering.
+An identity callback preserves the local input order.
+[#4286](https://github.com/FEniCS/dolfinx/pull/4286), [#4473](https://github.com/FEniCS/dolfinx/pull/4473), [#4474](https://github.com/FEniCS/dolfinx/pull/4474).
 
 ### Domain decomposition with PETSc
 
-DOLFINx can assemble a PETSc `MATIS` operator, which stores one local matrix
-per MPI rank. This allows PETSc's balancing domain decomposition by
-constraints (BDDC) preconditioner to act on the subdomains. Create the mesh
-with `GhostMode.none` and request matrix kind `"is"`. The discrete gradient
-and curl now use the sparsity of the operator on each mesh entity, which
-matters for preconditioners that use the connectivity encoded in the matrix.
-
-The {doc}`domain decomposition demo <demos/demo_dd-solvers>` shows how to
-supply rigid body modes for elasticity and a discrete gradient for an H(curl)
-problem. It also demonstrates overlapping Schwarz with PETSc's HPDDM
-preconditioner. The {doc}`mixed Poisson demo <demos/demo_mixed-poisson>`
-uses BDDC for a coupled flux–pressure system.
+Request matrix kind `"is"` on a mesh with `GhostMode.none` to assemble a PETSc `MATIS` operator for BDDC preconditioning.
+The {doc}`domain decomposition demo <demos/demo_dd-solvers>` shows how to supply rigid body modes for elasticity and a discrete gradient for an H(curl) problem.
+The {doc}`mixed Poisson demo <demos/demo_mixed-poisson>` applies BDDC to a coupled flux–pressure system.
 [#4580](https://github.com/FEniCS/dolfinx/pull/4580), [#4591](https://github.com/FEniCS/dolfinx/pull/4591), [#4605](https://github.com/FEniCS/dolfinx/pull/4605).
 
-### Higher-order Gmsh meshes and VTKHDF round trips
+### Higher-order Gmsh meshes
 
-The Gmsh reader now imports complete Lagrange cells across a wider range
-of orders. The tested ranges are degrees 1–10 for intervals, triangles,
-quadrilaterals and tetrahedra, 1–9 for hexahedra and prisms, and 1–8 for
-pyramids. These ranges apply to the cells themselves. Facet tags on prism
-and pyramid meshes are still unsupported. [#4617](https://github.com/FEniCS/dolfinx/pull/4617), [#4711](https://github.com/FEniCS/dolfinx/pull/4711).
+The Gmsh reader now imports complete Lagrange intervals, triangles, quadrilaterals and tetrahedra through degree 10.
+The tested range extends through degree 9 for hexahedra and prisms and degree 8 for pyramids.
+Facet tags on prism and pyramid meshes remain unsupported.
+[#4617](https://github.com/FEniCS/dolfinx/pull/4617), [#4711](https://github.com/FEniCS/dolfinx/pull/4711).
+
+### VTKHDF mesh round trips
 
 VTKHDF preserves single- and double-precision coordinates on write.
-Linear and quadratic prisms and quadratic serendipity quadrilaterals and
-hexahedra can be written and read back with their coordinate element.
-VTK output and plotting support linear pyramids. The complete quadratic
-Lagrange pyramid has no corresponding VTK cell type.
+Linear and quadratic prisms now round-trip with their coordinate element.
+The same holds for quadratic serendipity quadrilaterals and hexahedra.
 [#4613](https://github.com/FEniCS/dolfinx/pull/4613), [#4616](https://github.com/FEniCS/dolfinx/pull/4616), [#4623](https://github.com/FEniCS/dolfinx/pull/4623), [#4630](https://github.com/FEniCS/dolfinx/pull/4630), [#4670](https://github.com/FEniCS/dolfinx/pull/4670).
 
-### Finite elements and orientation on surfaces
+### H(div) spaces on manifolds
 
 **Authors**: [Jørgen S. Dokken](https://github.com/jorgensd)
 
-#### H(div) spaces on manifolds
+Raviart–Thomas and Brezzi–Douglas–Marini spaces and their quadrilateral counterparts now work on surfaces, including a {doc}`Möbius strip <demos/demo_mobius>`.
+Call `mesh.topology.create_facet_orientations()` before creating the space so adjacent cells agree on the sign of shared facet degrees of freedom.
+Recomputing the orientations later invalidates existing function data on those spaces.
+[#4574](https://github.com/FEniCS/dolfinx/pull/4574), [#4625](https://github.com/FEniCS/dolfinx/pull/4625).
 
-Raviart-Thomas, Brezzi-Douglas-Marini and their quadrilateral counterparts
-(RTCF, BDMCF) now work on manifolds, such as a surface in 3D, including
-surfaces that cannot be oriented, such as a Möbius strip. These elements are
-mapped by the contravariant Piola map. On a manifold its Jacobian is not
-square, so it cannot give a cell an orientation. The normal of each cell then
-follows the order of its vertices, and the space is conforming only if the two
-cells of every facet agree on it. Previously, cells with opposite normals gave
-silently wrong results ([\#4571](https://github.com/FEniCS/dolfinx/issues/4571)).
+### Consistent surface normals
 
-The fix is stored on the topology, one facet at a time:
+**Authors**: [Jørgen S. Dokken](https://github.com/jorgensd)
 
-- {py:meth}`Topology.create_facet_orientations
-  <dolfinx.mesh.Topology.create_facet_orientations>` negates, on each facet
-  whose two cells disagree, the degrees-of-freedom of one of them. It needs
-  no consistent orientation of the whole surface, and no ghost cells. It
-  raises an error for an edge shared by more than two cells (e.g. a T-joint).
-- {py:meth}`Topology.facet_orientations
-  <dolfinx.mesh.Topology.facet_orientations>` returns the sign on each facet
-  of each cell, and {py:meth}`Topology.has_facet_orientations
-  <dolfinx.mesh.Topology.has_facet_orientations>` whether they have been
-  computed.
-
-Which cell of a facet carries the sign depends on the partitioning; the field
-does not. Lagrange and Nédélec spaces do not need the signs. The mixed
-Poisson demo on the sphere is {doc}`demos/demo_manifold`;
-{doc}`demos/demo_mobius` and {doc}`demos/demo_mobius_eikonal` solve problems
-on a Möbius strip, and {doc}`demos/demo_branching_manifold` on a T-joint, with
-one space per branch coupled by a Lagrange multiplier.
-
-Creating an H(div) space on a manifold now raises a `RuntimeError` until
-`mesh.topology.create_facet_orientations()` has been called. Calling it after
-creating such spaces invalidates existing {py:class}`dolfinx.fem.Function`
-data on them.
-In C++, `FiniteElement::depends_on_cell_orientation` is renamed
-`FiniteElement::depends_on_facet_orientations`.
-
-
-#### Consistent cell normals on orientable surfaces
-
-{py:func}`dolfinx.mesh.compute_cell_orientations` returns, for each cell of
-an orientable surface, the sign, `1` or `-1`, that makes the normals of all cells
-agree. Nothing is stored on the topology. Multiplying
-{py:class}`ufl.CellNormal` by these signs, through a piecewise constant
-function, gives a consistent normal, as needed for the surface curl
-`dot(n, curl(w))` in vorticity formulations.
-{doc}`demos/demo_manifold_vorticity` solves mixed Poisson on the sphere with a
-rotated Nédélec flux and reproduces the Raviart-Thomas solution.
+`mesh.compute_cell_orientations` returns one sign per cell of an orientable surface.
+Multiply `ufl.CellNormal` by these signs, stored in a piecewise constant function, to obtain a consistent normal.
+The {doc}`vorticity demo <demos/demo_manifold_vorticity>` uses it to compute a surface curl on the sphere.
+[#4668](https://github.com/FEniCS/dolfinx/pull/4668).
 
 ### Cell marking for adaptive refinement
 
-Use `mesh.mark_equidistribution(values, index_map, theta)` to mark cells
-from squared error indicators. It selects entries greater than
-`theta**2 * mean(values)`, where the mean is taken over all owned entries
-across ranks. The existing `mesh.mark_maximum` now takes the same arguments
-and uses `theta * max(values)` as its threshold. Both return local indices
-and can mark ghost entries. Update ghost values before calling either
-function. [#4476](https://github.com/FEniCS/dolfinx/pull/4476), [#4187](https://github.com/FEniCS/dolfinx/pull/4187).
+`mesh.mark_equidistribution` selects squared error indicators above `theta**2` times their global mean.
+`mesh.mark_maximum` uses the same `(values, index_map, theta)` arguments and compares against `theta` times the global maximum.
+Both compute thresholds from owned entries and return local indices, so update ghost values before marking.
+[#4476](https://github.com/FEniCS/dolfinx/pull/4476), [#4187](https://github.com/FEniCS/dolfinx/pull/4187).
 
 ### Discontinuous mesh geometry
 
-Cells can now have independent coordinate degrees of freedom while retaining
-the original mesh topology. For example, to move the cells of an existing
-mesh independently, create a coordinate element with `discontinuous=True`
-and pass it to `fem.interpolate_geometry`. Forms can be assembled on the
-resulting mesh. A shared facet can then have two geometric realizations,
-one from each incident cell. [#4544](https://github.com/FEniCS/dolfinx/pull/4544).
+Cells can now move independently while sharing the original mesh topology.
+Create a coordinate element with `discontinuous=True` and pass it to `fem.interpolate_geometry`.
+Forms can be assembled on the resulting mesh even when neighbouring cells give their shared facet different coordinates.
+[#4544](https://github.com/FEniCS/dolfinx/pull/4544).
 
-### Expressions on ridges and peaks
+### Expressions and forms on lower-dimensional entities
 
 **Authors**: [Jørgen S. Dokken](https://github.com/jorgensd)
 
-{py:class}`dolfinx.fem.Expression` may now be evaluated on the ridges and peaks of a mesh, i.e.
-its codimension-2 and codimension-3 entities, by giving evaluation points on the reference cell
-of the entity: the reference interval for the edges of a 3D mesh, and a points array with zero
-columns for the vertices of a 2D (ridges) or 3D (peaks) mesh. As for facets, the entities are passed to
-{py:func}`dolfinx.fem.Expression.eval` as `(cell, local entity index)` pairs, and a coefficient
-may live on a submesh of the entities being evaluated over.
+`fem.Expression.eval` can now evaluate on ridges and peaks using `(cell, local entity index)` pairs and points on the reference entity.
+The new `entity_dim` and `num_points` properties describe the evaluation domain and point count.
+Forms integrated over ridges with `ufl.dR` can also take an argument or coefficient defined on a codimension-two submesh.
+[#4562](https://github.com/FEniCS/dolfinx/pull/4562), [#4501](https://github.com/FEniCS/dolfinx/pull/4501).
 
-{py:class}`dolfinx.fem.Expression` also gained `entity_dim` and `num_points` properties: the
-topological dimension of the entities the Expression is evaluated on, and the number of
-evaluation points.
-
-In C++, `fem::pack_coefficients` for a list of coefficients takes the topology of the entities
-instead of their mesh, and the dimension of the entities as a new argument, e.g.
-`Expression::entity_dim()`. A coefficient or argument on another mesh must live on the
-entities being evaluated over; evaluating an Expression on entities of another dimension
-now raises `std::invalid_argument` (`ValueError` in Python).
-
-### Assembly over ridges with data on a codimension-2 submesh
-
-**Authors**: [Jørgen S. Dokken](https://github.com/jorgensd)
-
-A form integrated over the ridges of a mesh (`ufl.dR`) may now have an
-argument or coefficient on a codimension-2 submesh, in the same way that a
-facet integral may have one on a codimension-1 submesh.
-
-Vertex integrals with data on another mesh remain unsupported and now raise a
-message naming the types that are supported.
-
-### Interpolating symmetric tensor fields
+### Symmetric tensor interpolation
 
 **Authors**: [Garth N. Wells](https://github.com/garth-wells) and [Paul T. Kühner](https://github.com/schnellerhase)
 
-`Function.interpolate` can now transfer a tensor field directly between
-a blocked symmetric space and a full tensor representation, including
-Regge and Hellan–Herrmann–Johnson elements. Interpolation into a symmetric
-space expects symmetric input. To take the symmetric part of a general
-tensor, symmetrize it explicitly first.
-[#4593](https://github.com/FEniCS/dolfinx/pull/4593), [#4644](https://github.com/FEniCS/dolfinx/pull/4644).
+`Function.interpolate` now transfers fields directly between blocked symmetric and full tensor representations, including Regge and Hellan–Herrmann–Johnson elements.
+A Python or C++ callable may supply just the lower triangle in row order, giving six components for a symmetric 3 × 3 tensor.
+Full tensor input is still accepted and should be symmetric when interpolating into a symmetric space.
+[#4593](https://github.com/FEniCS/dolfinx/pull/4593), [#4644](https://github.com/FEniCS/dolfinx/pull/4644), [#4680](https://github.com/FEniCS/dolfinx/pull/4680).
 
-A callable interpolated into a symmetric rank-2 tensor space
-(`symmetry=True`) may now return only the `d * (d + 1) / 2` components the
-space stores, the lower triangle row by row, instead of all `d * d`
-components of the `(d, d)` tensor. For a `(3, 3)` tensor that is 6 rows
-ordered `(0, 0), (1, 0), (1, 1), (2, 0), (2, 1), (2, 2)`. Returning all
-`d * d` components still works. The same applies to `fem::interpolate` and
-`Function::interpolate` with a callable in C++
-([\#3159](https://github.com/FEniCS/dolfinx/issues/3159)).
+### Interpolation on partially overlapping meshes
 
-### Interpolation between nonmatching meshes
-
-When the source and target meshes overlap only partially, pass
-`allow_extrapolation=False` to `fem.create_interpolation_data` to leave
-target points outside the source mesh unowned. The default continues to
-assign such a point to the closest candidate cell found by the search.
+`fem.create_interpolation_data` now accepts `allow_extrapolation`.
+Set it to `False` to leave target points outside the source mesh unowned.
+The default assigns such a point to the closest candidate cell found by the search.
 [#4453](https://github.com/FEniCS/dolfinx/pull/4453).
 
-### Component access for Real spaces
+### Components of Real spaces
 
-For a vector- or tensor-valued Real space, `V.sub(i)` now extracts the
-component with flattened index `i`. For example, a vector of global
-Lagrange multipliers can be addressed one multiplier at a time.
+`V.sub(i)` now extracts one component of a vector- or tensor-valued Real space.
+Tensor components use a single flattened index.
+This lets applications address individual global Lagrange multipliers in a blocked space.
 [#4260](https://github.com/FEniCS/dolfinx/pull/4260).
 
 ### Nonlinear solves with PETSc SNES
 
-**Authors**: [Jack Hale](https://github.com/jhale), [Ottar Hellan](https://github.com/ottarph), and [Garth N. Wells](https://github.com/garth-wells)
+**Authors**: [Jack Hale](https://github.com/jhale) and [Ottar Hellan](https://github.com/ottarph)
 
-C++ users now have a `nls::petsc::SNESSolver` class that adapts C++ callables
-to the PETSc SNES callback interface and handles PETSc memory management,
-approximately following the design of
-{py:class}`dolfinx.fem.petsc.NonlinearProblem` on the Python side. The C++
-hyperelasticity demo has a full example of use.
+The deprecated Newton solver has been removed from both interfaces.
+C++ users can pass residual and Jacobian callbacks to `nls::petsc::SNESSolver`, as in the hyperelasticity demo.
+In Python, `fem.petsc.NonlinearProblem.set_update` registers a callback before each nonlinear iteration, and nested problems support field-split preconditioning with the Jacobian itself.
+[#4433](https://github.com/FEniCS/dolfinx/pull/4433), [#4462](https://github.com/FEniCS/dolfinx/pull/4462), [#4689](https://github.com/FEniCS/dolfinx/pull/4689).
 
-Python users should use {py:class}`dolfinx.fem.petsc.NonlinearProblem`, which
-works with petsc4py's SNES interface directly. Its `set_update` method accepts
-a callback that runs before each nonlinear iteration. Nested systems supply
-their field index sets to PETSc for field-split preconditioning even when the
-Jacobian also serves as the preconditioning matrix.
-[#4433](https://github.com/FEniCS/dolfinx/pull/4433), [#4689](https://github.com/FEniCS/dolfinx/pull/4689).
+### Snap-through buckling demo
 
-The {doc}`snap-through buckling demo <demos/demo_snap-through>` uses PETSc's
-arc-length solver to follow a hyperelastic arch through a limit point and
-plot the load–displacement curve. [#4615](https://github.com/FEniCS/dolfinx/pull/4615).
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
 
-The `NewtonSolver` and `NewtonSolverNonlinearProblem` classes, deprecated in
-v0.10.0 in favor of {py:class}`dolfinx.fem.petsc.NonlinearProblem` for Python
-users, have now been removed from both interfaces. As `NewtonSolver` was the
-only member of the `dolfinx.nls` module, the module has been removed.
+The {doc}`snap-through demo <demos/demo_snap-through>` follows a shallow hyperelastic arch as it buckles under pressure.
+It uses PETSc’s arc-length solver to trace the equilibrium path through a limit point.
+The example plots the load–displacement curve and the corresponding deformed shapes.
+[#4615](https://github.com/FEniCS/dolfinx/pull/4615).
 
-### Blocked sparse matrices and SuperLU_DIST
+### Blocked sparse matrices
 
-`la.MatrixCSR.matmul` now multiplies matrices with matching square block
-sizes, as arise in vector-valued problems. After final assembly and the
-last reverse scatter, `A.eliminate_zeros()` removes all-zero blocks in
-place. With a tolerance, it drops a block if every entry has magnitude at
-most that tolerance. This ends further assembly into the matrix.
+`la.MatrixCSR.matmul` now multiplies matrices with matching square block sizes.
+After the final reverse scatter, `A.eliminate_zeros()` removes all-zero blocks and ends further assembly into the matrix.
+Pass a tolerance to drop blocks in which every entry has magnitude at most that value.
 [#4411](https://github.com/FEniCS/dolfinx/pull/4411), [#4647](https://github.com/FEniCS/dolfinx/pull/4647).
 
-SuperLU_DIST now accepts blocked input matrices, including matrices with
-different row and column block sizes. The solver uses ParMETIS column
-ordering and parallel symbolic factorization by default. The latter can
-be controlled with the `ParSymbFact` option.
+### SuperLU_DIST
+
+SuperLU_DIST now accepts blocked matrices, including different row and column block sizes.
+The default column ordering is ParMETIS.
+Parallel symbolic factorization is enabled by default and can be controlled with `ParSymbFact`.
 [#4252](https://github.com/FEniCS/dolfinx/pull/4252), [#4665](https://github.com/FEniCS/dolfinx/pull/4665).
 
-### Mesh construction and repeated assembly
+### Threaded mesh construction
 
-Mesh construction uses threaded topology and permutation routines and
-more efficient sorting for large meshes. Pass `num_threads` to
-`XDMFFile.read_mesh` or `dolfinx.io.vtkhdf.read_mesh` to set the number
-of threads used to build the mesh during import.
+Mesh construction uses threaded topology and permutation routines and more efficient sorting for large meshes.
+Both `XDMFFile.read_mesh` and `dolfinx.io.vtkhdf.read_mesh` now accept `num_threads`.
+Set it to the number of threads per MPI rank to use when building the imported mesh.
 [#4302](https://github.com/FEniCS/dolfinx/pull/4302), [#4319](https://github.com/FEniCS/dolfinx/pull/4319), [#4396](https://github.com/FEniCS/dolfinx/pull/4396), [#4527](https://github.com/FEniCS/dolfinx/pull/4527).
 
-Matrix and vector assembly reuse scratch storage inside cell loops.
-Assembling a PETSc matrix also avoids redundant index translations when
-the row and column maps coincide. In a P1 Poisson benchmark on a tetrahedral
-mesh of a cube with 64 subdivisions per side, this reduced matrix reassembly
-time from 265 ms to 206 ms.
-[#3915](https://github.com/FEniCS/dolfinx/pull/3915), [#4376](https://github.com/FEniCS/dolfinx/pull/4376), [#4438](https://github.com/FEniCS/dolfinx/pull/4438), [benchmark in #4549](https://github.com/FEniCS/dolfinx/pull/4549).
+### Faster repeated assembly
 
-PETSc `LinearProblem` and `NonlinearProblem` cache which degrees of
-freedom are constrained. For time-dependent Dirichlet data, update the
-boundary values in place. They are read on each solve or nonlinear step.
-If the set of constraints changes, assigning `problem.bcs = new_bcs`
-rebuilds the cached data. [#4583](https://github.com/FEniCS/dolfinx/pull/4583), [#4589](https://github.com/FEniCS/dolfinx/pull/4589).
+Matrix and vector assembly now reuse scratch storage inside cell loops.
+PETSc matrix assembly also skips redundant index translations when row and column maps coincide.
+In a P1 Poisson benchmark on a tetrahedral mesh with 64 subdivisions per side, this reduced matrix reassembly time from 265 ms to 206 ms.
+[#3915](https://github.com/FEniCS/dolfinx/pull/3915), [#4376](https://github.com/FEniCS/dolfinx/pull/4376), [#4438](https://github.com/FEniCS/dolfinx/pull/4438), [#4549](https://github.com/FEniCS/dolfinx/pull/4549).
 
-### Sharing ghost communication between distributed vectors
+### Updating Dirichlet conditions
 
-Vectors with the same parallel layout can share a communication plan
-through `la.vector(index_map, scatterer=...)`. For applications that can
-compute while ghost values are in flight, `common.Scatterer` exposes
-forward and reverse begin/end operations with an mpi4py request and
-caller-supplied buffers. The layout is accessible through the Python
-`common.IndexMap` class. [#4487](https://github.com/FEniCS/dolfinx/pull/4487), [#4489](https://github.com/FEniCS/dolfinx/pull/4489), [#4496](https://github.com/FEniCS/dolfinx/pull/4496).
+PETSc `LinearProblem` and `NonlinearProblem` cache the constrained degrees of freedom.
+For time-dependent data, update the boundary values in place before the next solve or nonlinear step.
+Assign `problem.bcs = new_bcs` when the set of constraints changes.
+[#4583](https://github.com/FEniCS/dolfinx/pull/4583), [#4589](https://github.com/FEniCS/dolfinx/pull/4589).
 
-### Python type information and input errors
+### Ghost exchange for distributed vectors
 
-The Python package now ships type stubs for the compiled bindings.
-Type annotations and overloads describe results
-such as the single form or nested list of forms returned by `fem.form`,
-so editors and type checkers can follow calls through the Python API.
+Vectors with the same `common.IndexMap` can reuse a communication plan through the `scatterer` argument to `la.vector`.
+`common.Scatterer` exposes begin and end operations for forward and reverse exchange.
+Start the exchange, compute using owned values, then complete the exchange before reading the receive buffer.
+[#4487](https://github.com/FEniCS/dolfinx/pull/4487), [#4489](https://github.com/FEniCS/dolfinx/pull/4489), [#4496](https://github.com/FEniCS/dolfinx/pull/4496).
+
+### Python type hints
+
+The Python package ships type stubs for its compiled bindings.
+Overloads describe how return types depend on the input.
+For example, a type checker can now distinguish a single `fem.form` result from a nested list of forms.
 [#4342](https://github.com/FEniCS/dolfinx/pull/4342), [#4383](https://github.com/FEniCS/dolfinx/pull/4383), [#4419](https://github.com/FEniCS/dolfinx/pull/4419).
 
-Python callers now get more specific exceptions for invalid input. For
-example, a mismatch between mesh and element precision raises `ValueError`,
-and an invalid subelement index raises `IndexError`. Applications that
-catch errors from these calls should update their exception handlers.
-[#4443](https://github.com/FEniCS/dolfinx/pull/4443), [#4628](https://github.com/FEniCS/dolfinx/pull/4628).
+### Exception types in Python and C++
 
-### Using DOLFINx from C++
+Code that catches `RuntimeError` for invalid input may need a more specific handler.
+A wrong output shape for `Expression.eval` raises `ValueError`, and an out-of-range subspace index raises `IndexError`.
+In C++ catch `std::invalid_argument` for invalid arguments and `std::out_of_range` for out-of-range indices.
+Python raises `TypeError` for an unsupported mesh coordinate dtype and `KeyError` for a missing coefficient or constant in `fem.create_form`.
+[#4443](https://github.com/FEniCS/dolfinx/pull/4443), [#4519](https://github.com/FEniCS/dolfinx/pull/4519), [#4628](https://github.com/FEniCS/dolfinx/pull/4628).
 
-- CMake projects can link against `dolfinx::dolfinx` after
-  `find_package(DOLFINX REQUIRED)`. When PETSc or SLEPc is installed with
-  pip, CMake can discover it through the Python interpreter, including
-  when building an application against an installed DOLFINx.
-  [#4274](https://github.com/FEniCS/dolfinx/pull/4274), [#4469](https://github.com/FEniCS/dolfinx/pull/4469).
-- The PETSc linear and nonlinear solver wrappers and the SLEPc eigensolver
-  now return the convergence reason from `solve()`. Applications can
-  distinguish convergence from divergence at the call site.
-  [#4448](https://github.com/FEniCS/dolfinx/pull/4448).
-- The custom cell kernel demo compares standard form assembly with direct
-  calls to handwritten and FFCx-generated kernels. It shows how to make
-  the kernel visible to the compiler for inlining in the cell loop.
-  [#4473](https://github.com/FEniCS/dolfinx/pull/4473), [#4553](https://github.com/FEniCS/dolfinx/pull/4553).
-- C++ applications using spdlog can configure DOLFINx messages separately
-  through the named `dolfinx` logger, available as `dolfinx::logger()`
-  after logging is initialized.
-  [#4650](https://github.com/FEniCS/dolfinx/pull/4650).
+### Linking C++ applications
 
-### HDF5 is now an optional dependency
+CMake projects can link against `dolfinx::dolfinx` after `find_package(DOLFINX REQUIRED)`.
+CMake can now ask the Python interpreter to locate pip-installed PETSc and SLEPc.
+Set `PETSC_DIR` or `SLEPC_DIR` to select a specific installation.
+[#4274](https://github.com/FEniCS/dolfinx/pull/4274), [#4469](https://github.com/FEniCS/dolfinx/pull/4469).
+
+### C++ solver convergence
+
+The PETSc linear and nonlinear wrappers and the SLEPc eigensolver now return their convergence reason from `solve()`.
+Check the return value at the call site to detect divergence.
+The returned PETSc or SLEPc enum identifies the stopping criterion.
+[#4448](https://github.com/FEniCS/dolfinx/pull/4448).
+
+### Custom cell kernels in C++
+
+The custom kernel demo compares standard form assembly with direct calls to cell kernels.
+It assembles the same operator with handwritten and FFCx-generated kernels.
+The direct variants expose the kernel body to the compiler for inlining in the cell loop.
+[#4473](https://github.com/FEniCS/dolfinx/pull/4473), [#4553](https://github.com/FEniCS/dolfinx/pull/4553).
+
+### C++ logging
+
+DOLFINx now sends library messages to an spdlog logger named `dolfinx`.
+Call `dolfinx::init_logging` to initialize it and `dolfinx::logger()` to access it.
+Applications can set its verbosity independently of their own loggers.
+[#4650](https://github.com/FEniCS/dolfinx/pull/4650).
+
+### Optional HDF5 support
 
 **Authors**: [Paul T. Kühner](https://github.com/schnellerhase)
 
-HDF5 is no longer required to build DOLFINx. It is found and used by
-default, and can be required or disabled with the CMake switch
-`DOLFINX_ENABLE_HDF5` (`AUTO`, `ON` or `OFF`), like the other optional
-packages. Without HDF5, `dolfinx::io::XDMFFile`, `dolfinx::io::VTKHDF`
-and `dolfinx::io::hdf5` are not compiled (the `HAS_HDF5` macro is not
-defined), and `dolfinx.io.XDMFFile` and `dolfinx.io.vtkhdf` are not
-available from Python. `dolfinx.has_hdf5` reports whether the build has
-HDF5, and the Python tests that need it carry the `hdf5` pytest marker
-and can be deselected with `-m "not hdf5"`.
+CMake detects HDF5 by default, and `DOLFINX_ENABLE_HDF5=ON` or `OFF` explicitly requires or disables it.
+XDMF and VTKHDF I/O require an HDF5-enabled build.
+Python applications can check `dolfinx.has_hdf5` before using either format.
+[#4727](https://github.com/FEniCS/dolfinx/pull/4727).
 
-### Entity permutations are computed per dimension
+### Entity permutations by dimension
 
 **Authors**: [Jørgen S. Dokken](https://github.com/jorgensd)
 
-Permutations of a cell's sub-entities are now computed for one entity
-dimension at a time, rather than for every dimension at once.
+Use `topology.create_entity_permutations(dim)` and `get_entity_permutations(dim)` for a single entity dimension, including `tdim - 1` for facets.
+Call `create_cell_permutations()` before `get_cell_permutation_info()` when you need packed cell orientations.
+Both computations now work directly from cell vertices, so call `create_entities(dim)` explicitly if later code needs those entities.
+[#3904](https://github.com/FEniCS/dolfinx/pull/3904), [#4620](https://github.com/FEniCS/dolfinx/pull/4620).
 
-The single `create_entity_permutations()` call has been split in two, along
-the line of what the two kinds of permutation data are for:
+### Transferring mesh tags to a submesh
 
-- {py:meth}`Topology.create_entity_permutations
-  <dolfinx.mesh.Topology.create_entity_permutations>` now takes a `dim`
-  argument, matching {py:meth}`Topology.create_entities
-  <dolfinx.mesh.Topology.create_entities>`, and computes only that dimension.
-  These permutations are passed to FFCx kernels as `quadrature_permutation`,
-  so that cells sharing an entity agree on the order of the quadrature points
-  on it. Which dimension is needed follows from the integral, not from the
-  element: an interior facet integral needs `tdim - 1`, a ridge integral
-  `tdim - 2`. Vertices have no orientation, so `dim` 0 gives an empty array.
-- {py:meth}`Topology.create_cell_permutations
-  <dolfinx.mesh.Topology.create_cell_permutations>` computes the packed
-  per-cell permutation info, previously a side effect of
-  `create_entity_permutations()`. It describes the orientation of all of a
-  cell's sub-entities at once, and is required by elements whose DOF
-  transformations are not the identity: applied once to the dofmap when it is
-  built where those transformations are permutations (higher-order Lagrange),
-  and to the element tensor on each cell at assembly time where they are not
-  (N1curl, Raviart-Thomas).
+The last two arguments to `mesh.transfer_meshtags_to_submesh` have swapped order.
+Pass `cell_to_parent` first and `vertex_to_parent` second.
+This matches the order of the maps returned by `mesh.create_submesh`.
+[#4518](https://github.com/FEniCS/dolfinx/pull/4518).
 
-Code that called `create_entity_permutations()` in order to use
-{py:meth}`Topology.get_cell_permutation_info
-<dolfinx.mesh.Topology.get_cell_permutation_info>` should now call
-`create_cell_permutations()`.
+### Loading PETSc symbols from Python
 
-Both are now computed from the global indices of a cell's own vertices, so
-neither creates mesh entities and neither is collective. The permutations of
-one dimension are unpacked from the packed cell info, which covers every
-dimension that has an orientation. `create_cell_permutations()` previously
-created every entity of dimension below the cell dimension, and
-`create_entity_permutations(dim)` created the entities of dimension `dim`;
-code that relied on either side effect should call
-{py:meth}`Topology.create_entities <dolfinx.mesh.Topology.create_entities>`
-itself. A form integrated over facets or ridges still creates the entities it
-integrates over.
-
-`get_cell_permutation_info()` now raises if `create_cell_permutations()` has
-not been called, including on a rank that holds no cells, where it previously
-returned an empty array.
-
-`Topology.get_facet_permutations` has been removed. Use the new
-{py:meth}`Topology.get_entity_permutations
-<dolfinx.mesh.Topology.get_entity_permutations>`, which takes the entity
-dimension, after calling `create_entity_permutations(dim)` for it:
-`get_facet_permutations()` becomes `get_entity_permutations(tdim - 1)`.
-
-
-In C++, `mesh::compute_entity_permutations` now takes an entity dimension and
-returns only that dimension's permutations, the cell permutation info is
-returned by the new `mesh::compute_cell_permutations`, and
-`Topology::get_facet_permutations` has been removed in favour of
-`Topology::get_entity_permutations(dim)`.
-`mesh::compute_cell_permutations` requires only the cell-to-vertex
-connectivity and the vertex index map. `mesh::compute_entity_permutations`
-still measures the entities of a dimension against the cells incident to them,
-and so still requires those entities, but `Topology` no longer uses it.
-
-### `transfer_meshtags_to_submesh` argument order change
-
-{py:func}`dolfinx.mesh.transfer_meshtags_to_submesh` now takes its
-`cell_map`/`vertex_map` arguments in that order (previously
-`vertex_map`/`cell_map`), matching the `(entity_map, vertex_map)` order
-{py:func}`dolfinx.mesh.create_submesh` returns them in.
-
-### Removal of `get_petsc_lib()`
-
-`dolfinx.fem.petsc.get_petsc_lib()` has been removed. On Linux and macOS,
-code that used it to load PETSc C symbols can pass `petsc4py.PETSc.__file__`
-to the library loader. The petsc4py extension is linked to PETSc, so the
-loader can resolve symbols from that dependency.
-
-```python
-from ctypes import CDLL
-
-from petsc4py import PETSc
-
-petsc = CDLL(PETSc.__file__)
-MatSetValuesLocal = petsc.MatSetValuesLocal
-```
+`dolfinx.fem.petsc.get_petsc_lib()` has been removed.
+On Linux and macOS, use `ctypes.CDLL(petsc4py.PETSc.__file__)` after importing `petsc4py.PETSc`.
+The dynamic loader can resolve PETSc symbols through the extension’s linked library.
+[#4735](https://github.com/FEniCS/dolfinx/pull/4735).
 
 ## v0.11.0
 
