@@ -8,7 +8,7 @@ See the [full diff from v0.11.0 to v0.12.0](https://github.com/FEniCS/dolfinx/co
 
 ### Experimental pip wheels
 
-**Authors**: [Jack Hale](https://github.com/jhale) and [Garth N. Wells](https://github.com/garth-wells)
+**Authors**: [Jack S. Hale](https://github.com/jhale) and [Garth N. Wells](https://github.com/garth-wells)
 
 Test PyPI now carries development wheels of `fenics-dolfinx` for CPython 3.12 and later on Linux, macOS and Windows.
 The wheels include SuperLU_DIST for sparse direct solves and are built without PETSc.
@@ -72,7 +72,7 @@ Recomputing the orientations later invalidates existing function data on those s
 
 ### Consistent surface normals
 
-**Authors**: [Jørgen S. Dokken](https://github.com/jorgensd) and [Jack Hale](https://github.com/jhale)
+**Authors**: [Jørgen S. Dokken](https://github.com/jorgensd) and [Jack S. Hale](https://github.com/jhale)
 
 `mesh.compute_cell_orientations` returns one sign per cell of an orientable surface.
 Multiply `ufl.CellNormal` by these signs, stored in a piecewise constant function, to obtain a consistent normal.
@@ -81,7 +81,7 @@ The {doc}`vorticity demo <demos/demo_manifold_vorticity>` uses it to compute a s
 
 ### Cell marking for adaptive refinement
 
-**Authors**: [Paul T. Kühner](https://github.com/schnellerhase) and [Jack Hale](https://github.com/jhale)
+**Authors**: [Paul T. Kühner](https://github.com/schnellerhase) and [Jack S. Hale](https://github.com/jhale)
 
 `mesh.mark_equidistribution` selects squared error indicators above `theta**2` times their global mean.
 `mesh.mark_maximum` uses the same `(values, index_map, theta)` arguments and compares against `theta` times the global maximum.
@@ -135,7 +135,7 @@ This lets applications address individual global Lagrange multipliers in a block
 
 ### Nonlinear solves with PETSc SNES
 
-**Authors**: [Jack Hale](https://github.com/jhale), [Ottar Hellan](https://github.com/ottarph), and [Jørgen S. Dokken](https://github.com/jorgensd)
+**Authors**: [Jack S. Hale](https://github.com/jhale), [Ottar Hellan](https://github.com/ottarph), and [Jørgen S. Dokken](https://github.com/jorgensd)
 
 The deprecated Newton solver has been removed from both interfaces.
 C++ users can pass residual and Jacobian callbacks to `nls::petsc::SNESSolver`, as in the hyperelasticity demo.
@@ -162,7 +162,7 @@ Pass a tolerance to drop blocks in which every entry has magnitude at most that 
 
 ### SuperLU_DIST
 
-**Authors**: [Jack Hale](https://github.com/jhale)
+**Authors**: [Jack S. Hale](https://github.com/jhale)
 
 SuperLU_DIST now accepts blocked matrices, including different row and column block sizes.
 The default column ordering is ParMETIS.
@@ -189,7 +189,7 @@ In a P1 Poisson benchmark on a tetrahedral mesh with 64 subdivisions per side, t
 
 ### Updating Dirichlet conditions
 
-**Authors**: [Garth N. Wells](https://github.com/garth-wells) and [Jack Hale](https://github.com/jhale)
+**Authors**: [Garth N. Wells](https://github.com/garth-wells) and [Jack S. Hale](https://github.com/jhale)
 
 PETSc `LinearProblem` and `NonlinearProblem` cache the constrained degrees of freedom.
 For time-dependent data, update the boundary values in place before the next solve or nonlinear step.
@@ -198,7 +198,7 @@ Assign `problem.bcs = new_bcs` when the set of constraints changes.
 
 ### Ghost exchange for distributed vectors
 
-**Authors**: [Jack Hale](https://github.com/jhale) and [Garth N. Wells](https://github.com/garth-wells)
+**Authors**: [Jack S. Hale](https://github.com/jhale) and [Garth N. Wells](https://github.com/garth-wells)
 
 Vectors with the same `common.IndexMap` can reuse a communication plan through the `scatterer` argument to `la.vector`.
 `common.Scatterer` exposes begin and end operations for forward and reverse exchange.
@@ -207,7 +207,7 @@ Start the exchange, compute using owned values, then complete the exchange befor
 
 ### Exception types in Python and C++
 
-**Authors**: [Jack Hale](https://github.com/jhale) and [Garth N. Wells](https://github.com/garth-wells)
+**Authors**: [Jack S. Hale](https://github.com/jhale) and [Garth N. Wells](https://github.com/garth-wells)
 
 Code that catches `RuntimeError` for invalid input may need a more specific handler.
 A wrong output shape for `Expression.eval` raises `ValueError`, and an out-of-range subspace index raises `IndexError`.
@@ -217,7 +217,7 @@ Python raises `TypeError` for an unsupported mesh coordinate dtype and `KeyError
 
 ### Modernized CMake build
 
-**Authors**: [Jack Hale](https://github.com/jhale), [Garth N. Wells](https://github.com/garth-wells), and [Jonathan Shimwell](https://github.com/shimwell)
+**Authors**: [Jack S. Hale](https://github.com/jhale), [Garth N. Wells](https://github.com/garth-wells), and [Jonathan Shimwell](https://github.com/shimwell)
 
 After `find_package(DOLFINX REQUIRED)`, link your C++ application to `dolfinx::dolfinx` to inherit the library’s include paths and link dependencies.
 When building DOLFINx, set optional dependencies such as `DOLFINX_ENABLE_PETSC` to `AUTO` to use them if found, `ON` to require them, or `OFF` to disable them.
