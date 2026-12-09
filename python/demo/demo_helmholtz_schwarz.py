@@ -124,7 +124,6 @@
 import sys
 import time
 import typing
-from itertools import pairwise
 
 from mpi4py import MPI
 from petsc4py import PETSc
@@ -422,7 +421,8 @@ radiation_marker, interface_marker = 1, 2  # Subdomain facet tags
 # -
 
 # Each subdomain keeps its map into the process's degrees of freedom,
-# its partition-of-unity weights, and the factorised local operators.
+# its partition-of-unity weights, its factorised ORAS operator, and the
+# matrices the coarse space is built from.
 
 
 class Subdomain(typing.NamedTuple):
@@ -431,11 +431,9 @@ class Subdomain(typing.NamedTuple):
     dofs: np.ndarray  # Subdomain-to-process degree-of-freedom map
     weight: np.ndarray  # Mask selecting the entries kept by restricted Schwarz
     interface: np.ndarray
-    interior: np.ndarray
     neumann: scipy.sparse.csc_matrix
     mass: scipy.sparse.csc_matrix
     impedance: scipy.sparse.linalg.SuperLU
-    interior_lu: scipy.sparse.linalg.SuperLU
 
 
 # The cells a process holds are partitioned on {py:data}`MPI.COMM_SELF
@@ -453,6 +451,8 @@ def partition_local_cells(msh: mesh.Mesh, num_parts: int, layers: int):
     """
     topology = msh.topology
     tdim = topology.dim
+    topology.create_connectivity(tdim, 0)
+    topology.create_connectivity(0, tdim)
     # Process-local vertex indices are unique on MPI.COMM_SELF
     c_to_v = topology.connectivity(tdim, 0)
     vertices = c_to_v.array.astype(np.int64)
@@ -507,6 +507,8 @@ def subdomain_facet_tags(msh: mesh.Mesh, tags: mesh.MeshTags, cells, sub_msh: me
     there.
     """
     fdim = msh.topology.dim - 1
+    msh.topology.create_connectivity(fdim, fdim + 1)
+    msh.topology.create_connectivity(fdim + 1, fdim)
     f_to_c = msh.topology.connectivity(fdim, fdim + 1)
     cell_map = msh.topology.index_map(fdim + 1)
     in_subdomain = np.zeros(cell_map.size_local + cell_map.num_ghosts, dtype=bool)
@@ -599,7 +601,6 @@ def build_subdomains(mesh_data: io.gmsh.MeshData, V: fem.FunctionSpace, radius: 
         dofs = np.empty(V_sub.dofmap.index_map.size_local, dtype=np.int32)
         dofs[V_sub.dofmap.list] = V.dofmap.list[parent]
         interface = np.sort(fem.locate_dofs_topological(V_sub, fdim, interface_facets))
-        interior = np.setdiff1d(np.arange(dofs.size), interface)
         # Give each owned degree of freedom to its first core.
         in_core = np.isin(dofs, V.dofmap.list[core])
         weight = in_core & (dofs < index_map.size_local) & ~claimed[dofs]
@@ -609,11 +610,9 @@ def build_subdomains(mesh_data: io.gmsh.MeshData, V: fem.FunctionSpace, radius: 
                 dofs=dofs,
                 weight=weight,
                 interface=interface,
-                interior=interior,
                 neumann=A,
                 mass=M,
-                impedance=scipy.sparse.linalg.splu((A - 1j * k * M).tocsc()),
-                interior_lu=scipy.sparse.linalg.splu(A[interior][:, interior].tocsc()),
+                impedance=scipy.sparse.linalg.splu(A - 1j * k * M),
             )
         )
     return subdomains
@@ -658,10 +657,14 @@ def dtn_modes(s: Subdomain, threshold: float) -> np.ndarray:
         The selected modes on the subdomain's degrees-of-freedom, one
         per column.
     """
-    interface, interior = s.interface, s.interior
-    extension = -s.interior_lu.solve(s.neumann[interior][:, interface].toarray())
-    S = s.neumann[interface][:, interface].toarray()
-    S += s.neumann[interface][:, interior] @ extension
+    interface = s.interface
+    interior = np.setdiff1d(np.arange(s.dofs.size), interface)
+    A_II = s.neumann[interior][:, interior]
+    A_IG = s.neumann[interior][:, interface]
+    A_GI = s.neumann[interface][:, interior]
+    A_GG = s.neumann[interface][:, interface]
+    extension = -scipy.sparse.linalg.splu(A_II).solve(A_IG.toarray())
+    S = A_GG.toarray() + A_GI @ extension
     mass = s.mass[interface][:, interface].toarray()
     if s.neumann.imag.count_nonzero() == 0:
         # No radiation facets: S is real symmetric, M_Gamma SPD
@@ -731,11 +734,12 @@ def two_level(Z, matvec, one_level, comm):
     rows = slice(offset, offset + num_columns)
     E = np.zeros((size, size), dtype=dtype)
     empty = np.zeros(num_owned, dtype=dtype)
-    for rank, (start, stop) in enumerate(pairwise(offsets)):
-        for j in range(start, stop):
-            # All ranks apply A, and each fills its own rows of E.
-            z = Z[:, j - start].toarray().ravel() if rank == comm.rank else empty
-            E[rows, j] = Z_adjoint @ matvec(z)
+    AZ = []
+    for j in range(size):
+        # All ranks apply A to column j, which only its owner holds.
+        z = Z[:, j - offset].toarray().ravel() if rows.start <= j < rows.stop else empty
+        AZ.append(scipy.sparse.csc_matrix(matvec(z)[:, np.newaxis]))
+    E[rows] = (Z_adjoint @ scipy.sparse.hstack(AZ, format="csc")).toarray()
     factorised = scipy.linalg.lu_factor(comm.allreduce(E, MPI.SUM))
 
     def apply(r_owned):
@@ -845,7 +849,7 @@ def scipy_backend(a: ufl.Form, L: ufl.Form):
                 operator.shape, preconditioner, dtype=operator.dtype
             ),
             restart=restart,
-            maxiter=max(iteration_limit // restart, 1),
+            maxiter=iteration_limit // restart,
             rtol=tolerance,
             callback=residuals.append,
             callback_type="pr_norm",
@@ -865,10 +869,6 @@ def scipy_backend(a: ufl.Form, L: ufl.Form):
 
 # +
 comm = msh.comm
-tdim = msh.topology.dim
-for pair in ((tdim, 0), (0, tdim), (tdim - 1, tdim), (tdim, tdim - 1)):
-    msh.topology.create_connectivity(*pair)
-
 a, L, V = scattering_forms(mesh_data, radius)
 index_map = V.dofmap.index_map
 num_owned = index_map.size_local
@@ -947,7 +947,7 @@ for label, preconditioner in (
 # two-level counts for a homogeneous waveguide. With the unscaled
 # threshold $k^{4/3}$ the coarse space is about two thirds the size, and
 # two-level counts grow from 6 to 16. The coarse setup, the local
-# eigenproblems and $E$, takes 1.9 s at 4 subdomains and 3.9 s at 32,
+# eigenproblems and $E$, takes 1.6 s at 4 subdomains and 1.9 s at 32,
 # more than the LU solve at this size; it pays off when it is reused
 # across right-hand sides, or when the factors no longer fit in memory.
 #
