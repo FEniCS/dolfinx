@@ -1088,6 +1088,11 @@ for label, preconditioner in (
 # can pay off with many right-hand sides. For a homogeneous medium,
 # {cite}`bootland2021dtn` report two-level iteration counts that do not
 # grow with the number of subdomains.
+#
+# The transmission condition matters too. With 16 subdomains, one-level
+# ORAS takes 48 iterations, against 366 with Dirichlet transmission; with
+# two cell layers of overlap, 44 against about 3000, as many as
+# unpreconditioned GMRES.
 
 # ## References
 # ```{bibliography}
