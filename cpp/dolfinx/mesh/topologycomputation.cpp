@@ -254,6 +254,86 @@ auto build_entity_list
   }
 };
 
+/// @brief Build the sorted local vertex keys of edges and triangles.
+/// @param[in] entity_offset First output row.
+/// @param[out] keys Vertex keys, stored column-major.
+/// @param[in] cells Cell-to-vertex connectivity, flattened.
+/// @param[in] vertices_per_cell Number of vertices per cell.
+/// @param[in] entity_vertices Reference entity-to-vertex connectivity.
+/// @param[in] cell_entities Reference entities to extract from each cell.
+void build_simplex_keys(
+    std::size_t entity_offset, std::span<const std::span<std::int32_t>> keys,
+    std::span<const std::int32_t> cells, std::size_t vertices_per_cell,
+    const graph::AdjacencyList<std::int32_t>& entity_vertices,
+    std::span<const std::int32_t> cell_entities)
+{
+  for (std::size_t c = 0; c < cells.size(); c += vertices_per_cell)
+  {
+    auto vertices = cells.subspan(c, vertices_per_cell);
+    for (std::int32_t e : cell_entities)
+    {
+      auto ev = entity_vertices.links(e);
+      std::int32_t a = vertices[ev[0]], b = vertices[ev[1]];
+      if (a > b)
+        std::swap(a, b);
+      if (keys.size() == 3)
+      {
+        std::int32_t d = vertices[ev[2]];
+        if (b > d)
+          std::swap(b, d);
+        if (a > b)
+          std::swap(a, b);
+        keys[2][entity_offset] = d;
+      }
+      keys[0][entity_offset] = a;
+      keys[1][entity_offset] = b;
+      ++entity_offset;
+    }
+  }
+}
+
+/// @brief Orient each unique edge or triangle by global vertex index.
+/// @param[in] keys Sorted local vertex keys, stored column-major.
+/// @param[in] first_instance Key row of each representative.
+/// @param[in] vertex_map Index map for vertices.
+/// @param[out] oriented Oriented local vertices, one row per representative.
+void orient_simplex_entities(std::span<const std::span<std::int32_t>> keys,
+                             std::span<const std::int32_t> first_instance,
+                             const common::IndexMap& vertex_map,
+                             std::span<std::int32_t> oriented)
+{
+  const std::size_t width = keys.size();
+  const std::int32_t num_owned = vertex_map.size_local();
+  for (std::size_t e = 0; e < first_instance.size(); ++e)
+  {
+    std::int32_t instance = first_instance[e];
+    auto row = oriented.subspan(e * width, width);
+    for (std::size_t j = 0; j < width; ++j)
+      row[j] = keys[j][instance];
+
+    // Owned vertices are numbered in increasing global order.
+    if (row.back() < num_owned)
+      continue;
+
+    std::array<std::int64_t, 3> global;
+    vertex_map.local_to_global(row, global);
+    auto cmpswap = [row, &global](std::size_t a, std::size_t b)
+    {
+      if (global[a] > global[b])
+      {
+        std::swap(global[a], global[b]);
+        std::swap(row[a], row[b]);
+      }
+    };
+    cmpswap(0, 1);
+    if (width == 3)
+    {
+      cmpswap(1, 2);
+      cmpswap(0, 1);
+    }
+  }
+}
+
 /// @brief Create an adjacency list from array of pairs, where the first
 /// value in the pair is the node and the second value is the edge.
 ///
@@ -331,7 +411,8 @@ int get_ownership(const U& processes, const V& vertices)
 ///
 /// @param[in] e0 First entity to consider.
 /// @param[in] e1 One past the last entity to consider.
-/// @param[in] first_instance An instance of each entity.
+/// @param[in] first_instance Row of each entity in `entity_list`, or
+/// empty if rows are already in entity index order.
 /// @param[in] entity_list Vertices of each instance, flattened.
 /// @param[in] num_vertices_per_e Number of vertices per entity.
 /// @param[in] vertex_ranks Neighbourhood ranks sharing each vertex.
@@ -362,7 +443,7 @@ build_candidates(std::int32_t e0, std::int32_t e1,
   {
     // Get entity vertices (any instance of this entity has the same,
     // globally-oriented, vertex list)
-    std::size_t pos = first_instance[id];
+    std::size_t pos = first_instance.empty() ? id : first_instance[id];
     std::span entity
         = entity_list.subspan(pos * num_vertices_per_e, num_vertices_per_e);
 
@@ -430,11 +511,8 @@ build_candidates(std::int32_t e0, std::int32_t e1,
 /// its local vertex indices
 /// @param[in] num_vertices_per_e Number of vertices per entity
 /// @param[in] ghost_status Ownership/ghost status of each entity.
-/// @param[in] first_instance An instance of each entity, i.e. a row of
-/// `entity_list` holding its vertices, in entity index order. All
-/// instances of an entity have the same (globally oriented) vertex
-/// list, so any one of them will do; the caller has them to hand from
-/// the labelling. Its size is the number of entities.
+/// @param[in] first_instance Row of each entity in `entity_list`, or
+/// empty if rows are already in entity index order.
 /// @param[in] num_threads Number of threads to use.
 /// @returns Entity index remap, index map and shared entities.
 std::tuple<std::vector<std::int32_t>, common::IndexMap,
@@ -446,8 +524,7 @@ get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
                    std::span<const std::int32_t> first_instance,
                    int num_threads)
 {
-  const std::int32_t entity_count
-      = static_cast<std::int32_t>(first_instance.size());
+  const std::int32_t entity_count = ghost_status.size();
 
   common::Timer timer_li("Entity local indexing");
 
@@ -813,20 +890,11 @@ label_entities(std::span<const std::int32_t> sort_order, std::size_t p0,
 }
 //-----------------------------------------------------------------------------
 
-/// @brief Build the entity-vertex connectivity rows of the entities
-/// whose first instances are `representatives`.
-///
-/// Every instance of an entity holds the same, globally oriented,
-/// vertex list, so a row is built from the first instance of its
-/// entity (see ::label_entities) and the entity's remaining instances
-/// are skipped.
-///
-/// This code is thread-safe: each entity appears in exactly one
-/// `representatives` range, and so is written once.
-///
-/// @param[in] representatives First instance of each entity to build.
+/// @brief Place oriented vertex rows in final local entity order.
+/// @param[in] representatives Row of each entity in `entity_list`, or
+/// empty if rows are already in initial entity index order.
 /// @param[in] local_index Remap from initial to final entity indices.
-/// @param[in] entity_list Vertices of each instance, flattened.
+/// @param[in] entity_list Oriented entity vertices, flattened.
 /// @param[in] num_vertices_per_entity Number of vertices per entity.
 /// @param[out] ev Entity-vertex connectivity, flattened, indexed by
 /// local entity index.
@@ -836,9 +904,9 @@ void build_entity_vertices(std::span<const std::int32_t> representatives,
                            int num_vertices_per_entity,
                            std::span<std::int32_t> ev)
 {
-  for (std::size_t e = 0; e < representatives.size(); ++e)
+  for (std::size_t e = 0; e < local_index.size(); ++e)
   {
-    const std::size_t idx = representatives[e];
+    const std::size_t idx = representatives.empty() ? e : representatives[e];
     const std::size_t output = local_index[e];
     std::copy_n(std::next(entity_list.begin(), idx * num_vertices_per_entity),
                 num_vertices_per_entity,
@@ -908,10 +976,16 @@ compute_entities_by_key_matching(
   const std::size_t entity_list_size
       = static_cast<std::size_t>(cell_type_offsets.back())
         * num_vertices_per_entity;
-  std::unique_ptr<std::int32_t[]> entity_list_storage
-      = std::make_unique_for_overwrite<std::int32_t[]>(entity_list_size);
-  std::span<std::int32_t> entity_list(entity_list_storage.get(),
-                                      entity_list_size);
+  const bool defer_orientation = entity_type == mesh::CellType::interval
+                                 or entity_type == mesh::CellType::triangle;
+  std::unique_ptr<std::int32_t[]> entity_list_storage;
+  std::span<std::int32_t> entity_list;
+  if (!defer_orientation)
+  {
+    entity_list_storage
+        = std::make_unique_for_overwrite<std::int32_t[]>(entity_list_size);
+    entity_list = {entity_list_storage.get(), entity_list_size};
+  }
 
   // Start numbering entities. Uninitialised for the reason given for
   // the scratch arrays above: `sort_order` is a permutation, so the
@@ -966,23 +1040,30 @@ compute_entities_by_key_matching(
           [k, &cell_type_offsets, num_vertices_per_entity,
            num_entities_per_cell, entity_list, &entity_list_sorted, cells,
            num_vertices_per_cell, &e_vertices, entity_type, &cell_type_entities,
-           &vertex_index_map](int, std::size_t c0, std::size_t c1)
+           &vertex_index_map,
+           defer_orientation](int, std::size_t c0, std::size_t c1)
           {
+            auto chunk = cells.subspan(c0 * num_vertices_per_cell,
+                                       (c1 - c0) * num_vertices_per_cell);
+            std::size_t entity_offset
+                = cell_type_offsets[k] + c0 * num_entities_per_cell;
+            if (defer_orientation)
+            {
+              build_simplex_keys(entity_offset, entity_list_sorted, chunk,
+                                 num_vertices_per_cell, e_vertices,
+                                 cell_type_entities[k]);
+              return;
+            }
             std::size_t offset
                 = static_cast<std::size_t>(cell_type_offsets[k])
                       * num_vertices_per_entity
                   + c0 * num_vertices_per_entity * num_entities_per_cell;
             std::size_t count
                 = (c1 - c0) * num_vertices_per_entity * num_entities_per_cell;
-            std::size_t entity_offset
-                = cell_type_offsets[k] + c0 * num_entities_per_cell;
-            build_entity_list(
-                std::span(entity_list.data() + offset, count), entity_offset,
-                std::span<const std::span<std::int32_t>>(entity_list_sorted),
-                cells.subspan(c0 * num_vertices_per_cell,
-                              (c1 - c0) * num_vertices_per_cell),
-                num_vertices_per_cell, e_vertices, entity_type,
-                cell_type_entities[k], vertex_index_map);
+            build_entity_list(std::span(entity_list.data() + offset, count),
+                              entity_offset, entity_list_sorted, chunk,
+                              num_vertices_per_cell, e_vertices, entity_type,
+                              cell_type_entities[k], vertex_index_map);
           });
     }
 
@@ -1068,6 +1149,26 @@ compute_entities_by_key_matching(
                          });
 
     first_instance = common::concatenate(representatives);
+    if (defer_orientation)
+    {
+      const std::size_t width = num_vertices_per_entity;
+      const std::size_t size = width * first_instance.size();
+      entity_list_storage
+          = std::make_unique_for_overwrite<std::int32_t[]>(size);
+      entity_list = {entity_list_storage.get(), size};
+      common::parallel_for(
+          first_instance.size(), num_threads,
+          [&entity_list_sorted, &first_instance, &vertex_index_map, entity_list,
+           width](int, std::size_t e0, std::size_t e1)
+          {
+            orient_simplex_entities(
+                entity_list_sorted,
+                std::span<const std::int32_t>(first_instance)
+                    .subspan(e0, e1 - e0),
+                vertex_index_map,
+                entity_list.subspan(e0 * width, (e1 - e0) * width));
+          });
+    }
   }
 
   // Range `i` numbered entities [label_offsets[i], label_offsets[i+1]),
@@ -1107,23 +1208,31 @@ compute_entities_by_key_matching(
   // Communicate with other processes to find out which entities are
   // ghosted and shared. Remap the numbering so that ghosts are at the
   // end.
+  std::span<const std::int32_t> representative_rows;
+  if (!defer_orientation)
+    representative_rows = first_instance;
   auto [local_index, index_map, interprocess_entities] = get_local_indexing(
       comm, vertex_index_map, entity_list, num_vertices_per_entity,
-      ghost_status, first_instance, num_threads);
+      ghost_status, representative_rows, num_threads);
 
-  // Entity-vertex connectivity, built once per entity from the
-  // instance of it recorded above
+  // Place each oriented vertex row at its final local entity index.
   std::vector<std::int32_t> ev_array(first_instance.size()
                                      * num_vertices_per_entity);
   common::parallel_for(
       first_instance.size(), num_threads,
-      [&first_instance, &local_index, entity_list, num_vertices_per_entity,
+      [representative_rows, &local_index, entity_list, num_vertices_per_entity,
        &ev_array](int, std::size_t e0, std::size_t e1)
       {
         build_entity_vertices(
-            std::span<const std::int32_t>(first_instance).subspan(e0, e1 - e0),
+            representative_rows.empty()
+                ? representative_rows
+                : representative_rows.subspan(e0, e1 - e0),
             std::span<const std::int32_t>(local_index).subspan(e0, e1 - e0),
-            entity_list, num_vertices_per_entity, ev_array);
+            representative_rows.empty()
+                ? entity_list.subspan(e0 * num_vertices_per_entity,
+                                      (e1 - e0) * num_vertices_per_entity)
+                : entity_list,
+            num_vertices_per_entity, ev_array);
       });
   graph::AdjacencyList ev = graph::regular_adjacency_list(
       std::move(ev_array), num_vertices_per_entity);
