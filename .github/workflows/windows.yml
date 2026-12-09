@@ -60,7 +60,7 @@ jobs:
 
       # Ninja avoids vcpkg resolving debug libraries into a Release build.
       - name: Set up MSVC developer environment
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: TheMrMilchmann/setup-msvc-dev@v4
         with:
           arch: amd64
 
