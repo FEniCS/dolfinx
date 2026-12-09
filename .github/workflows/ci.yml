@@ -1,10 +1,9 @@
 name: CI (Spack-based)
 
 on:
-  # Uncomment the below 'push' to trigger on push
   push:
-    branches:
-      - release
+    tags:
+      - "v*"
   pull_request:
     branches:
       - main
@@ -14,7 +13,7 @@ on:
   workflow_dispatch:
 
 # Cancel superseded runs: a new commit on a pull request makes the
-# previous run's result irrelevant. Pushes to 'main' and 'release' are
+# previous run's result irrelevant. Pushes to 'main' and tags are
 # left to finish, since they populate caches and publish artefacts.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -29,7 +28,7 @@ env:
 
 jobs:
   ci-build:
-    name: ci-build (${{ matrix.mpi }}${{ matrix.petsc && format(', petsc {0}/{1}', matrix.scalar, matrix.index) || ', no petsc' }})
+    name: ci-build (${{ matrix.mpi }}${{ matrix.petsc && format(', petsc {0}/{1}', matrix.scalar, matrix.index) || ', no petsc' }}${{ !matrix.hdf5 && ', no hdf5' || '' }})
     runs-on: ubuntu-26.04
     container: ubuntu:26.04
     permissions:
@@ -40,26 +39,29 @@ jobs:
       # PETSc scalar/index combinations are covered on OpenMPI; MPICH
       # repeats the two most common ones, as it exercises the MPI layer
       # rather than the scalar type. The PETSc-free build tests the
-      # optional-PETSc code paths and needs only one MPI.
+      # optional-PETSc code paths and needs only one MPI. HDF5 is optional
+      # too: one PETSc leg and the PETSc-free leg build without it.
       matrix:
         include:
-          - {mpi: openmpi, petsc: true, scalar: float32, index: int32,
+          - {mpi: openmpi, petsc: true, hdf5: true, scalar: float32, index: int32,
              petsc_dep: "^petsc+mpi+hpddm+metis+mumps+ptscotch+scalapack+superlu-dist~hypre~suite-sparse~double~complex~int64 ^slepc+hpddm"}
-          - {mpi: openmpi, petsc: true, scalar: float64, index: int32,
+          - {mpi: openmpi, petsc: true, hdf5: true, scalar: float64, index: int32, superlu_dist: "+superlu-dist",
              petsc_dep: "^petsc+mpi+hpddm+hypre+metis+mumps+ptscotch+scalapack+suite-sparse+superlu-dist+double~complex~int64 ^slepc+hpddm"}
-          - {mpi: openmpi, petsc: true, scalar: complex64, index: int32,
+          - {mpi: openmpi, petsc: true, hdf5: true, scalar: complex64, index: int32,
              petsc_dep: "^petsc+mpi+hpddm+metis+mumps+ptscotch+scalapack~hypre~suite-sparse~superlu-dist~double+complex~int64 ^slepc+hpddm"}
-          - {mpi: openmpi, petsc: true, scalar: complex128, index: int32,
+          - {mpi: openmpi, petsc: true, hdf5: true, scalar: complex128, index: int32,
              petsc_dep: "^petsc+mpi+hpddm+hypre+metis+mumps+ptscotch+scalapack+suite-sparse+superlu-dist+double+complex~int64 ^slepc+hpddm"}
-          - {mpi: openmpi, petsc: true, scalar: float64, index: int64,
+          - {mpi: openmpi, petsc: true, hdf5: true, scalar: float64, index: int64,
              petsc_dep: "^petsc+mpi+hpddm+hypre+mumps+ptscotch+scalapack+suite-sparse+superlu-dist~metis+double~complex+int64 ^slepc+hpddm"}
-          - {mpi: openmpi, petsc: true, scalar: complex128, index: int64,
+          - {mpi: openmpi, petsc: true, hdf5: true, scalar: complex128, index: int64,
              petsc_dep: "^petsc+mpi+hpddm+hypre+mumps+ptscotch+scalapack+suite-sparse+superlu-dist~metis+double+complex+int64 ^slepc+hpddm"}
-          - {mpi: mpich, petsc: true, scalar: float64, index: int32,
+          - {mpi: mpich, petsc: true, hdf5: true, scalar: float64, index: int32,
              petsc_dep: "^petsc+mpi+hpddm+hypre+metis+mumps+ptscotch+scalapack+suite-sparse+superlu-dist+double~complex~int64 ^slepc+hpddm"}
-          - {mpi: mpich, petsc: true, scalar: complex128, index: int32,
+          - {mpi: mpich, petsc: true, hdf5: true, scalar: complex128, index: int32,
              petsc_dep: "^petsc+mpi+hpddm+hypre+metis+mumps+ptscotch+scalapack+suite-sparse+superlu-dist+double+complex~int64 ^slepc+hpddm"}
-          - {mpi: openmpi, petsc: false}
+          - {mpi: openmpi, petsc: true, hdf5: false, scalar: float64, index: int32,
+             petsc_dep: "^petsc+mpi+hpddm+hypre+metis+mumps+ptscotch+scalapack+suite-sparse+superlu-dist+double~complex~int64 ^slepc+hpddm"}
+          - {mpi: openmpi, petsc: false, hdf5: false, superlu_dist: "+superlu-dist"}
 
     steps:
       - name: Branch and commit SHA
@@ -87,7 +89,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: fenics/spack-fenics
-          ref: 55b14e0301eb64d4adc86c213046824f2b17e20c # main, 2026-08-15
+          ref: c2755355c41f8effc0a3aa2b9fc9468fe232d37a # main, 2026-12-08
           path: spack-fenics
 
       # Add FEniCS Spack packages on top of the upstream Spack packages
@@ -155,9 +157,12 @@ jobs:
           # allocated in one zstd and freed in the other. This segfaults
           # Mesa's llvmpipe shader disk cache, so any PyVista render
           # following 'import dolfinx' crashes (see 'Run Python demos').
-          spack -e ci add fenics-dolfinx@main+adios2${{ matrix.petsc && '+petsc+slepc' || '~petsc~slepc+superlu-dist' }} commit=${{ github.sha }} build_type=Developer partitioners=parmetis \
+          # SuperLU_DIST follows the PETSc configuration: the variant is not
+          # inferred from the dependency graph.
+          spack -e ci add fenics-dolfinx@main+adios2${{ matrix.petsc && '+petsc+slepc' || '~petsc~slepc' }}${{ (!matrix.petsc || contains(matrix.petsc_dep, '+superlu-dist')) && '+superlu-dist' || '~superlu-dist' }}${{ matrix.hdf5 && '+hdf5' || '~hdf5' }} \
+            commit=${{ github.sha }} build_type=Developer partitioners=parmetis \
             ${{ matrix.petsc_dep }} ^adios2~libcatalyst~fortran~sz
-          spack -e ci add py-fenics-dolfinx@main${{ matrix.petsc && '+petsc4py+slepc4py' || '~petsc4py~slepc4py' }} commit=${{ github.sha }} build_type=Developer
+          spack -e ci add py-fenics-dolfinx@main${{ matrix.petsc && '+petsc4py+slepc4py' || '~petsc4py~slepc4py' }}${{ matrix.hdf5 && '+hdf5' || '~hdf5' }} commit=${{ github.sha }} build_type=Developer
           spack -e ci add py-gmsh ^gmsh~med~fltk+external ^opencascade~draw py-pyamg py-matplotlib \
             py-networkx \
             py-numba ^llvm~clang~lldb~lld~offload~libomptarget~polly targets=x86 \
@@ -237,13 +242,15 @@ jobs:
           cd build/static-demo
           ctest --output-on-failure -R demo_poisson_np_1
 
-      # Guard against a mis-specified variant silently building PETSc into
-      # the PETSc-free leg, which would make it test nothing new.
-      - name: Check PETSc configuration matches the matrix
+      # Guard against a mis-specified variant silently building PETSc or
+      # HDF5 into a leg meant to go without, which would make it test
+      # nothing new.
+      - name: Check PETSc and HDF5 configuration matches the matrix
         shell: spack-bash {0}
         run: |
           spack env activate ci
           python -c "import dolfinx; assert dolfinx.has_petsc is ${{ matrix.petsc && 'True' || 'False' }}, dolfinx.has_petsc"
+          python -c "import dolfinx; assert dolfinx.has_hdf5 is ${{ matrix.hdf5 && 'True' || 'False' }}, dolfinx.has_hdf5"
 
       # PETSc is built without SLEPc, so PCHPDDM loads libhpddm_petsc,
       # built by slepc+hpddm, from $SLEPC_DIR/lib at run time. Check it is
@@ -256,11 +263,11 @@ jobs:
           python -c "from petsc4py import PETSc; assert PETSc.Sys.hasExternalPackage('hpddm')"
           ls "$SLEPC_DIR"/lib/libhpddm_petsc.*
 
-      # This leg has the dependencies needed to check PETSc-enabled modules,
-      # as well as the package, demos and tests. One leg only: the result does
-      # not vary with the scalar type.
+      # This leg has the dependencies needed to check PETSc- and HDF5-enabled
+      # modules, as well as the package, demos and tests. One leg only: the
+      # result does not vary with the scalar type.
       - name: Pyrefly checks (with petsc4py)
-        if: ${{ matrix.petsc && matrix.mpi == 'openmpi' && matrix.scalar == 'float64' && matrix.index == 'int32' }}
+        if: ${{ matrix.petsc && matrix.hdf5 && matrix.mpi == 'openmpi' && matrix.scalar == 'float64' && matrix.index == 'int32' }}
         shell: spack-bash {0}
         run: |
           spack env activate ci
@@ -301,36 +308,47 @@ jobs:
           spack load gcc
           python -m pytest -vs -m mpi --num-proc=3 dolfinx-src/python/demo/test.py
 
-      # NOTE: the marker expression is written '!matrix.petsc && X || Y'
+      # Marker expressions for the unit tests: the PETSc-free leg deselects
+      # the petsc4py tests, and a leg built without HDF5 deselects the hdf5
+      # tests on top. pytest treats an empty expression as no selection.
+      # NOTE: the PETSc expression is written '!matrix.petsc && X || Y'
       # rather than 'matrix.petsc && Y || X'. GitHub expressions treat the
       # empty string as false, so the latter form falls through to X on
       # every leg and silently skips the petsc4py tests everywhere.
+      - name: Select unit test markers
+        run: |
+          markers="${{ !matrix.petsc && 'not petsc4py' || '' }}"
+          if [ "${{ matrix.hdf5 }}" = "false" ]; then
+            markers="${markers:+$markers and }not hdf5"
+          fi
+          echo "UNIT_MARKERS=$markers" >> "$GITHUB_ENV"
+          echo "PETSC_MARKERS=petsc4py${{ !matrix.hdf5 && ' and not hdf5' || '' }}" >> "$GITHUB_ENV"
       - name: Run Python unit tests (no PETSc, serial)
         shell: spack-bash {0}
         run: |
           spack env activate ci
           spack load gcc
-          python -m pytest -n=auto --durations=50 ${{ !matrix.petsc && '-m "not petsc4py"' || '' }} dolfinx-src/python/test/unit/
+          python -m pytest -n=auto --durations=50 -m "$UNIT_MARKERS" dolfinx-src/python/test/unit/
       - name: Run Python unit tests (no PETSc, MPI)
         shell: spack-bash {0}
         run: |
           spack env activate ci
           spack load gcc
-          mpiexec -np 3 python -m pytest --durations=50 ${{ !matrix.petsc && '-m "not petsc4py"' || '' }} dolfinx-src/python/test/unit/
+          mpiexec -np 3 python -m pytest --durations=50 -m "$UNIT_MARKERS" dolfinx-src/python/test/unit/
       - name: Run Python unit tests (PETSc, serial)
         if: ${{ matrix.petsc }}
         shell: spack-bash {0}
         run: |
           spack env activate ci
           spack load gcc
-          python -m pytest -n=auto --durations=50 -m petsc4py dolfinx-src/python/test/unit/
+          python -m pytest -n=auto --durations=50 -m "$PETSC_MARKERS" dolfinx-src/python/test/unit/
       - name: Run Python unit tests (PETSc, MPI)
         if: ${{ matrix.petsc }}
         shell: spack-bash {0}
         run: |
           spack env activate ci
           spack load gcc
-          mpiexec -np 3 python -m pytest --durations=50 -m petsc4py dolfinx-src/python/test/unit/
+          mpiexec -np 3 python -m pytest --durations=50 -m "$PETSC_MARKERS" dolfinx-src/python/test/unit/
 
       # The test tools are environment roots, so '--only dependencies'
       # skips them and they need naming explicitly. Only the final push

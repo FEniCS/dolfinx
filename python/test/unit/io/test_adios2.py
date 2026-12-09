@@ -170,9 +170,8 @@ class TestVTX:
         P = element("Discontinuous Lagrange", mesh.basix_cell(), 0, dtype=default_real_type)
 
         V = functionspace(mesh, P)
-        u = Function(V)
+        u = Function(V, name="A")
         u.interpolate(lambda x: 0.5 * x[0])
-        u.name = "A"
 
         filename = Path(tempdir, "v.bp")
         f = VTXWriter(mesh.comm, filename, [u])
@@ -220,9 +219,8 @@ class TestVTX:
         adios2 = import_adios2()
 
         mesh = generate_mesh(dim, simplex)
-        v = Function(functionspace(mesh, ("Lagrange", 1)))
+        v = Function(functionspace(mesh, ("Lagrange", 1)), name="v")
         filename = Path(tempdir, "v.bp")
-        v.name = "v"
         policy = VTXMeshPolicy.reuse if reuse else VTXMeshPolicy.update
 
         # Save three steps
@@ -250,23 +248,25 @@ class TestVTX:
                 assert int(var["AvailableStepsCount"]) == target_all
         adios_file.close()
 
-    def test_dg_0_data(self, tempdir) -> None:
+    @pytest.mark.parametrize("dim", [2, 3])
+    @pytest.mark.parametrize("simplex", [True, False])
+    @pytest.mark.parametrize("dg0_first", [False, True])
+    def test_dg_0_data(self, tempdir, dim, simplex, dg0_first) -> None:
         """Test that we can mix DG-0 and other Lagrange functions."""
         from dolfinx.io import VTXWriter
 
         adios2 = import_adios2()
-        mesh = generate_mesh(2, False)
-        v = Function(functionspace(mesh, ("Lagrange", 2, (2,))))
-        filename = Path(tempdir, "v.bp")
-        v.name = "v"
+        mesh = generate_mesh(dim, simplex)
+        V = functionspace(mesh, ("Lagrange", 2, (2,)))
+        v = Function(V, name="v")
+        filename = Path(tempdir, f"v_{dim}_{simplex}_{dg0_first}.bp")
         v.interpolate(lambda x: (x[0], -x[1]))
 
-        q = Function(functionspace(mesh, ("DG", 0, (2,))))
-        q.name = "q"
+        q = Function(functionspace(mesh, ("DG", 0, (2,))), name="q")
         q.x.array[:] = np.arange(q.x.array.size, dtype=q.x.array.dtype)
 
         # Save three steps
-        writer = VTXWriter(mesh.comm, filename, [v, q])
+        writer = VTXWriter(mesh.comm, filename, [q, v] if dg0_first else [v, q])
         writer.write(0)
         v.interpolate(lambda x: (0.5 * x[0], x[1]))
         writer.write(1)
@@ -294,3 +294,15 @@ class TestVTX:
 
             cell_arrays = get_data_array_names(xml_cell_data)
             assert "q" in cell_arrays or ("q_imag" in cell_arrays and "q_real" in cell_arrays)
+
+            # Mesh is built from the Lagrange space (not DG0)
+            rank = mesh.comm.rank
+            imap = mesh.topology.index_map(mesh.topology.dim)
+            num_cells = imap.size_local + imap.num_ghosts
+            nodes_per_cell = V.dofmap.cell_dofs(0).size
+            connectivity = bpFile.read("connectivity", block_id=rank, step_selection=[0, 1])
+            assert connectivity.shape == (num_cells, nodes_per_cell + 1)
+            assert np.all(connectivity[:, 0] == nodes_per_cell)
+            geometry = bpFile.read("geometry", block_id=rank, step_selection=[0, 1])
+            num_nodes = V.dofmap.index_map.size_local + V.dofmap.index_map.num_ghosts
+            assert geometry.shape == (num_nodes, 3)

@@ -6,6 +6,8 @@
 
 #pragma once
 
+#ifdef HAS_HDF5
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -101,7 +103,7 @@ private:
   void close_or_warn() noexcept
   {
     if (_id > 0 and _close(_id) < 0)
-      spdlog::warn("Failed to close HDF5 identifier {}.", _id);
+      logger().warn("Failed to close HDF5 identifier {}.", _id);
   }
 
   hid_t _id;
@@ -228,8 +230,8 @@ void add_group(hid_t handle, std::string_view dataset_path);
 template <native_scalar T>
 void write_dataset(hid_t file_handle, std::string_view dataset_path,
                    const T* data, std::array<std::int64_t, 2> range,
-                   const std::vector<int64_t>& global_size, bool use_mpi_io,
-                   bool use_chunking)
+                   const std::vector<std::int64_t>& global_size,
+                   bool use_mpi_io, bool use_chunking)
 {
   // Data rank. Validate before any collective call, so that all ranks
   // throw together.
@@ -284,8 +286,9 @@ void write_dataset(hid_t file_handle, std::string_view dataset_path,
       // Make array extensible, if chunking is set
       std::ranges::fill(maxdims, H5S_UNLIMITED);
 
-      // Set chunk size and limit to 1kB min/1MB max. Only the first
-      // `rank` entries are read.
+      // Chunk whole rows, half of the initial number of rows and limited
+      // to 1024 min/1048576 max rows. The limits are in rows, not bytes.
+      // Only the first `rank` entries are read.
       std::array<hsize_t, 2> chunk_dims{
           std::clamp(dimsf[0] / 2, hsize_t(1024), hsize_t(1048576)),
           rank == 2 ? dimsf[1] : hsize_t(1)};
@@ -382,7 +385,7 @@ std::vector<T> read_dataset(hid_t dset_id, std::array<std::int64_t, 2> range,
   if (rank < 1)
     throw std::runtime_error("Failed to get rank of data space.");
   else if (rank > 2)
-    spdlog::warn("io::hdf5::read_dataset untested for rank > 2.");
+    logger().warn("io::hdf5::read_dataset untested for rank > 2.");
 
   // Hyperslab selection, defaulting to the full extent in each
   // dimension
@@ -427,7 +430,7 @@ std::vector<T> read_dataset(hid_t dset_id, std::array<std::int64_t, 2> range,
   auto timer_end = std::chrono::system_clock::now();
   std::chrono::duration<double> dt = (timer_end - timer_start);
   double data_rate = data.size() * sizeof(T) / (1e6 * dt.count());
-  spdlog::info("HDF5 Read data rate: {} MB/s", data_rate);
+  logger().info("HDF5 Read data rate: {} MB/s", data_rate);
 
   return data;
 }
@@ -453,3 +456,5 @@ std::vector<T> read_dataset(hid_t file_handle, std::string_view dataset_path,
   return read_dataset<T>(dset_id, range, allow_cast);
 }
 } // namespace dolfinx::io::hdf5
+
+#endif
