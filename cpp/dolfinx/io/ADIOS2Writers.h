@@ -1,4 +1,4 @@
-// Copyright (C) 2021-2026 Jørgen S. Dokken and Garth N. Wells
+// Copyright (C) 2021-2026 Jørgen S. Dokken, Garth N. Wells and Paul T. Kühner
 //
 // This file is part of DOLFINX (https://www.fenicsproject.org)
 //
@@ -20,6 +20,7 @@
 #include <dolfinx/fem/DofMap.h>
 #include <dolfinx/fem/FiniteElement.h>
 #include <dolfinx/fem/Function.h>
+#include <dolfinx/fem/FunctionSpace.h>
 #include <dolfinx/mesh/Geometry.h>
 #include <dolfinx/mesh/Mesh.h>
 #include <filesystem>
@@ -469,8 +470,7 @@ public:
             std::shared_ptr<const mesh::Mesh<T>> mesh,
             std::string engine = "BPFile")
       : ADIOS2Writer(comm, filename, "VTX mesh writer", engine), _mesh(mesh),
-        _mesh_reuse_policy(VTXMeshPolicy::update),
-        _has_piecewise_constant(false)
+        _mesh_reuse_policy(VTXMeshPolicy::update)
   {
     // Define VTK scheme attribute for mesh
     std::string vtk_scheme = impl_vtx::create_vtk_schema({}, {});
@@ -497,36 +497,23 @@ public:
             VTXMeshPolicy mesh_policy = VTXMeshPolicy::update)
       : ADIOS2Writer(comm, filename, "VTX function writer", engine),
         _mesh(impl_adios2::extract_common_mesh<T>(u)), _u(u),
-        _mesh_reuse_policy(mesh_policy), _has_piecewise_constant(false)
+        _mesh_reuse_policy(mesh_policy)
   {
     if (u.empty())
       throw std::invalid_argument("VTXWriter fem::Function list is empty.");
 
-    // Extract space from first function
-    auto V0 = std::visit([](auto& u) { return u->function_space().get(); },
-                         u.front());
-    assert(V0);
-
-    // Replace first function space if it is a space for piecewise constants
-    bool has_V0_changed = false;
+    _V0 = std::visit([](auto& u) { return u->function_space(); }, u.front());
     for (auto& v : u)
     {
-      std::visit(
-          [&V0, &has_V0_changed](auto& u)
-          {
-            auto V = u->function_space().get();
-            assert(V);
-            if (!impl::is_cellwise(*V->element()))
-            {
-              V0 = V;
-              has_V0_changed = true;
-            }
-          },
-          v);
-      if (has_V0_changed)
+      auto V = std::visit([](auto& u) { return u->function_space(); }, v);
+      assert(V);
+      if (!impl::is_cellwise(*V->element()))
+      {
+        _V0 = std::move(V);
         break;
+      }
     }
-    auto element0 = V0->element().get();
+    auto element0 = _V0->element().get();
     assert(element0);
 
     // Check if function is mixed
@@ -550,14 +537,12 @@ public:
     for (auto& v : _u)
     {
       std::visit(
-          [V0, this](auto& u)
+          [this](auto& u)
           {
             auto element = u->function_space()->element();
             assert(element);
             bool is_piecewise_constant = impl::is_cellwise(*element);
-            _has_piecewise_constant
-                = _has_piecewise_constant || is_piecewise_constant;
-            if (!impl::same_base_element(*element, *V0->element().get())
+            if (!impl::same_base_element(*element, *_V0->element().get())
                 and !is_piecewise_constant)
             {
               throw std::invalid_argument(
@@ -565,7 +550,7 @@ public:
                   "the same element type.");
             }
 #ifndef NDEBUG
-            auto dmap0 = V0->dofmap()->map();
+            auto dmap0 = _V0->dofmap()->map();
             auto dmap = u->function_space()->dofmap()->map();
             if ((dmap0.size() != dmap.size()
                  or !std::equal(dmap0.data_handle(),
@@ -638,40 +623,30 @@ public:
     _engine->BeginStep();
     _engine->template Put<double>(var_step, t);
 
-    // If we have no non-constant functions write the mesh to file
-    auto [names, dg0_names] = impl_vtx::extract_function_names<T>(_u);
-    if ((names.size() == 0) or _u.empty())
+    if (!_V0 or impl::is_cellwise(*_V0->element()))
     {
+      // Mesh-only output, or all functions cellwise constant
       logger().debug("ADIOS2: write_mesh");
       impl_vtx::vtx_write_mesh(*_io, *_engine, *_mesh);
     }
+    else if (_mesh_reuse_policy == VTXMeshPolicy::update
+             or !(_io->template InquireVariable<std::int64_t>("connectivity")))
+    {
+      // One mesh for all non-constant functions, which share an element
+      logger().debug("ADIOS2: write_mesh_from_space");
+      std::tie(_x_id, _x_ghost)
+          = impl_vtx::vtx_write_mesh_from_space(*_io, *_engine, *_V0);
+    }
     else
     {
-      if (_mesh_reuse_policy == VTXMeshPolicy::update
-          or !(_io->template InquireVariable<std::int64_t>("connectivity")))
-      {
-        // Write a single mesh for functions as they share finite
-        // element
-        std::tie(_x_id, _x_ghost) = std::visit(
-            [this](auto& u)
-            {
-              logger().debug("ADIOS2: write_mesh_from_space");
-              return impl_vtx::vtx_write_mesh_from_space(*_io, *_engine,
-                                                         *u->function_space());
-            },
-            _u[0]);
-      }
-      else
-      {
-        // Node global ids
-        adios2::Variable orig_id = impl_adios2::define_variable<std::int64_t>(
-            *_io, "vtkOriginalPointIds", {}, {}, {_x_id.size(), 1});
-        _engine->Put(orig_id, _x_id.data());
-        adios2::Variable ghost = impl_adios2::define_variable<std::uint8_t>(
-            *_io, "vtkGhostType", {}, {}, {_x_ghost.size(), 1});
-        _engine->Put(ghost, _x_ghost.data());
-        _engine->PerformPuts();
-      }
+      // Node global ids
+      adios2::Variable orig_id = impl_adios2::define_variable<std::int64_t>(
+          *_io, "vtkOriginalPointIds", {}, {}, {_x_id.size(), 1});
+      _engine->Put(orig_id, _x_id.data());
+      adios2::Variable ghost = impl_adios2::define_variable<std::uint8_t>(
+          *_io, "vtkGhostType", {}, {}, {_x_ghost.size(), 1});
+      _engine->Put(ghost, _x_ghost.data());
+      _engine->PerformPuts();
     }
 
     logger().debug("Write function data");
@@ -695,8 +670,8 @@ private:
   std::vector<std::int64_t> _x_id;
   std::vector<std::uint8_t> _x_ghost;
 
-  // Special handling of piecewise constant functions
-  bool _has_piecewise_constant;
+  // Reference function space for geometry
+  std::shared_ptr<const fem::FunctionSpace<T>> _V0;
 };
 
 /// Type deduction
