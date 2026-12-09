@@ -252,9 +252,7 @@ theta = 0.5  # time stepping family
 # held in *separate* function spaces rather than one mixed space: a
 # blocked assembly needs a space per block, so that each block of the
 # Jacobian is a matrix in its own right and the preconditioner can
-# address them. `clone` gives a second, distinct space on the same mesh,
-# and {py:class}`ufl.MixedFunctionSpace` groups the two so that test and
-# trial functions can be drawn from both at once.
+# address them. `clone` gives a second, distinct space on the same mesh.
 #
 # The demo doubles as a test. That run only has to exercise the code, so
 # under CI it takes a coarse mesh and a few steps; run on its own it
@@ -267,14 +265,13 @@ n = 16 if ci else 64
 msh = mesh.create_unit_cube(MPI.COMM_WORLD, n, n, n, mesh.CellType.tetrahedron)
 V = fem.functionspace(msh, ("Lagrange", 1))
 W = V.clone()
-Z = ufl.MixedFunctionSpace(V, W)
 # -
 
 c, mu = fem.Function(V, name="c"), fem.Function(W, name="mu")
 c0, mu0 = fem.Function(V), fem.Function(W)
 
-q, v = ufl.TestFunctions(Z)
-dc, dmu = ufl.TrialFunctions(Z)
+q, v = ufl.TestFunction(V), ufl.TestFunction(W)
+dc, dmu = ufl.TrialFunction(V), ufl.TrialFunction(W)
 
 # The free energy and the residual are those of the original demo.
 
@@ -293,16 +290,17 @@ F1 = (
 )
 # -
 
-# {py:func}`ufl.extract_blocks` splits the residual into one form per
-# test function, and the Jacobian into one form per pair of test and
-# trial functions. The result is a list and a list of lists. This is
-# what marks the problem as blocked; the shape of these containers is
+# The residual and Jacobian are given as a list and a list of lists. This
+# is what marks the problem as blocked; the shape of these containers is
 # the block structure of the system. The $(1,0)$ block is kept as `J10`
 # for the Jacobian callback below.
 
-F = fem.form(ufl.extract_blocks(F0 + F1))
-J = fem.form(ufl.extract_blocks(ufl.derivative(F0 + F1, [c, mu], [dc, dmu])))
-J10 = J[1][0]
+F = fem.form([F0, F1])
+J10 = fem.form(ufl.derivative(F1, c, dc))
+J = [
+    [fem.form(ufl.derivative(F0, c, dc)), fem.form(ufl.derivative(F0, mu, dmu))],
+    [J10, fem.form(ufl.derivative(F1, mu, dmu))],
+]
 
 # The Schur approximation needs $M + aK$ and $M$. $M + aK$ is
 # independent of the solution and of time, so it is assembled once. $M$
@@ -311,11 +309,8 @@ J10 = J[1][0]
 
 # +
 a_schur = np.sqrt(theta * dt * lmbda)
-u_w, v_w = ufl.TrialFunction(W), ufl.TestFunction(W)
 S_mat = assemble_matrix(
-    fem.form(
-        ufl.inner(u_w, v_w) * ufl.dx + a_schur * ufl.inner(ufl.grad(u_w), ufl.grad(v_w)) * ufl.dx
-    )
+    fem.form(ufl.inner(dmu, v) * ufl.dx + a_schur * ufl.inner(ufl.grad(dmu), ufl.grad(v)) * ufl.dx)
 )
 S_mat.assemble()
 # -
