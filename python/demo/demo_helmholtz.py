@@ -665,8 +665,9 @@ if pyvista is not None:
 # $$
 #
 # where $I$ denotes the remaining degrees of freedom. Eigenmodes of
-# $S_i g = \lambda M_{\Gamma} g$ with small $|\lambda|$, where $M_{\Gamma}$
-# is the interface mass matrix, are the traces the local solves damp least.
+# $S_i g = \lambda M_{\Gamma} g$, where $M_{\Gamma}$ is the interface mass
+# matrix, with $\operatorname{Re} \lambda < k^{4/3}$
+# {cite}`bootland2021dtn` are the traces the local solves damp least.
 # Extended by a local Helmholtz solve and weighted by the partition of
 # unity, they form the columns of $Z$, and the coarse correction is applied
 # by deflation,
@@ -683,10 +684,11 @@ if pyvista is not None:
 # the local operators on separate meshes. The overlap between processes is
 # the ghost layer of {py:attr}`GhostMode.shared_facet
 # <dolfinx.mesh.GhostMode>`; a forward scatter supplies the ghost values
-# for $R_i$. $D_i$ gives each owned degree of freedom to its first local
-# subdomain, so $R_i^T D_i$ needs no communication. Each process holds its
-# subdomains' columns of $Z$, and only the coarse matrix and right-hand
-# side are summed across processes.
+# for $R_i$. $D_i$ gives each owned degree of freedom to the first local
+# subdomain whose part, before growing, holds it, so values on $\Gamma_i$
+# are discarded and $R_i^T D_i$ needs no communication. Each process
+# holds its subdomains' columns of $Z$, and only the coarse matrix and
+# right-hand side are summed across processes.
 #
 # The Krylov solves use complex PETSc in parallel, with a Python
 # preconditioner, and SciPy in serial, which also works with real PETSc;
@@ -700,7 +702,7 @@ if not (has_parmetis or has_ptscotch or has_kahip):
 
 subdomains_per_process = 4
 overlap = 1  # Cell layers
-coarse_threshold = 2 * k
+coarse_threshold = k ** (4 / 3)
 iteration_limit = 500
 restart = 100
 tolerance = np.sqrt(np.finfo(dtype).eps)
@@ -721,7 +723,11 @@ class Subdomain(typing.NamedTuple):
 
 
 def partition_local_cells(msh: mesh.Mesh, num_parts: int, layers: int):
-    """Partition local cells and grow the parts by vertex adjacency."""
+    """Partition local cells and grow the parts by vertex adjacency.
+
+    Returns:
+        For each part, its cells before and after growing.
+    """
     topology = msh.topology
     tdim = topology.dim
     # Process-local vertex indices are unique on MPI.COMM_SELF
@@ -734,11 +740,11 @@ def partition_local_cells(msh: mesh.Mesh, num_parts: int, layers: int):
 
     partition = []
     for i in range(num_parts):
-        grown = np.flatnonzero(parts == i).astype(np.int32)
+        core = grown = np.flatnonzero(parts == i).astype(np.int32)
         for _ in range(layers):
             incident = mesh.compute_incident_entities(topology, grown, tdim, 0)
             grown = mesh.compute_incident_entities(topology, incident, 0, tdim)
-        partition.append(grown)
+        partition.append((core, grown))
     return partition
 
 
@@ -787,12 +793,7 @@ def subdomain_facet_tags(msh: mesh.Mesh, tags: mesh.MeshTags, cells, sub_msh: me
 
 
 def build_subdomains(mesh_data: io.gmsh.MeshData, V: fem.FunctionSpace, radius: float):
-    """Assemble local operators and compute their partition weights.
-
-    Returns:
-        The subdomains, and the number of subdomains holding each
-        degree-of-freedom of the process.
-    """
+    """Assemble local operators and compute their partition weights."""
     msh = mesh_data.mesh
     fdim = msh.topology.dim - 1
     tags = mesh_data.facet_tags
@@ -800,11 +801,10 @@ def build_subdomains(mesh_data: io.gmsh.MeshData, V: fem.FunctionSpace, radius: 
     radiating_tag = mesh_data.physical_groups["radiating"].tag
     radiation_marker, interface_marker = 1, 2
     index_map = V.dofmap.index_map
-    counter = la.vector(index_map, 1, dtype=dtype)
     claimed = np.zeros(index_map.size_local + index_map.num_ghosts, dtype=bool)
 
     subdomains = []
-    for cells in partition_local_cells(msh, subdomains_per_process, overlap):
+    for core, cells in partition_local_cells(msh, subdomains_per_process, overlap):
         sub_msh, nodes = subdomain_mesh(msh, cells)
 
         # Boundary facets of the subdomain that are not on the boundary
@@ -836,9 +836,11 @@ def build_subdomains(mesh_data: io.gmsh.MeshData, V: fem.FunctionSpace, radius: 
         dofs[V_sub.dofmap.list] = V.dofmap.list[parent]
         interface = np.sort(fem.locate_dofs_topological(V_sub, fdim, interface_facets))
         interior = np.setdiff1d(np.arange(dofs.size), interface)
-        weight = (dofs < index_map.size_local) & ~claimed[dofs]
+        # Keep each owned degree-of-freedom from the first subdomain
+        # whose core holds it, away from the artificial interface
+        in_core = np.isin(dofs, V.dofmap.list[core])
+        weight = in_core & (dofs < index_map.size_local) & ~claimed[dofs]
         claimed[dofs[weight]] = True
-        counter.array[dofs] += 1
         subdomains.append(
             Subdomain(
                 dofs=dofs,
@@ -851,11 +853,7 @@ def build_subdomains(mesh_data: io.gmsh.MeshData, V: fem.FunctionSpace, radius: 
                 interior_lu=scipy.sparse.linalg.splu(A[interior][:, interior].tocsc()),
             )
         )
-
-    # Count copies of each degree of freedom across processes.
-    counter.scatter_reverse(la.InsertMode.add)
-    counter.scatter_forward()
-    return subdomains, counter.array.real
+    return subdomains
 
 
 def schwarz(subdomains, scatter, num_owned: int):
@@ -872,8 +870,8 @@ def schwarz(subdomains, scatter, num_owned: int):
     return apply
 
 
-def dtn_coarse_space(subdomains, multiplicity, num_owned: int, threshold: float):
-    """Extend and weight the interface modes with small eigenvalues."""
+def dtn_coarse_space(subdomains, num_owned: int, threshold: float):
+    """Extend and weight the interface modes below the threshold."""
     columns = []
     for s in subdomains:
         interface, interior = s.interface, s.interior
@@ -882,12 +880,12 @@ def dtn_coarse_space(subdomains, multiplicity, num_owned: int, threshold: float)
         S += s.neumann[interface][:, interior] @ extension
         mass = s.mass[interface][:, interface].toarray()
         eigenvalues, modes = scipy.linalg.eig(S, mass)
-        for mode in modes[:, np.abs(eigenvalues) < threshold].T:
+        for mode in modes[:, eigenvalues.real < threshold].T:
             local = np.empty(s.dofs.size, dtype=dtype)
             local[interface] = mode
             local[interior] = extension @ mode
             column = np.zeros(num_owned, dtype=dtype)
-            column[s.dofs[s.weight]] = (local / multiplicity[s.dofs])[s.weight]
+            column[s.dofs[s.weight]] = local[s.weight]
             columns.append(column)
     return columns
 
@@ -1033,12 +1031,12 @@ matvec, _ = next(iter(backends.values()))
 
 # Report the elapsed time of the slowest process.
 start = time.perf_counter()
-subdomains, multiplicity = build_subdomains(mesh_data, V, radius)
+subdomains = build_subdomains(mesh_data, V, radius)
 one_level = schwarz(subdomains, scatter, num_owned)
 subdomain_time = comm.allreduce(time.perf_counter() - start, MPI.MAX)
 
 start = time.perf_counter()
-columns = dtn_coarse_space(subdomains, multiplicity, num_owned, coarse_threshold)
+columns = dtn_coarse_space(subdomains, num_owned, coarse_threshold)
 two_level_apply, coarse_size = two_level(columns, matvec, one_level, num_owned, comm)
 coarse_time = comm.allreduce(time.perf_counter() - start, MPI.MAX)
 
@@ -1072,22 +1070,24 @@ for label, preconditioner in (
         PETSc.Sys.Print(f"{label:<24}{name:>8}{count:>12}{elapsed:>11.2f}{error:>10.1e}")
 # -
 
-# At this size sparse LU is fastest. ORAS cuts the iterations from
-# thousands to tens, and the DtN space cuts them further (PETSc, on a
-# similar reflector mesh):
+# ORAS cuts the iterations from thousands to tens. Excluding setup, both
+# Schwarz solves take less time than the LU solve with four subdomains.
+# One-level iterations grow with the number of subdomains, and the DtN
+# space keeps them low (SciPy, one process, varying
+# `subdomains_per_process`):
 #
-# | processes | subdomains | one-level | two-level |
-# | --------- | ---------- | --------- | --------- |
-# | 1         | 4          | 47        | 34        |
-# | 2         | 8          | 78        | 53        |
-# | 4         | 16         | 99        | 80        |
+# | subdomains | one-level | two-level |
+# | ---------- | --------- | --------- |
+# | 4          | 23        | 6         |
+# | 8          | 32        | 7         |
+# | 16         | 48        | 11        |
+# | 32         | 66        | 16        |
 #
-# Here the coarse setup, and the extra solve and mat-vec per iteration,
-# cost more than the iterations saved; the coarse space can pay off with
-# many subdomains or many right-hand sides. Overlap and transmission matter
-# too: with two cell layers of overlap and 16 subdomains, one-level ORAS
-# took 43 iterations on the earlier mesh, against about 8800 with Dirichlet
-# transmission.
+# The coarse setup, a dense eigenproblem per subdomain, costs more than
+# the iterations saved here, from 1.4 s at 4 subdomains to 15 s at 32; it
+# can pay off with many right-hand sides. For a homogeneous medium,
+# {cite}`bootland2021dtn` report two-level iteration counts that do not
+# grow with the number of subdomains.
 
 # ## References
 # ```{bibliography}
