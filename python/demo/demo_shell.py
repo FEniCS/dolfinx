@@ -18,7 +18,8 @@
 # space, and membrane, bending and transverse shear energies. A second
 # example uses a Gmsh surface mesh of a flared, wavy panel with bores,
 # a rounded slot and a scalloped edge, refined around the cutouts.
-# This demo requires Gmsh.
+# This demo requires Gmsh. Solving the embedded panel also requires
+# double precision.
 #
 # The model includes transverse shear deformation and assumes small
 # displacements and rotations. Cubic bubble enrichment and partial
@@ -98,10 +99,9 @@ import numpy as np
 import basix
 import ufl
 from basix.ufl import blocked_element, element, enriched_element, mixed_element
-from dolfinx import default_real_type, fem, mesh
+from dolfinx import default_real_type, fem, has_hdf5, mesh
 from dolfinx.fem.petsc import LinearProblem
 from dolfinx.io import gmsh as gmshio
-from dolfinx.io import vtkhdf
 
 comm = MPI.COMM_WORLD
 R, length = 1.0, 2.0
@@ -282,9 +282,7 @@ if comm.rank == 0:
 # It is an identity, so its residual measures the round-off of the
 # direct solve amplified by the conditioning of a thin shell. That
 # residual scales with the machine epsilon rather than its square root,
-# so give it a tolerance of its own. The embedded problem below is far
-# more sensitive again, and single precision loses the identity
-# entirely, so that one is checked in double precision only.
+# so give it a tolerance of its own.
 
 # +
 clamped = mesh.locate_entities_boundary(msh, 1, lambda x: np.isclose(x[1], 0.0))
@@ -315,7 +313,8 @@ if comm.rank == 0:
 # displacement as point data. Equispaced cubic nodes preserve the bubble
 # contribution and match VTK's Lagrange node convention. Each cell has
 # its own nodes, so the interpolated displacement is preserved cellwise.
-# The VTKHDF writer names its point-data array `u`.
+# VTKHDF output requires a build with HDF5 support. The writer names its
+# point-data array `u`.
 #
 # Open `out_shell/shell.vtkhdf` in ParaView, click **Apply**, and use
 # **Surface** representation and **Reset Camera**. Apply **Warp By Vector**
@@ -332,6 +331,8 @@ def keep_cells_on_rank(
 
 def write_shell_vtkhdf(filename: Path, displacement: fem.Function, coordinates: np.ndarray) -> None:
     """Write cubic geometry and displacement with matching nodes."""
+    from dolfinx.io import vtkhdf
+
     V_output = displacement.function_space
     source = V_output.mesh
     index_map = V_output.dofmap.index_map
@@ -373,18 +374,19 @@ output_element = element(
     shape=(3,),
     dtype=default_real_type,
 )
-V_out = fem.functionspace(msh, output_element)
-displacement = fem.Function(V_out, dtype=PETSc.ScalarType)
-displacement.interpolate(solution.sub(0))
-reference_position = fem.Function(V_out, dtype=default_real_type)
-reference_position.interpolate(
-    fem.Expression(position, V_out.element.interpolation_points, dtype=default_real_type)
-)
 out_folder = Path("out_shell")
-out_folder.mkdir(exist_ok=True)
-write_shell_vtkhdf(
-    out_folder / "shell.vtkhdf", displacement, reference_position.x.array.reshape(-1, 3)
-)
+if has_hdf5:
+    V_out = fem.functionspace(msh, output_element)
+    displacement = fem.Function(V_out, dtype=PETSc.ScalarType)
+    displacement.interpolate(solution.sub(0))
+    reference_position = fem.Function(V_out, dtype=default_real_type)
+    reference_position.interpolate(
+        fem.Expression(position, V_out.element.interpolation_points, dtype=default_real_type)
+    )
+    out_folder.mkdir(exist_ok=True)
+    write_shell_vtkhdf(
+        out_folder / "shell.vtkhdf", displacement, reference_position.x.array.reshape(-1, 3)
+    )
 # -
 
 # ## Starting from a Gmsh surface mesh
@@ -401,7 +403,7 @@ write_shell_vtkhdf(
 # it, while points between nodes need not. The mesh has topological
 # dimension two and geometric dimension three. Tag the shell, clamped
 # arc, opening rims and free edges as physical groups. Only the clamped
-# arc has essential boundary conditions; all other edges are traction-free.
+# arc is clamped; all other edges are traction-free.
 
 # +
 gmsh.initialize()
@@ -544,7 +546,6 @@ T = ufl.as_matrix(((t1[0], t2[0]), (t1[1], t2[1]), (t1[2], t2[2])))
 rotation_element = element("Lagrange", surface.basix_cell(), 2, shape=(3,), dtype=default_real_type)
 W_surface = fem.functionspace(surface, mixed_element([U, rotation_element]))
 V_surface, _ = W_surface.sub(0).collapse()
-Q_surface, _ = W_surface.sub(1).collapse()
 dx_surface = ufl.Measure("dx", domain=surface, metadata={"quadrature_degree": 6})
 dx_surface_reduced = ufl.Measure("dx", domain=surface, metadata={"quadrature_degree": 2})
 cell_map = surface.topology.index_map(2)
@@ -587,10 +588,17 @@ def surface_stiffness(u, theta, v, psi):
 #
 # Check surface area and a rigid rotation, including drilling. The wavy
 # profile has regions of positive and negative Gaussian curvature.
-# Clamp the tagged arc and apply the same inward pressure as before.
+# Clamp the displacement strongly on the tagged arc. Enforce zero director
+# change $\eta=\theta\times n$ with symmetric Nitsche terms so the clamp
+# leaves the drilling rotation free. With $\nu$ the outward surface
+# conormal and $M=(t^3/12)T C(k)T^T$, the rotation flux is $M\nu$.
+# Scale the penalty by the bending stiffness over the cell diameter.
+# Apply the same inward pressure as before.
 # Compare the integrated mesh area with the CAD area to within 0.5%.
 # The perforated panel has a different domain from the first example.
-# Report its work balance, and check it in double precision only.
+# Run the geometry and rigid-rotation checks in every precision. Solve the
+# pressure problem only in double precision: single precision has produced
+# large errors in the work balance and pressure compliance.
 
 # +
 surface_area = integral(1 * dx_surface).real
@@ -606,68 +614,89 @@ rigid_surface = surface_strains(ufl.cross(omega, X), omega)
 surface_rigid_norm = integral(sum(ufl.inner(e, e) for e in rigid_surface) * dx_surface).real
 assert surface_rigid_norm < 1000 * np.finfo(default_real_type).eps ** 2
 
-u_s, theta = ufl.TrialFunctions(W_surface)
-v_s, psi = ufl.TestFunctions(W_surface)
-clamped_surface = facet_tags.find(2)
-zero_surface_u = fem.Function(V_surface, dtype=PETSc.ScalarType)
-zero_surface_rotation = fem.Function(Q_surface, dtype=PETSc.ScalarType)
-bcs_surface = [
-    fem.dirichletbc(
-        zero_surface_u,
-        fem.locate_dofs_topological((W_surface.sub(0), V_surface), 1, clamped_surface),
-        W_surface.sub(0),
-    ),
-    fem.dirichletbc(
-        zero_surface_rotation,
-        fem.locate_dofs_topological((W_surface.sub(1), Q_surface), 1, clamped_surface),
-        W_surface.sub(1),
-    ),
-]
-surface_problem = LinearProblem(
-    surface_stiffness(u_s, theta, v_s, psi),
-    ufl.inner(-pressure * n_surface, v_s) * dx_surface,
-    bcs=bcs_surface,
-    petsc_options_prefix="demo_shell_surface_",
-    petsc_options=options,
-)
-surface_solution = surface_problem.solve()
-assert isinstance(surface_solution, fem.Function)
-u_surface, theta_surface = ufl.split(surface_solution)
-surface_energy_twice = integral(
-    surface_stiffness(u_surface, theta_surface, u_surface, theta_surface)
-).real
-surface_work = integral(ufl.inner(-pressure * n_surface, u_surface) * dx_surface).real
-surface_balance = abs(surface_energy_twice - surface_work) / surface_energy_twice
-assert np.isfinite(surface_energy_twice) and surface_energy_twice > 0
-if double_precision:
-    assert surface_balance < 1e-6
 if comm.rank == 0:
-    print(f"Gmsh shell elastic energy: {surface_energy_twice / 2:.6e}")
-    print(f"Gmsh relative work balance error: {surface_balance:.3e}")
     print(f"Gmsh surface area / CAD area: {surface_area / cad_area:.6f}")
 
-V_surface_out = fem.functionspace(surface, output_element)
-surface_displacement = fem.Function(V_surface_out, dtype=PETSc.ScalarType)
-surface_displacement.interpolate(surface_solution.sub(0))
-write_shell_vtkhdf(
-    out_folder / "shell_gmsh.vtkhdf",
-    surface_displacement,
-    V_surface_out.tabulate_dof_coordinates(),
-)
+if double_precision:
+    u_s, theta = ufl.TrialFunctions(W_surface)
+    v_s, psi = ufl.TestFunctions(W_surface)
+    clamped_surface = facet_tags.find(2)
+    zero_surface_u = fem.Function(V_surface, dtype=PETSc.ScalarType)
+    bcs_surface = [
+        fem.dirichletbc(
+            zero_surface_u,
+            fem.locate_dofs_topological((W_surface.sub(0), V_surface), 1, clamped_surface),
+            W_surface.sub(0),
+        ),
+    ]
+    ds_clamped = ufl.Measure(
+        "ds", domain=surface, subdomain_data=facet_tags, metadata={"quadrature_degree": 6}
+    )(2)
+    conormal = ufl.FacetNormal(surface)
+    _, ku, _, _ = surface_strains(u_s, theta)
+    _, kv, _, _ = surface_strains(v_s, psi)
+    flux_u = thickness**3 / 12 * T * stress(ku) * T.T * conormal
+    flux_v = thickness**3 / 12 * T * stress(kv) * T.T * conormal
+    eta_u = ufl.cross(theta, n_surface)
+    eta_v = ufl.cross(psi, n_surface)
+    clamp_penalty = 100 * young * thickness**3 / (12 * h_surface)
+    a_surface = (
+        surface_stiffness(u_s, theta, v_s, psi)
+        + (
+            clamp_penalty * ufl.inner(eta_u, eta_v)
+            - ufl.inner(flux_u, eta_v)
+            - ufl.inner(eta_u, flux_v)
+        )
+        * ds_clamped
+    )
+    surface_problem = LinearProblem(
+        a_surface,
+        ufl.inner(-pressure * n_surface, v_s) * dx_surface,
+        bcs=bcs_surface,
+        petsc_options_prefix="demo_shell_surface_",
+        petsc_options=options,
+    )
+    surface_solution = surface_problem.solve()
+    assert isinstance(surface_solution, fem.Function)
+    u_surface, _ = ufl.split(surface_solution)
+    surface_energy_twice = integral(
+        ufl.action(ufl.action(a_surface, surface_solution), surface_solution)
+    ).real
+    surface_work = integral(ufl.inner(-pressure * n_surface, u_surface) * dx_surface).real
+    assert np.isfinite(surface_energy_twice) and surface_energy_twice > 0
+    surface_balance = abs(surface_energy_twice - surface_work) / surface_energy_twice
+    assert surface_balance < 1e-6
+    if comm.rank == 0:
+        print(f"Gmsh shell elastic energy: {surface_energy_twice / 2:.6e}")
+        print(f"Gmsh relative work balance error: {surface_balance:.3e}")
+
+    if has_hdf5:
+        V_surface_out = fem.functionspace(surface, output_element)
+        surface_displacement = fem.Function(V_surface_out, dtype=PETSc.ScalarType)
+        surface_displacement.interpolate(surface_solution.sub(0))
+        write_shell_vtkhdf(
+            out_folder / "shell_gmsh.vtkhdf",
+            surface_displacement,
+            V_surface_out.tabulate_dof_coordinates(),
+        )
+    del surface_problem
+elif comm.rank == 0:
+    print("The Gmsh shell pressure solve requires double precision.")
 # -
 
-# Open `out_shell/shell_gmsh.vtkhdf` with the same ParaView steps.
-# Its cubic visualization mesh samples the quadratic Gmsh geometry.
+# With HDF5 and double precision, open `out_shell/shell_gmsh.vtkhdf`
+# with the same ParaView steps. Its cubic visualization mesh samples the
+# quadratic Gmsh geometry.
 
 # Release factorisations in the same order on every rank: their PETSc
 # teardown is collective, whereas interpreter shutdown order can vary.
 
-del surface_problem, problem, verification
+del problem, verification
 
 # ## PyVista visualization
 #
-# If PyVista is installed, read the two VTKHDF files on rank zero and
-# plot the complete shells, including when the solver runs under MPI.
+# If VTKHDF files were written and PyVista is installed, read them on rank
+# zero and plot the complete shells from serial or MPI runs.
 # Show displacement magnitude on the deformed surface, with deformation
 # amplified by at most 1000, capped at 15% of the panel length, and the
 # reference mesh in grey. Annotate the actual amplification factor. A
@@ -676,13 +705,14 @@ del surface_problem, problem, verification
 # Set `PYVISTA_OFF_SCREEN=true` to save images without opening windows.
 
 # +
-if comm.rank == 0:
+if has_hdf5 and comm.rank == 0:
     try:
         import pyvista
     except ModuleNotFoundError:
         print("Install 'pyvista' to plot the shells: 'python3 -m pip install pyvista'")
     else:
-        for name in ("shell", "shell_gmsh"):
+        names = ("shell", "shell_gmsh") if double_precision else ("shell",)
+        for name in names:
             grid = pyvista.read(out_folder / f"{name}.vtkhdf")
             grid.point_data["displacement_magnitude"] = np.linalg.norm(grid.point_data["u"], axis=1)
             warp_factor = min(
