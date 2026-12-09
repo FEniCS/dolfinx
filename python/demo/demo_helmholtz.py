@@ -29,9 +29,6 @@
 # - Verify a computed field against an analytical (Mie series) solution
 # - Assemble and solve a complex-valued problem in a DOLFINx build with
 #   real PETSc scalars
-# - Build a two-level overlapping Schwarz preconditioner that runs in
-#   parallel, with impedance transmission between subdomains and a
-#   Dirichlet-to-Neumann coarse space
 #
 # The demo requires Gmsh.
 #
@@ -79,9 +76,9 @@
 # mode $m$ is reflected back into $\Omega$ with relative amplitude
 # $\approx (4m^2 - 1) / (16 (kR)^2)$. The cylinder below excites modes up
 # to $m \approx ka$, which are reflected by a few per cent, and that
-# reflection is the leading error at the settings below. A perfectly
-# matched layer (see the {doc}`PML demo <demo_pml>`) absorbs more
-# effectively, at the cost of extra layers of cells.
+# reflection is the dominant error in this demo. A perfectly matched
+# layer (see the {doc}`PML demo <demo_pml>`) absorbs more effectively,
+# at the cost of extra layers of cells.
 #
 # Multiplying by the conjugate of a test function $v$ and integrating by
 # parts gives the variational problem (Section 2.3 of
@@ -103,9 +100,6 @@
 
 # +
 import sys
-import time
-import typing
-from itertools import pairwise
 from pathlib import Path
 
 from mpi4py import MPI
@@ -113,27 +107,12 @@ from petsc4py import PETSc
 
 import gmsh
 import numpy as np
-import scipy.linalg
 import scipy.sparse.linalg
 import scipy.special
 
 import basix.ufl
 import ufl
-from dolfinx import (
-    default_real_type,
-    default_scalar_type,
-    fem,
-    graph,
-    has_hdf5,
-    has_kahip,
-    has_parmetis,
-    has_ptscotch,
-    io,
-    la,
-    mesh,
-    plot,
-)
-from dolfinx.fem import petsc as fem_petsc
+from dolfinx import default_real_type, default_scalar_type, fem, has_hdf5, io, la, plot
 from dolfinx.fem.petsc import LinearProblem
 
 try:
@@ -264,17 +243,12 @@ def create_mesh(obstacles, radius: float) -> io.gmsh.MeshData:
             ``(x, y, radius)`` tuple.
         radius: Radius of the circular truncation boundary.
 
-    The mesh is ghosted by a layer of cells, which the domain
-    decomposition solver below uses as the overlap between processes.
-
     Returns:
         Mesh, its cell and facet tags, and the map from physical group
         name to tag.
     """
     model = generate_mesh(obstacles, radius) if MPI.COMM_WORLD.rank == 0 else None
-    mesh_data = io.gmsh.model_to_mesh(
-        model, MPI.COMM_WORLD, rank=0, gdim=2, ghost_mode=mesh.GhostMode.shared_facet
-    )
+    mesh_data = io.gmsh.model_to_mesh(model, MPI.COMM_WORLD, rank=0, gdim=2)
     if model is not None:
         model.remove()
     return mesh_data
@@ -310,10 +284,8 @@ def plane_wave(msh):
 # **always** be the second argument.
 
 
-def scattering_forms(
-    mesh_data: io.gmsh.MeshData, radius: float
-) -> tuple[ufl.Form, ufl.Form, fem.FunctionSpace]:
-    """Build the forms for the field scattered by sound-hard obstacles.
+def solve_scattering(mesh_data: io.gmsh.MeshData, radius: float) -> fem.Function:
+    """Solve for the field scattered by sound-hard obstacles.
 
     The wavenumber, incident direction and polynomial degree are taken
     from the parameters set above.
@@ -323,7 +295,7 @@ def scattering_forms(
         radius: Radius of the circular truncation boundary.
 
     Returns:
-        Sesquilinear form, linear form, and the space they are posed on.
+        Scattered field.
     """
     msh = mesh_data.mesh
     V = fem.functionspace(msh, ("Lagrange", degree))
@@ -343,46 +315,20 @@ def scattering_forms(
     )
     g = 1j * k * ufl.dot(d, n) * plane_wave(msh)
     L = -ufl.inner(g, v) * ds_obstacle
-    return a, L, V
 
-
-def factorisation(comm) -> str:
-    """Choose the PETSc package that factorises the operator.
-
-    MUMPS is preferred, then SuperLU_DIST, then the built-in PETSc
-    factorisation, which runs on one process only.
-
-    Args:
-        comm: MPI communicator the solve runs on.
-
-    Returns:
-        Name of the factorisation package.
-    """
-    if PETSc.Sys.hasExternalPackage("mumps") and PETSc.IntType != np.int64:
-        return "mumps"
-    elif PETSc.Sys.hasExternalPackage("superlu_dist"):
-        return "superlu_dist"
-    elif comm.size > 1:
-        raise RuntimeError("This demo requires a parallel LU solver.")
-    else:
-        return "petsc"
-
-
-def solve_scattering(mesh_data: io.gmsh.MeshData, radius: float) -> fem.Function:
-    """Solve for the field scattered by sound-hard obstacles.
-
-    Args:
-        mesh_data: Mesh and tags, as returned by :func:`create_mesh`.
-        radius: Radius of the circular truncation boundary.
-
-    Returns:
-        Scattered field.
-    """
-    msh = mesh_data.mesh
-    a, L, V = scattering_forms(mesh_data, radius)
     u_s = fem.Function(V, dtype=dtype, name="u_scattered")
     if petsc_is_complex:
-        solver_type = factorisation(msh.comm)
+        # Prefer MUMPS (not with 64-bit indices), then SuperLU_DIST, then
+        # serial PETSc LU
+        if PETSc.Sys.hasExternalPackage("mumps") and PETSc.IntType != np.int64:
+            solver_type = "mumps"
+        elif PETSc.Sys.hasExternalPackage("superlu_dist"):
+            solver_type = "superlu_dist"
+        elif msh.comm.size > 1:
+            raise RuntimeError("This demo requires a parallel LU solver.")
+        else:
+            solver_type = "petsc"
+
         problem = LinearProblem(
             a,
             L,
@@ -471,12 +417,10 @@ def mie_series(x, k: float, a: float):
 
 
 # The series solution is interpolated into a higher-degree space and
-# compared with the computed field. The error combines discretisation error
-# with the larger error of the radiation condition, and reducing either
-# alone does not help: halving the cell size, or moving $\Gamma_{R}$ from
-# four to twelve wavelengths beyond the cylinder, leaves the error at
-# $1.8 \times 10^{-2}$ (the larger domain carries more pollution error);
-# doing both gives $3.4 \times 10^{-3}$.
+# compared with the computed field. The error combines the finite element
+# discretisation error with the error made by the approximate radiation
+# condition, the second dominating here: refining the mesh barely moves
+# the number, whereas moving $\Gamma_{R}$ further out reduces it.
 
 # +
 V_exact = fem.functionspace(mesh_data.mesh, ("Lagrange", degree + 2))
@@ -625,519 +569,12 @@ if pyvista is not None:
     else:
         plotter.show()
 
-# ## Solving without a direct factorisation
+# ## Larger problems
 #
-# Sparse LU factors fill in quickly in three dimensions. Krylov methods
-# avoid this, but standard multigrid and incomplete factorisations struggle
-# with the indefinite Helmholtz operator {cite}`gander2019helmholtz`:
-# unpreconditioned GMRES takes about 3000 iterations on the reflector
-# problem.
-#
-# Overlapping Schwarz {cite}`dolean2015ddm` solves a Helmholtz problem on
-# each overlapping subdomain $\Omega_i$,
-#
-# $$
-# M^{-1} = \sum_i R_i^{T} D_i A_i^{-1} R_i,
-# $$
-#
-# where $R_i$ restricts to the degrees of freedom of $\Omega_i$, $A_i$ is
-# the Helmholtz operator on $\Omega_i$ with a transmission condition on its
-# artificial interface $\Gamma_i = \partial \Omega_i \setminus \partial
-# \Omega$, and the diagonal $D_i$, with entries 0 or 1 here, form a
-# partition of unity, $\sum_i R_i^{T} D_i R_i = I$.
-#
-# **Transmission condition.** A Dirichlet condition on $\Gamma_i$ reflects
-# outgoing waves, and is nearly singular when $k^2$ is near a subdomain
-# Dirichlet eigenvalue. Optimised restricted additive Schwarz (ORAS)
-# {cite}`stcyr2007oras` instead uses the impedance condition of Després
-# {cite}`despres1990helmholtz`, which is the outer boundary condition
-# without its curvature term,
-#
-# $$
-# \frac{\partial u}{\partial n} - i k u = 0 \quad \text{on } \Gamma_i.
-# $$
-#
-# **Coarse space.** One-level Schwarz couples only neighbouring subdomains,
-# so its iterations grow with their number; a coarse solve couples them
-# globally. The discrete Dirichlet-to-Neumann (DtN) operator
-# {cite}`nataf2011dtn,conen2014dtn` of a subdomain is the Schur complement
-# on $\Gamma_i$ of its operator with the natural condition there,
-#
-# $$
-# S_i = A_{\Gamma \Gamma} - A_{\Gamma I} A_{II}^{-1} A_{I \Gamma},
-# $$
-#
-# where $I$ denotes the remaining degrees of freedom. Eigenmodes of
-# $S_i g = \lambda M_{\Gamma} g$, where $M_{\Gamma}$ is the interface mass
-# matrix, are selected using $\operatorname{Re} \lambda < k^{4/3}$, a
-# threshold {cite:t}`bootland2021dtn` found effective for homogeneous
-# problems on the unit square. Since $\lambda$ and $k$ both scale as one
-# over length but $k^{4/3}$ does not, we apply the rule to the domain
-# rescaled to unit diameter: for diameter $L$ it reads $\operatorname{Re}
-# \lambda < k^{4/3} L^{1/3}$. We extend the modes by a local Helmholtz
-# solve and weight them by the partition of unity. A local SVD removes
-# dependencies introduced by the weights. The extension solves with
-# $A_{II}$, the operator with a Dirichlet condition on $\Gamma_i$, and so
-# breaks down when $k^2$ is near one of its eigenvalues, the problem that
-# impedance transmission avoids in the local solves. The retained basis
-# vectors form the columns of $Z$, and the coarse correction is applied
-# by adapted deflation, as with ORAS in {cite:t}`bootland2021comparison`,
-#
-# $$
-# M_{2}^{-1} = Q + M^{-1} (I - A Q), \qquad Q = Z E^{-1} Z^{*},
-# \qquad E = Z^{*} A Z .
-# $$
-#
-# As $A$ is indefinite, $E$ is not guaranteed to be invertible either.
-#
-# ## Subdomains in parallel
-#
-# Each process partitions its cells on {py:data}`MPI.COMM_SELF
-# <mpi4py.MPI.COMM_SELF>`, grows each part by one cell layer, and assembles
-# the local operators on separate meshes. The overlap between processes is
-# the ghost layer of {py:attr}`GhostMode.shared_facet
-# <dolfinx.mesh.GhostMode>`; a forward scatter supplies the ghost values
-# for $R_i$. $D_i$ gives each owned degree of freedom to the first local
-# subdomain whose part, before growing, holds it. A retained degree of
-# freedom can lie on $\Gamma_i$ where the available ghost cells do not
-# cover its full neighbourhood. The weights still sum to one for every
-# degree of freedom, and $R_i^T D_i$ needs no communication. Each process
-# holds its subdomains' columns of $Z$, and only the coarse matrix and
-# right-hand side are summed across processes.
-#
-# The Krylov solves use complex PETSc in parallel, with a Python
-# preconditioner, and SciPy in serial, which also works with real PETSc;
-# the demo runs whichever are available. SciPy tests the true residual,
-# PETSc's left-preconditioned GMRES the preconditioned one.
-
-# +
-if not (has_parmetis or has_ptscotch or has_kahip):
-    PETSc.Sys.Print("The solver below needs DOLFINx built with a graph partitioner")
-    sys.exit(0)
-
-subdomains_per_process = 4
-overlap = 1  # Cell layers
-coarse_threshold = k ** (4 / 3) * (2 * radius) ** (1 / 3)
-iteration_limit = 500
-restart = 100
-tolerance = np.sqrt(np.finfo(dtype).eps)
-# -
-
-
-class Subdomain(typing.NamedTuple):
-    """Local operators and maps for the Schwarz and DtN solves."""
-
-    dofs: np.ndarray  # Subdomain-to-process degree-of-freedom map
-    weight: np.ndarray  # Mask selecting the entries kept by restricted Schwarz
-    interface: np.ndarray
-    interior: np.ndarray
-    neumann: scipy.sparse.csc_matrix
-    mass: scipy.sparse.csc_matrix
-    impedance: scipy.sparse.linalg.SuperLU
-    interior_lu: scipy.sparse.linalg.SuperLU
-
-
-def partition_local_cells(msh: mesh.Mesh, num_parts: int, layers: int):
-    """Partition local cells and grow the parts by vertex adjacency.
-
-    Returns:
-        For each part, its cells before and after growing.
-    """
-    topology = msh.topology
-    tdim = topology.dim
-    # Process-local vertex indices are unique on MPI.COMM_SELF
-    c_to_v = topology.connectivity(tdim, 0)
-    vertices = c_to_v.array.astype(np.int64)
-    cells = graph.adjacencylist(vertices.reshape(c_to_v.num_nodes, -1))
-    dual = mesh.build_dual_graph(MPI.COMM_SELF, topology.cell_type, cells)
-    # With ghosting disabled there is exactly one destination per cell.
-    parts = graph.partition(MPI.COMM_SELF, num_parts, dual).array
-
-    partition = []
-    for i in range(num_parts):
-        core = grown = np.flatnonzero(parts == i).astype(np.int32)
-        for _ in range(layers):
-            incident = mesh.compute_incident_entities(topology, grown, tdim, 0)
-            grown = mesh.compute_incident_entities(topology, incident, 0, tdim)
-        partition.append((core, grown))
-    return partition
-
-
-def subdomain_mesh(msh: mesh.Mesh, cells):
-    """Copy the selected cells onto a mesh on ``MPI.COMM_SELF``.
-
-    Returns:
-        The subdomain mesh, and for each of its input nodes the
-        geometry node of ``msh`` it copies.
-    """
-    geometry_dofmap = msh.geometry.dofmaps[0][cells]
-    nodes, local = np.unique(geometry_dofmap, return_inverse=True)
-    parent_domain = msh.ufl_domain()
-    assert parent_domain is not None
-    domain = ufl.Mesh(parent_domain.ufl_coordinate_element())
-    sub_msh = mesh.create_mesh(
-        MPI.COMM_SELF,
-        local.reshape(geometry_dofmap.shape).astype(np.int64),
-        domain,
-        msh.geometry.x[nodes, : msh.geometry.dim],
-    )
-    return sub_msh, nodes
-
-
-def subdomain_facet_tags(msh: mesh.Mesh, tags: mesh.MeshTags, cells, sub_msh: mesh.Mesh, nodes):
-    """Transfer the facet tags of ``msh`` to a subdomain mesh.
-
-    A tagged facet is on the boundary of ``msh``, so it has one cell,
-    and it belongs to the subdomain when that cell does. Its geometry
-    nodes, renumbered as input nodes of the subdomain mesh, identify it
-    there.
-    """
-    fdim = msh.topology.dim - 1
-    f_to_c = msh.topology.connectivity(fdim, fdim + 1)
-    cell_map = msh.topology.index_map(fdim + 1)
-    in_subdomain = np.zeros(cell_map.size_local + cell_map.num_ghosts, dtype=bool)
-    in_subdomain[cells] = True
-    keep = in_subdomain[f_to_c.array[f_to_c.offsets[tags.indices]]]
-    facet_nodes = mesh.entities_to_geometry(msh, fdim, tags.indices[keep])
-    entities = np.searchsorted(nodes, facet_nodes).astype(np.int64)
-    entities, values = io.distribute_entity_data(sub_msh, fdim, entities, tags.values[keep])
-    sub_msh.topology.create_connectivity(fdim, fdim + 1)
-    return mesh.meshtags_from_entities(
-        sub_msh, fdim, graph.adjacencylist(entities), values.astype(np.int32)
-    )
-
-
-def build_subdomains(mesh_data: io.gmsh.MeshData, V: fem.FunctionSpace, radius: float):
-    """Assemble local operators and compute their partition weights."""
-    msh = mesh_data.mesh
-    fdim = msh.topology.dim - 1
-    tags = mesh_data.facet_tags
-    assert tags is not None, "Facet tags are missing"
-    radiating_tag = mesh_data.physical_groups["radiating"].tag
-    radiation_marker, interface_marker = 1, 2
-    index_map = V.dofmap.index_map
-    claimed = np.zeros(index_map.size_local + index_map.num_ghosts, dtype=bool)
-
-    subdomains = []
-    for core, cells in partition_local_cells(msh, subdomains_per_process, overlap):
-        sub_msh, nodes = subdomain_mesh(msh, cells)
-
-        # Boundary facets of the subdomain that are not on the boundary
-        # of the domain form the artificial interface
-        physical = subdomain_facet_tags(msh, tags, cells, sub_msh, nodes)
-        boundary = mesh.exterior_facet_indices(sub_msh.topology)
-        interface_facets = np.setdiff1d(boundary, physical.indices)
-        radiating_facets = physical.indices[physical.values == radiating_tag]
-        marked = np.union1d(radiating_facets, interface_facets)
-        values = np.where(np.isin(marked, interface_facets), interface_marker, radiation_marker)
-        facet_tags = mesh.meshtags(sub_msh, fdim, marked, values.astype(np.int32))
-
-        V_sub = fem.functionspace(sub_msh, ("Lagrange", degree))
-        u, v = ufl.TrialFunction(V_sub), ufl.TestFunction(V_sub)
-        ds = ufl.Measure("ds", domain=sub_msh, subdomain_data=facet_tags)
-        beta = fem.Constant(sub_msh, dtype(1j * k - 1 / (2 * radius)))
-        mass = ufl.inner(u, v)
-        a = (ufl.inner(ufl.grad(u), ufl.grad(v)) - k**2 * mass) * ufl.dx
-        a -= beta * mass * ds(radiation_marker)
-        m = mass * ds(interface_marker)
-        A = fem.assemble_matrix(fem.form(a, dtype=dtype)).to_scipy().tocsc()
-        M = fem.assemble_matrix(fem.form(m, dtype=dtype)).to_scipy().tocsc()
-
-        # A subdomain cell keeps its parent's vertex order, and Lagrange
-        # dofmaps are permuted to the reference cell, so the two cell
-        # dofmaps list the same degrees-of-freedom in the same order.
-        parent = cells[sub_msh.topology.original_cell_index]
-        dofs = np.empty(V_sub.dofmap.index_map.size_local, dtype=np.int32)
-        dofs[V_sub.dofmap.list] = V.dofmap.list[parent]
-        interface = np.sort(fem.locate_dofs_topological(V_sub, fdim, interface_facets))
-        interior = np.setdiff1d(np.arange(dofs.size), interface)
-        # Give each owned degree of freedom to its first core.
-        in_core = np.isin(dofs, V.dofmap.list[core])
-        weight = in_core & (dofs < index_map.size_local) & ~claimed[dofs]
-        claimed[dofs[weight]] = True
-        subdomains.append(
-            Subdomain(
-                dofs=dofs,
-                weight=weight,
-                interface=interface,
-                interior=interior,
-                neumann=A,
-                mass=M,
-                impedance=scipy.sparse.linalg.splu((A - 1j * k * M).tocsc()),
-                interior_lu=scipy.sparse.linalg.splu(A[interior][:, interior].tocsc()),
-            )
-        )
-    return subdomains
-
-
-def schwarz(subdomains, scatter, num_owned: int):
-    """Return the restricted additive Schwarz preconditioner."""
-
-    def apply(r_owned):
-        r = scatter(r_owned)
-        z = np.zeros(num_owned, dtype=dtype)
-        for s in subdomains:
-            local = s.impedance.solve(r[s.dofs])
-            z[s.dofs[s.weight]] = local[s.weight]
-        return z
-
-    return apply
-
-
-def dtn_coarse_space(subdomains, num_owned: int, threshold: float):
-    """Build a basis from the weighted extensions of interface modes.
-
-    Returns:
-        Sparse matrix whose columns are this process's coarse basis
-        vectors, restricted to its owned degrees-of-freedom.
-    """
-    blocks = [scipy.sparse.csc_matrix((num_owned, 0), dtype=dtype)]
-    for s in subdomains:
-        interface, interior = s.interface, s.interior
-        extension = -s.interior_lu.solve(s.neumann[interior][:, interface].toarray())
-        S = s.neumann[interface][:, interface].toarray()
-        S += s.neumann[interface][:, interior] @ extension
-        mass = s.mass[interface][:, interface].toarray()
-        if s.neumann.imag.count_nonzero() == 0:
-            # No radiation facets: S is real symmetric, M_Gamma SPD
-            eigenvalues, modes = scipy.linalg.eigh((S + S.conj().T) / 2, mass)
-        else:
-            eigenvalues, modes = scipy.linalg.eig(S, mass)
-        traces = modes[:, eigenvalues.real < threshold]
-        local = np.empty((s.dofs.size, traces.shape[1]), dtype=dtype)
-        local[interface] = traces
-        local[interior] = extension @ traces
-
-        # Disjoint masks allow the rank to be determined locally.
-        weighted = local[s.weight]
-        basis, singular_values, _ = scipy.linalg.svd(weighted, full_matrices=False)
-        if singular_values.size == 0:
-            continue
-        rank_tolerance = (
-            max(weighted.shape) * np.finfo(singular_values.dtype).eps * singular_values[0]
-        )
-        modes = basis[:, singular_values > rank_tolerance]
-        rows = np.repeat(s.dofs[s.weight], modes.shape[1])
-        cols = np.tile(np.arange(modes.shape[1]), modes.shape[0])
-        blocks.append(
-            scipy.sparse.csc_matrix(
-                (modes.ravel(), (rows, cols)), shape=(num_owned, modes.shape[1])
-            )
-        )
-    return scipy.sparse.hstack(blocks, format="csc")
-
-
-def two_level(Z, matvec, one_level, comm):
-    """Factorise ``Z* A Z`` and return the deflated preconditioner."""
-    num_owned, num_columns = Z.shape
-    offsets = np.cumsum([0, *comm.allgather(num_columns)])
-    offset, size = offsets[comm.rank], offsets[-1]
-    if size == 0:
-        return one_level, size
-
-    Z_adjoint = Z.conj().T.tocsr()
-    rows = slice(offset, offset + num_columns)
-    E = np.zeros((size, size), dtype=dtype)
-    empty = np.zeros(num_owned, dtype=dtype)
-    for rank, (start, stop) in enumerate(pairwise(offsets)):
-        for j in range(start, stop):
-            # All ranks apply A, and each fills its own rows of E.
-            z = Z[:, j - start].toarray().ravel() if rank == comm.rank else empty
-            E[rows, j] = Z_adjoint @ matvec(z)
-    factorised = scipy.linalg.lu_factor(comm.allreduce(E, MPI.SUM))
-
-    def apply(r_owned):
-        rhs = np.zeros(size, dtype=dtype)
-        rhs[rows] = Z_adjoint @ r_owned
-        y = scipy.linalg.lu_solve(factorised, comm.allreduce(rhs, MPI.SUM))
-        z = Z @ y[rows]
-        return z + one_level(r_owned - matvec(z))
-
-    return apply, size
-
-
-class SchwarzPreconditioner:
-    """Adapt a preconditioner on owned entries to a PETSc Python PC."""
-
-    def __init__(self, apply):
-        """Store the preconditioner acting on owned entries."""
-        self._apply = apply
-
-    def apply(self, pc, x, y):  # noqa: D102 (PETSc interface)
-        y.array_w[:] = self._apply(x.array_r)
-
-
-def petsc_backend(a: ufl.Form, L: ufl.Form, comm):
-    """Assemble a PETSc operator for mat-vecs, LU and GMRES."""
-    A = fem_petsc.assemble_matrix(fem.form(a, dtype=dtype))
-    A.assemble()
-    rhs = fem_petsc.assemble_vector(fem.form(L, dtype=dtype))
-    rhs.ghostUpdate(addv=PETSc.InsertMode.ADD, mode=PETSc.ScatterMode.REVERSE)
-    x_vec, y_vec = A.createVecRight(), A.createVecLeft()
-
-    def matvec(x_owned):
-        x_vec.array_w[:] = x_owned
-        A.mult(x_vec, y_vec)
-        return y_vec.array_r.copy()
-
-    def solve(preconditioner):
-        x = rhs.duplicate()
-        ksp = PETSc.KSP().create(comm)  # type: ignore[arg-type]
-        ksp.setOperators(A)
-        pc = ksp.getPC()
-        if preconditioner is None:
-            ksp.setType("preonly")
-            pc.setType("lu")
-            pc.setFactorSolverType(factorisation(comm))
-        else:
-            ksp.setType("gmres")
-            ksp.setGMRESRestart(restart)
-            ksp.setTolerances(rtol=float(tolerance), max_it=iteration_limit)
-            pc.setType("python")
-            pc.setPythonContext(SchwarzPreconditioner(preconditioner))
-        try:
-            ksp.solve(rhs, x)
-            solution = x.array_r.copy()
-            iterations = (
-                ksp.getIterationNumber()
-                if preconditioner is not None and ksp.is_converged
-                else None
-            )
-            return solution, iterations
-        finally:
-            if preconditioner is not None:
-                pc.setPythonContext(None)
-            ksp.destroy()
-            x.destroy()
-
-    return matvec, solve
-
-
-def scipy_backend(a: ufl.Form, L: ufl.Form):
-    """Assemble a serial SciPy operator for mat-vecs, LU and GMRES."""
-    A = fem.assemble_matrix(fem.form(a, dtype=dtype))
-    A.scatter_reverse()
-    rhs = fem.assemble_vector(fem.form(L, dtype=dtype))
-    rhs.scatter_reverse(la.InsertMode.add)
-    operator = A.to_scipy()
-
-    def matvec(x_owned):
-        return operator @ x_owned
-
-    def solve(preconditioner):
-        if preconditioner is None:
-            return scipy.sparse.linalg.spsolve(operator.tocsc(), rhs.array), None
-
-        residuals: list[float] = []
-        x, info = scipy.sparse.linalg.gmres(
-            operator,
-            rhs.array,
-            M=scipy.sparse.linalg.LinearOperator(
-                operator.shape, preconditioner, dtype=operator.dtype
-            ),
-            restart=restart,
-            maxiter=max(iteration_limit // restart, 1),
-            rtol=tolerance,
-            callback=residuals.append,
-            callback_type="pr_norm",
-        )
-        return x, len(residuals) if info == 0 else None
-
-    return matvec, solve
-
-
-# +
-comm = msh.comm
-tdim = msh.topology.dim
-for pair in ((tdim, 0), (0, tdim), (tdim - 1, tdim), (tdim, tdim - 1)):
-    msh.topology.create_connectivity(*pair)
-
-a, L, V = scattering_forms(mesh_data, radius)
-index_map = V.dofmap.index_map
-num_owned = index_map.size_local
-ghosted = la.vector(index_map, 1, dtype=dtype)
-
-
-def scatter(x_owned):
-    """Return the owned and ghost entries after a forward scatter."""
-    ghosted.array[:num_owned] = x_owned
-    ghosted.scatter_forward()
-    return ghosted.array
-
-
-backends = {}
-if petsc_is_complex:
-    backends["PETSc"] = petsc_backend(a, L, comm)
-if comm.size == 1:
-    backends["SciPy"] = scipy_backend(a, L)
-matvec, _ = next(iter(backends.values()))
-
-# Report the elapsed time of the slowest process.
-start = time.perf_counter()
-subdomains = build_subdomains(mesh_data, V, radius)
-one_level = schwarz(subdomains, scatter, num_owned)
-subdomain_time = comm.allreduce(time.perf_counter() - start, MPI.MAX)
-
-start = time.perf_counter()
-Z = dtn_coarse_space(subdomains, num_owned, coarse_threshold)
-two_level_apply, coarse_size = two_level(Z, matvec, one_level, comm)
-coarse_time = comm.allreduce(time.perf_counter() - start, MPI.MAX)
-
-
-def global_norm(x):
-    """Compute the global Euclidean norm from the owned entries."""
-    return np.sqrt(comm.allreduce(float(np.vdot(x, x).real), MPI.SUM))
-
-
-reference = u_s.x.array[:num_owned]
-norm = global_norm(reference)
-num_subdomains = comm.allreduce(len(subdomains), MPI.SUM)
-PETSc.Sys.Print(
-    f"\n{num_subdomains} subdomains over {comm.size} process(es), "
-    f"{coarse_size} coarse modes, {index_map.size_global} degrees-of-freedom"
-)
-PETSc.Sys.Print(f"setup: subdomains {subdomain_time:.2f} s, coarse space {coarse_time:.2f} s")
-PETSc.Sys.Print(f"{'solver':<24}{'backend':>8}{'iterations':>12}{'solve (s)':>11}{'error':>10}")
-
-for label, preconditioner in (
-    ("direct (LU)", None),
-    ("one-level (ORAS)", one_level),
-    ("two-level (ORAS + DtN)", two_level_apply),
-):
-    for name, (_, solve) in backends.items():
-        start = time.perf_counter()
-        solution, iterations = solve(preconditioner)
-        elapsed = comm.allreduce(time.perf_counter() - start, MPI.MAX)
-        error = global_norm(solution - reference) / norm
-        count = "--" if iterations is None else str(iterations)
-        PETSc.Sys.Print(f"{label:<24}{name:>8}{count:>12}{elapsed:>11.2f}{error:>10.1e}")
-# -
-
-# ORAS cuts the iterations from thousands to tens. Excluding setup, both
-# Schwarz solves take less time than the LU solve with four subdomains.
-# One-level iterations grow with the number of subdomains, and the DtN
-# space keeps two-level iterations nearly constant (SciPy, one process,
-# varying `subdomains_per_process`):
-#
-# | subdomains | coarse modes | one-level | two-level |
-# | ---------- | ------------ | --------- | --------- |
-# | 4          | 362          | 23        | 5         |
-# | 8          | 679          | 32        | 6         |
-# | 16         | 1215         | 48        | 7         |
-# | 32         | 1903         | 66        | 7         |
-#
-# This agrees with {cite:t}`bootland2021dtn`, who report nearly constant
-# two-level counts for a homogeneous waveguide. With the unscaled
-# threshold $k^{4/3}$ the coarse space is about two thirds the size, and
-# two-level counts grow from 6 to 16. The coarse setup, the local
-# eigenproblems and $E$, takes 1.9 s at 4 subdomains and 3.9 s at 32,
-# more than the LU solve at this size; it pays off when it is reused
-# across right-hand sides, or when the factors no longer fit in memory.
-#
-# The transmission condition matters too. With 16 subdomains, one-level
-# ORAS takes 48 iterations, against 366 with Dirichlet transmission; with
-# two cell layers of overlap, 44 against about 3000, as many as
-# unpreconditioned GMRES.
+# Sparse LU factors fill in quickly in three dimensions. The
+# {doc}`Schwarz solver demo <demo_helmholtz_schwarz>` solves the reflector
+# problem with GMRES and a two-level overlapping Schwarz preconditioner
+# instead.
 
 # ## References
 # ```{bibliography}
