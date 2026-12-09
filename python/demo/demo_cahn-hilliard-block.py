@@ -346,10 +346,8 @@ assemble_matrix(A, J)
 A.assemble()
 # -
 
-# `SNES` is driven directly, with the two callbacks written out. Each is
-# handed the point to evaluate at, and must assemble into the vector or
-# matrix it receives rather than one captured here: a line search
-# evaluates the residual in a work vector duplicated from `b`.
+# PETSc passes each callback the point at which to evaluate the form
+# and the vector or matrix to assemble into.
 #
 # The Krylov solver updates the owned entries of `x`. The forward scatter
 # refreshes the ghost entries before copying into `c` and `mu`. Assembly
@@ -621,9 +619,9 @@ if msh.comm.rank == 0:
 
 # ## Results
 #
-# The table reports thirty steps on one process with real double
-# precision and BoomerAMG, using a Release build. PETSc's `selfp` forms
-# $A_{11} - A_{10}\, {\rm diag}(A_{00})^{-1} A_{01}$. Both variants
+# The solver results are for thirty steps on one process with real
+# double precision and BoomerAMG in a Release build. PETSc's `selfp`
+# forms $A_{11} - A_{10}\, {\rm diag}(A_{00})^{-1} A_{01}$. Both variants
 # use the same AMG settings and outer and mass solvers. For example, to
 # run the two cases with 16 cells per side:
 #
@@ -634,19 +632,25 @@ if msh.comm.rank == 0:
 #   DOLFINX_CH_BLOCK_SCHUR=selfp python demo_cahn-hilliard-block.py
 # ```
 #
-# | Cells per side | Unknowns | Matched | `selfp` |
-# | --- | --- | --- | --- |
-# | 16 | 9 826   | 13.8 /   2.7 s /  161 MB |  9.0 /   3.5 s /  171 MB |
-# | 24 | 31 250  | 15.1 /   7.8 s /  217 MB | 10.1 /  12.8 s /  269 MB |
-# | 32 | 71 874  | 15.1 /  20.4 s /  328 MB | 11.6 /  33.2 s /  457 MB |
-# | 48 | 235 298 | 16.0 /  74.3 s /  798 MB | 17.9 / 141.0 s / 1235 MB |
-# | 64 | 549 250 | 17.2 / 185.8 s / 1690 MB | 25.7 / 436.5 s / 2845 MB |
+# | Cells/side | Unknowns | Matched | `selfp` | AMG operator complexity |
+# | --- | --- | --- | --- | --- |
+# | 16 | 9 826 | 13.8, 2.7 s, 161 MB | 9.0, 3.5 s, 171 MB | 1.00 |
+# | 24 | 31 250 | 15.1, 7.8 s, 217 MB | 10.1, 12.8 s, 269 MB | 1.00 |
+# | 32 | 71 874 | 15.1, 20.4 s, 328 MB | 11.6, 33.2 s, 457 MB | 1.12 |
+# | 48 | 235 298 | 16.0, 74.3 s, 798 MB | 17.9, 141.0 s, 1235 MB | 1.19 |
+# | 64 | 549 250 | 17.2, 185.8 s, 1690 MB | 25.7, 436.5 s, 2845 MB | 1.24 |
 #
-# Each entry gives the average Krylov iterations per Newton step, wall
-# time and peak resident set size. The matched solver's iteration count
-# rises by about a quarter and the `selfp` count nearly triples. The
-# matched solver is faster on all five meshes. It reuses the AMG
-# hierarchy for $B$, whereas the `selfp` matrix contains
+# The solver columns give average Krylov iterations per Newton step,
+# wall time and peak resident set size. The matched solver's iteration
+# count rises by about a quarter and the `selfp` count nearly triples.
+# The matched solver is faster on all five meshes.
+#
+# AMG operator complexity is the total number of nonzeros across all
+# AMG levels divided by the number on the finest level. The values
+# for the matched solver come from separate Release profiles of 30
+# steps through 32 cells per side and three steps on the finer meshes.
+# BoomerAMG built the hierarchy for $B$ once per run. The small coarse
+# operators limit the cost of each V-cycle. The `selfp` matrix contains
 # $f''(c)$ and requires a new hierarchy as the Jacobian changes.
 #
 # In separate parallel runs, the matched solver took 185.8 s on one
