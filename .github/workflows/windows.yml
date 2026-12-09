@@ -154,7 +154,11 @@ jobs:
       - name: Insert add_dll_directory calls into DOLFINx
         working-directory: dolfinx-src/python/dolfinx
         run: |
-          (Get-Content __init__.py).Replace('# WINDOWSDLL', 'import os; os.add_dll_directory("D:/a/dolfinx/dolfinx-install/bin"); os.add_dll_directory("C:/Program Files (x86)/Intel/oneAPI/mpi/latest/opt/mpi/libfabric/bin")') | Set-Content __init__.py
+          # libfabric.dll location varies between Intel MPI releases
+          $ofi = (Get-ChildItem -Path $env:ONEAPI_ROOT -Recurse -Filter libfabric.dll | Select-Object -First 1).DirectoryName
+          if (-not $ofi) { throw "libfabric.dll not found under $env:ONEAPI_ROOT" }
+          $ofi = $ofi -replace '\\', '/'
+          (Get-Content __init__.py).Replace('# WINDOWSDLL', 'import os; os.add_dll_directory("D:/a/dolfinx/dolfinx-install/bin"); os.add_dll_directory("' + $ofi + '")') | Set-Content __init__.py
           Get-Content __init__.py
 
       - name: Build and install DOLFINx (C++)
