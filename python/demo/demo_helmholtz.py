@@ -672,8 +672,9 @@ if pyvista is not None:
 # matrix, are selected using $\operatorname{Re} \lambda < k^{4/3}$, a
 # threshold {cite:t}`bootland2021dtn` found effective for homogeneous
 # problems on the unit square. Since $\lambda$ and $k$ both scale as one
-# over length but $k^{4/3}$ does not, the number of modes selected
-# depends on the unit of length. We extend the modes by a local Helmholtz
+# over length but $k^{4/3}$ does not, we apply the rule to the domain
+# rescaled to unit diameter: for diameter $L$ it reads $\operatorname{Re}
+# \lambda < k^{4/3} L^{1/3}$. We extend the modes by a local Helmholtz
 # solve and weight them by the partition of unity. A local SVD removes
 # dependencies introduced by the weights. The extension solves with
 # $A_{II}$, the operator with a Dirichlet condition on $\Gamma_i$, and so
@@ -716,7 +717,7 @@ if not (has_parmetis or has_ptscotch or has_kahip):
 
 subdomains_per_process = 4
 overlap = 1  # Cell layers
-coarse_threshold = k ** (4 / 3)
+coarse_threshold = k ** (4 / 3) * (2 * radius) ** (1 / 3)
 iteration_limit = 500
 restart = 100
 tolerance = np.sqrt(np.finfo(dtype).eps)
@@ -884,8 +885,13 @@ def schwarz(subdomains, scatter, num_owned: int):
 
 
 def dtn_coarse_space(subdomains, num_owned: int, threshold: float):
-    """Build a basis from the weighted extensions of interface modes."""
-    columns = []
+    """Build a basis from the weighted extensions of interface modes.
+
+    Returns:
+        Sparse matrix whose columns are this process's coarse basis
+        vectors, restricted to its owned degrees-of-freedom.
+    """
+    blocks = [scipy.sparse.csc_matrix((num_owned, 0), dtype=dtype)]
     for s in subdomains:
         interface, interior = s.interface, s.interior
         extension = -s.interior_lu.solve(s.neumann[interior][:, interface].toarray())
@@ -910,39 +916,41 @@ def dtn_coarse_space(subdomains, num_owned: int, threshold: float):
         rank_tolerance = (
             max(weighted.shape) * np.finfo(singular_values.dtype).eps * singular_values[0]
         )
-        for mode in basis[:, singular_values > rank_tolerance].T:
-            column = np.zeros(num_owned, dtype=dtype)
-            column[s.dofs[s.weight]] = mode
-            columns.append(column)
-    return columns
+        modes = basis[:, singular_values > rank_tolerance]
+        rows = np.repeat(s.dofs[s.weight], modes.shape[1])
+        cols = np.tile(np.arange(modes.shape[1]), modes.shape[0])
+        blocks.append(
+            scipy.sparse.csc_matrix(
+                (modes.ravel(), (rows, cols)), shape=(num_owned, modes.shape[1])
+            )
+        )
+    return scipy.sparse.hstack(blocks, format="csc")
 
 
-def two_level(columns, matvec, one_level, num_owned: int, comm):
+def two_level(Z, matvec, one_level, comm):
     """Factorise ``Z* A Z`` and return the deflated preconditioner."""
-    offsets = np.cumsum([0, *comm.allgather(len(columns))])
+    num_owned, num_columns = Z.shape
+    offsets = np.cumsum([0, *comm.allgather(num_columns)])
     offset, size = offsets[comm.rank], offsets[-1]
     if size == 0:
         return one_level, size
 
+    Z_adjoint = Z.conj().T.tocsr()
+    rows = slice(offset, offset + num_columns)
     E = np.zeros((size, size), dtype=dtype)
     empty = np.zeros(num_owned, dtype=dtype)
     for rank, (start, stop) in enumerate(pairwise(offsets)):
         for j in range(start, stop):
             # All ranks apply A, and each fills its own rows of E.
-            z = columns[j - start] if rank == comm.rank else empty
-            w = matvec(z)
-            for i, column in enumerate(columns, start=offset):
-                E[i, j] = np.vdot(column, w)
+            z = Z[:, j - start].toarray().ravel() if rank == comm.rank else empty
+            E[rows, j] = Z_adjoint @ matvec(z)
     factorised = scipy.linalg.lu_factor(comm.allreduce(E, MPI.SUM))
 
     def apply(r_owned):
         rhs = np.zeros(size, dtype=dtype)
-        for i, column in enumerate(columns, start=offset):
-            rhs[i] = np.vdot(column, r_owned)
+        rhs[rows] = Z_adjoint @ r_owned
         y = scipy.linalg.lu_solve(factorised, comm.allreduce(rhs, MPI.SUM))
-        z = np.zeros_like(r_owned)
-        for i, column in enumerate(columns, start=offset):
-            z += y[i] * column
+        z = Z @ y[rows]
         return z + one_level(r_owned - matvec(z))
 
     return apply, size
@@ -984,7 +992,7 @@ def petsc_backend(a: ufl.Form, L: ufl.Form, comm):
         else:
             ksp.setType("gmres")
             ksp.setGMRESRestart(restart)
-            ksp.setTolerances(rtol=tolerance, max_it=iteration_limit)
+            ksp.setTolerances(rtol=float(tolerance), max_it=iteration_limit)
             pc.setType("python")
             pc.setPythonContext(SchwarzPreconditioner(preconditioner))
         try:
@@ -1071,8 +1079,8 @@ one_level = schwarz(subdomains, scatter, num_owned)
 subdomain_time = comm.allreduce(time.perf_counter() - start, MPI.MAX)
 
 start = time.perf_counter()
-columns = dtn_coarse_space(subdomains, num_owned, coarse_threshold)
-two_level_apply, coarse_size = two_level(columns, matvec, one_level, num_owned, comm)
+Z = dtn_coarse_space(subdomains, num_owned, coarse_threshold)
+two_level_apply, coarse_size = two_level(Z, matvec, one_level, comm)
 coarse_time = comm.allreduce(time.perf_counter() - start, MPI.MAX)
 
 
@@ -1108,22 +1116,23 @@ for label, preconditioner in (
 # ORAS cuts the iterations from thousands to tens. Excluding setup, both
 # Schwarz solves take less time than the LU solve with four subdomains.
 # One-level iterations grow with the number of subdomains, and the DtN
-# space keeps them low (SciPy, one process, varying
-# `subdomains_per_process`):
+# space keeps two-level iterations nearly constant (SciPy, one process,
+# varying `subdomains_per_process`):
 #
-# | subdomains | one-level | two-level |
-# | ---------- | --------- | --------- |
-# | 4          | 23        | 6         |
-# | 8          | 32        | 7         |
-# | 16         | 48        | 11        |
-# | 32         | 66        | 16        |
+# | subdomains | coarse modes | one-level | two-level |
+# | ---------- | ------------ | --------- | --------- |
+# | 4          | 362          | 23        | 5         |
+# | 8          | 679          | 32        | 6         |
+# | 16         | 1215         | 48        | 7         |
+# | 32         | 1903         | 66        | 7         |
 #
-# The coarse setup, a dense eigenproblem per subdomain, costs more than
-# the iterations saved here, from 1.4 s at 4 subdomains to 15 s at 32; it
-# can pay off with many right-hand sides. For a homogeneous waveguide
-# decomposed into uniform squares, {cite:t}`bootland2021dtn` report
-# nearly constant two-level iteration counts as the number of subdomains
-# increases. The counts vary more on nonuniform partitions.
+# This agrees with {cite:t}`bootland2021dtn`, who report nearly constant
+# two-level counts for a homogeneous waveguide. With the unscaled
+# threshold $k^{4/3}$ the coarse space is about two thirds the size, and
+# two-level counts grow from 6 to 16. The coarse setup, the local
+# eigenproblems and $E$, takes 1.9 s at 4 subdomains and 3.9 s at 32,
+# more than the LU solve at this size; it pays off when it is reused
+# across right-hand sides, or when the factors no longer fit in memory.
 #
 # The transmission condition matters too. With 16 subdomains, one-level
 # ORAS takes 48 iterations, against 366 with Dirichlet transmission; with
