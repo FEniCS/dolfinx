@@ -83,9 +83,9 @@
 # \frac{\partial u}{\partial n} - i k u = 0 \quad \text{on } \Gamma_i.
 # $$
 #
-# **Coarse space.** One-level Schwarz couples only neighbouring subdomains,
-# so its iterations grow with their number; a coarse solve couples them
-# globally. The discrete Dirichlet-to-Neumann (DtN) operator
+# **Coarse space.** One-level Schwarz couples neighbouring subdomains, so
+# its iteration count can grow with their number. A coarse solve couples
+# them globally. The discrete Dirichlet-to-Neumann (DtN) operator
 # {cite}`nataf2011dtn,conen2014dtn` of a subdomain is the Schur complement
 # on $\Gamma_i$ of its operator with the natural condition there,
 #
@@ -102,11 +102,12 @@
 # rescaled to unit diameter: for diameter $L$ it reads $\operatorname{Re}
 # \lambda < k^{4/3} L^{1/3}$. We extend the modes by a local Helmholtz
 # solve and weight them by the partition of unity. A local SVD removes
-# dependencies introduced by the weights. The extension solves with
-# $A_{II}$, the operator with a Dirichlet condition on $\Gamma_i$, and so
-# breaks down when $k^2$ is near one of its eigenvalues, the problem that
-# impedance transmission avoids in the local solves. The retained basis
-# vectors form the columns of $Z$, and the coarse correction is applied
+# dependencies introduced by the weights. The extension uses $A_{II}$
+# with a Dirichlet condition on $\Gamma_i$, which can become singular at
+# resonance. Away from the radiation boundary, resonance occurs when
+# $k^2$ equals a generalised eigenvalue of the local stiffness and volume
+# mass matrices restricted to $I$. The retained basis vectors form the
+# columns of $Z$, and the coarse correction is applied
 # by adapted deflation, as with ORAS in {cite:t}`bootland2021comparison`,
 #
 # $$
@@ -689,7 +690,7 @@ def dtn_modes(s: Subdomain, threshold: float) -> np.ndarray:
 # columns of $Z$ for its own subdomains, as a sparse matrix.
 
 
-def dtn_coarse_space(subdomains, num_owned: int, threshold: float):
+def dtn_coarse_space(subdomains, num_owned: int, threshold: float, comm):
     """Build a basis from the weighted extensions of interface modes.
 
     Returns:
@@ -697,9 +698,14 @@ def dtn_coarse_space(subdomains, num_owned: int, threshold: float):
         vectors, restricted to its owned degrees-of-freedom.
     """
     blocks = [scipy.sparse.csc_matrix((num_owned, 0), dtype=dtype)]
-    for s in subdomains:
-        weighted = dtn_modes(s, threshold)[s.weight]
-        basis, singular_values, _ = scipy.linalg.svd(weighted, full_matrices=False)
+    failure = None
+    for i, s in enumerate(subdomains):
+        try:
+            weighted = dtn_modes(s, threshold)[s.weight]
+            basis, singular_values, _ = scipy.linalg.svd(weighted, full_matrices=False)
+        except (RuntimeError, ValueError, np.linalg.LinAlgError) as error:
+            failure = f"rank {comm.rank}, subdomain {i}: {error}"
+            break
         if singular_values.size == 0:
             continue
         rank_tolerance = (
@@ -713,6 +719,10 @@ def dtn_coarse_space(subdomains, num_owned: int, threshold: float):
                 (modes.ravel(), (rows, cols)), shape=(num_owned, modes.shape[1])
             )
         )
+    # Propagate local failures before any rank enters the coarse solve.
+    failures = [message for message in comm.allgather(failure) if message is not None]
+    if failures:
+        raise RuntimeError("DtN coarse basis setup failed:\n" + "\n".join(failures))
     return scipy.sparse.hstack(blocks, format="csc")
 
 
@@ -852,18 +862,17 @@ def scipy_backend(a: ufl.Form, L: ufl.Form):
             return x, None, bool(np.all(np.isfinite(x)))
 
         residuals: list[float] = []
-        cycle_length = min(restart, iteration_limit)
         x, info = scipy.sparse.linalg.gmres(
             operator,
             rhs.array,
             M=scipy.sparse.linalg.LinearOperator(
                 operator.shape, preconditioner, dtype=operator.dtype
             ),
-            restart=cycle_length,
-            maxiter=iteration_limit // cycle_length,
+            restart=restart,
+            maxiter=iteration_limit,
             rtol=tolerance,
             callback=residuals.append,
-            callback_type="pr_norm",
+            callback_type="legacy",  # Count inner iterations in maxiter
         )
         return x, len(residuals), info == 0
 
@@ -914,7 +923,7 @@ one_level = schwarz(subdomains, scatter, num_owned)
 subdomain_time = comm.allreduce(time.perf_counter() - start, MPI.MAX)
 
 start = time.perf_counter()
-Z = dtn_coarse_space(subdomains, num_owned, coarse_threshold)
+Z = dtn_coarse_space(subdomains, num_owned, coarse_threshold, comm)
 two_level_apply, coarse_size = two_level(Z, matvec, one_level, comm)
 coarse_time = comm.allreduce(time.perf_counter() - start, MPI.MAX)
 
@@ -967,8 +976,8 @@ for label, preconditioner in (
 # | 16         | 1215         | 48        | 7         |
 # | 32         | 1903         | 66        | 7         |
 #
-# This agrees with {cite:t}`bootland2021dtn`, who report nearly constant
-# two-level counts for a homogeneous waveguide. With the unscaled
+# {cite:t}`bootland2021dtn` report nearly constant two-level counts for a
+# homogeneous waveguide with uniform square subdomains. With the unscaled
 # threshold $k^{4/3}$ the coarse space is about two thirds the size, and
 # two-level counts grow from 6 to 16. The coarse setup, the local
 # eigenproblems and $E$, takes 1.6 s at 4 subdomains and 1.9 s at 32,
