@@ -2199,9 +2199,14 @@ def test_ridge_peak_integral_rejects_multi_valued(
 @pytest.mark.parametrize(
     "make_element",
     [
-        lambda cell: element("Lagrange", cell, 1),
-        lambda cell: element("Lagrange", cell, 2, shape=(2,)),
-        lambda cell: mixed_element([element("Lagrange", cell, 1), element("Lagrange", cell, 2)]),
+        lambda cell: element("Lagrange", cell, 1, dtype=default_real_type),
+        lambda cell: element("Lagrange", cell, 2, shape=(2,), dtype=default_real_type),
+        lambda cell: mixed_element(
+            [
+                element("Lagrange", cell, 1, dtype=default_real_type),
+                element("Lagrange", cell, 2, dtype=default_real_type),
+            ]
+        ),
     ],
     ids=["P1", "P2vec", "mixed"],
 )

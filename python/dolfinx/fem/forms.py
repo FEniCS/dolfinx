@@ -287,7 +287,10 @@ def _check_single_valued_on_ridges_and_peaks(
     be single-valued on the entity, see
     :func:`ufl.algorithms.check_single_valued`. A quantity on a submesh
     of the integration mesh (a sub-topology in ``entity_maps``) is
-    multi-valued, as the chosen cell may lie outside the submesh.
+    multi-valued, as the chosen cell may lie outside the submesh. A
+    quantity on a mesh the integration mesh is a submesh of (a parent
+    topology in ``entity_maps``) has a cell wherever the integration
+    mesh has one, so it is judged by its element.
 
     Integrals whose subdomain data is an explicit list of ``(cell,
     local_entity)`` pairs fix the cell and are not checked.
@@ -304,19 +307,21 @@ def _check_single_valued_on_ridges_and_peaks(
     """
     from dolfinx.mesh import _mesh_from_ufl_domain
 
-    sub_topologies = [em.sub_topology for em in entity_maps if em.topology == msh.topology]
+    parent_topologies = [em.topology for em in entity_maps if em.sub_topology == msh.topology]
     for integral_type, codim in (("ridge", 2), ("peak", 3)):
         for integral in form.integrals_by_type(integral_type):
             if isinstance(integral.subdomain_data(), list):
                 continue
             integrand = integral.integrand()
-            partial_domains = [
+            domain = integral.ufl_domain()
+            complete_domains = [
                 d
                 for d in ufl.domain.extract_domains(integrand)
-                if _mesh_from_ufl_domain(d).topology in sub_topologies
+                if isinstance(d, ufl.Mesh)
+                and _mesh_from_ufl_domain(d).topology in parent_topologies
             ]
-            entity_dim = integral.ufl_domain().topological_dimension - codim
-            ufl.algorithms.check_single_valued(integrand, entity_dim, partial_domains)
+            entity_dim = domain.topological_dimension - codim
+            ufl.algorithms.check_single_valued(integrand, domain, entity_dim, complete_domains)
 
 
 def mixed_topology_form(

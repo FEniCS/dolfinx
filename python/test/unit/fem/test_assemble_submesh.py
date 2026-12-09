@@ -1158,9 +1158,12 @@ def test_mixed_dom_entity_dim_must_match_submesh_dim() -> None:
 
     A ridge integral with data on a codim-1 (facet) submesh cannot be
     expressed: the mapping takes an integration entity to a *cell* of the
-    other mesh, and a ridge is not a facet. FFCx rejects the combination
-    while compiling the kernel; `Form`'s own check is a backstop for
-    callers building a form in C++ with a custom kernel.
+    other mesh, and a ridge is not a facet. With automatically computed
+    integration entities, `fem.form` rejects the integrand as not
+    single-valued on the ridges before compiling. With explicit `(cell,
+    local_ridge)` pairs that check is skipped and FFCx rejects the
+    combination while compiling the kernel; `Form`'s own check is a
+    backstop for callers building a form in C++ with a custom kernel.
     """
     msh = create_unit_cube(MPI.COMM_WORLD, 2, 2, 2)
     tdim = msh.topology.dim
@@ -1172,8 +1175,15 @@ def test_mixed_dom_entity_dim_must_match_submesh_dim() -> None:
     msh.topology.create_connectivity(tdim - 2, tdim)
 
     g = fem.Function(fem.functionspace(smsh, ("Lagrange", 1)))
-    with pytest.raises(ValueError) as excinfo:
+    with pytest.raises(ValueError, match="not single-valued on the integration entities"):
         fem.form(g * ufl.Measure("dr", domain=msh), entity_maps=[entity_map])
+
+    ridge_map = msh.topology.index_map(tdim - 2)
+    ridges = np.arange(ridge_map.size_local, dtype=np.int32)
+    entities = compute_integration_domains(fem.IntegralType.ridge, msh.topology, ridges)
+    dr = ufl.Measure("dr", domain=msh, subdomain_data=[(1, entities)], subdomain_id=1)
+    with pytest.raises(ValueError) as excinfo:
+        fem.form(g * dr, entity_maps=[entity_map])
     if MPI.COMM_WORLD.rank == 0:
         assert "Cannot integrate over ridges" in str(excinfo.value)
 
