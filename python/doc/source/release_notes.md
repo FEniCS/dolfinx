@@ -216,6 +216,16 @@ In C++ catch `std::invalid_argument` for invalid arguments and `std::out_of_rang
 Python raises `TypeError` for an unsupported mesh coordinate dtype and `KeyError` for a missing coefficient or constant in `fem.create_form`.
 [#4443](https://github.com/FEniCS/dolfinx/pull/4443), [#4519](https://github.com/FEniCS/dolfinx/pull/4519), [#4628](https://github.com/FEniCS/dolfinx/pull/4628).
 
+### Modernized CMake build
+
+**Authors**: [Jack Hale](https://github.com/jhale), [Garth N. Wells](https://github.com/garth-wells), and [Jonathan Shimwell](https://github.com/shimwell)
+
+After `find_package(DOLFINX REQUIRED)`, link your C++ application to `dolfinx::dolfinx` to inherit the library’s include paths and link dependencies.
+When building DOLFINx, set optional dependencies such as `DOLFINX_ENABLE_PETSC` to `AUTO` to use them if found, `ON` to require them, or `OFF` to disable them.
+CMake can locate pip-installed PETSc and SLEPc through Python, with `PETSC_DIR` and `SLEPC_DIR` available as overrides.
+Set `DOLFINX_BUILD_DEMOS=ON` to build the C++ demos alongside the library, or build an individual demo against an installed DOLFINx.
+[#4274](https://github.com/FEniCS/dolfinx/pull/4274), [#4340](https://github.com/FEniCS/dolfinx/pull/4340), [#4469](https://github.com/FEniCS/dolfinx/pull/4469), [#4541](https://github.com/FEniCS/dolfinx/pull/4541).
+
 ### Optional HDF5 support
 
 **Authors**: [Paul T. Kühner](https://github.com/schnellerhase)
@@ -243,8 +253,6 @@ Both computations now work directly from cell vertices, so call `create_entities
 - Sparsity-pattern construction stores cell contributions as blocks until finalization, reducing temporary memory use. [#4556](https://github.com/FEniCS/dolfinx/pull/4556).
 - `common::Scatterer` now exchanges ghost data using MPI neighbourhood collectives. [#4478](https://github.com/FEniCS/dolfinx/pull/4478).
 - HDF5 reads now size their buffers correctly when a rank reads more than 2³¹ elements. [#4612](https://github.com/FEniCS/dolfinx/pull/4612).
-- CMake applications can link against `dolfinx::dolfinx` after `find_package(DOLFINX REQUIRED)`. [#4274](https://github.com/FEniCS/dolfinx/pull/4274).
-- CMake can locate pip-installed PETSc and SLEPc through Python, with `PETSC_DIR` and `SLEPC_DIR` available as overrides. [#4469](https://github.com/FEniCS/dolfinx/pull/4469).
 - C++ applications can include individual FEM headers for form creation, sparsity patterns and geometry interpolation, or continue to include `dolfinx/fem/utils.h`. [#4548](https://github.com/FEniCS/dolfinx/pull/4548).
 - The C++ custom kernel demo shows how to inline handwritten and FFCx-generated kernels in the assembly loop. [#4473](https://github.com/FEniCS/dolfinx/pull/4473), [#4553](https://github.com/FEniCS/dolfinx/pull/4553).
 - After `dolfinx::init_logging`, use `dolfinx::logger()` to set the library’s log level independently of the application’s. [#4650](https://github.com/FEniCS/dolfinx/pull/4650).
