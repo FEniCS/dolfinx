@@ -30,6 +30,7 @@ jobs:
       PETSC_ARCH: arch-darwin-c-opt
       PETSC_DIR: ${{ github.workspace }}/petsc
       PETSC_VERSION: 3.26.1
+      SUPERLU_DIST_VERSION: 9.3.2
       PYTEST_ADDOPTS: "-W error"
 
     steps:
@@ -63,7 +64,7 @@ jobs:
           path: |
             ${{ env.PETSC_DIR }}
             ~/Library/Python/
-          key: ${{ runner.os }}-petsc-${{ env.PETSC_VERSION }}-${{ steps.cp3.outputs.python-version }}
+          key: ${{ runner.os }}-petsc-${{ env.PETSC_VERSION }}-superlu-${{ env.SUPERLU_DIST_VERSION }}-${{ steps.cp3.outputs.python-version }}
 
       - name: Install minimal PETSc and petsc4py
         if: steps.cache-petsc-restore.outputs.cache-hit != 'true'
@@ -86,7 +87,8 @@ jobs:
             --download-mumps \
             --download-mumps-avoid-mpi-in-place \
             --download-parmetis \
-            --download-superlu_dist
+            --download-superlu_dist="https://github.com/xiaoyeli/superlu_dist/archive/refs/tags/v${SUPERLU_DIST_VERSION}.tar.gz" \
+            --download-superlu_dist-cmake-arguments="-DTPL_ENABLE_LAPACKLIB=ON -Denable_python=OFF"
           make all
           cd src/binding/petsc4py
           arch -arm64 pip -v install --user --no-build-isolation .
