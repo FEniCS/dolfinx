@@ -2,6 +2,22 @@
 
 ## v0.12.0 (draft)
 
+### Removal of `get_petsc_lib()`
+
+`dolfinx.fem.petsc.get_petsc_lib()` has been removed. On Linux and macOS,
+code that used it to load PETSc C symbols can pass `petsc4py.PETSc.__file__`
+to the library loader. The petsc4py extension is linked to PETSc, so the
+loader can resolve symbols from that dependency.
+
+```python
+from ctypes import CDLL
+
+from petsc4py import PETSc
+
+petsc = CDLL(PETSc.__file__)
+MatSetValuesLocal = petsc.MatSetValuesLocal
+```
+
 ### Interpolating the independent components of a symmetric tensor
 
 **Authors**: [Garth N. Wells](https://github.com/garth-wells)
@@ -75,6 +91,21 @@ creating such spaces invalidates existing {py:class}`dolfinx.fem.Function`
 data on them.
 In C++, `FiniteElement::depends_on_cell_orientation` is renamed
 `FiniteElement::depends_on_facet_orientations`.
+
+
+### Consistent cell orientations of surfaces
+
+**Authors**: [Jørgen S. Dokken](https://github.com/jorgensd)
+
+{py:func}`dolfinx.mesh.compute_cell_orientations` returns, for each cell of
+an orientable surface, the sign, `1` or `-1`, that makes the normals of all cells
+agree. Nothing is stored on the topology. Multiplying
+{py:class}`ufl.CellNormal` by these signs, through a piecewise constant
+function, gives a consistent normal, as needed for the surface curl
+`dot(n, curl(w))` in vorticity formulations.
+{doc}`demos/demo_manifold_vorticity` solves mixed Poisson on the sphere with a
+rotated Nédélec flux and reproduces the Raviart-Thomas solution.
+
 
 ### Assembly over ridges with data on a codimension-2 submesh
 

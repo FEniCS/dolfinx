@@ -13,9 +13,8 @@ vcpkg_from_github(
   OUT_SOURCE_PATH SOURCE_PATH
   REPO xiaoyeli/superlu_dist
   REF "v${VERSION}"
-  SHA512 aaf399384d74e770081b18c54cd05a1dd0921cfe99ca6b871eb66f4b90246fe21c1dcf572099fbbf1a36a38f3c270271b65a5f4db0b02a0c7026c925d5718b0d
+  SHA512 4551d554b8179947a20ee27dc951506f7e840ef77a4eb1f83bdc5c4d2fc0b3e2c0ed63c7655741a212d828f92b68068a859b222e690de101bdc3dc19600558e3
   HEAD_REF master
-  PATCHES msvc-no-libm.patch
 )
 
 # SuperLU_DIST's ParMETIS TPL is satisfied by the ScotchParMETIS

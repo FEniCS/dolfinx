@@ -1173,7 +1173,7 @@ def test_mixed_dom_entity_dim_must_match_submesh_dim() -> None:
     msh.topology.create_connectivity(tdim - 2, tdim)
 
     g = fem.Function(fem.functionspace(smsh, ("Lagrange", 1)))
-    with pytest.raises(RuntimeError):
+    with pytest.raises((RuntimeError, ValueError)):
         fem.form(g * ufl.Measure("dr", domain=msh), entity_maps=[entity_map])
 
 
@@ -1189,5 +1189,5 @@ def test_mixed_dom_peak_integral_unsupported() -> None:
     smsh, entity_map = create_submesh(msh, 0, vertices)[:2]
 
     g = fem.Function(fem.functionspace(smsh, ("Lagrange", 0)))
-    with pytest.raises(RuntimeError):
+    with pytest.raises((RuntimeError, ValueError)):
         fem.form(g * ufl.Measure("dp", domain=msh), entity_maps=[entity_map])

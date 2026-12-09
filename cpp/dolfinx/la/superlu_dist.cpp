@@ -397,12 +397,9 @@ SuperLUDistSolver<T>::SuperLUDistSolver(
                 SuperLUDistStructs::superlu_dist_options_t>();
             set_default_options_dist(o.get());
             o->PrintStat = NO;
-#ifdef HAVE_PARMETIS
-            // METIS_AT_PLUS_A deadlocks if ranks get different orderings.
-            // ParSymbFact stays off as it can hang, see
-            // https://github.com/xiaoyeli/superlu_dist/pull/231
+            // Distribute ordering and symbolic factorisation across ranks.
             o->ColPerm = PARMETIS;
-#endif
+            o->ParSymbFact = YES;
             return o;
           }()),
       _gridinfo(
@@ -622,20 +619,7 @@ void SuperLUDistSolver<T>::set_A(std::shared_ptr<const SuperLUDistMatrix<T>> A,
       _factored = false;
     }
 
-    // SamePattern crashes SuperLU_DIST with ParSymbFact
-    bool dofact = fact == "DOFACT" or _options->ParSymbFact == YES;
-    if (dofact)
-    {
-      if constexpr (std::is_same_v<T, double>)
-        dSolveFinalize(_options.get(), _solvestruct.get());
-      else if constexpr (std::is_same_v<T, float>)
-        sSolveFinalize(_options.get(), _solvestruct.get());
-      else if constexpr (std::is_same_v<T, std::complex<double>>)
-        zSolveFinalize(_options.get(), _solvestruct.get());
-      else
-        static_assert(impl::always_false_v<T>, "Invalid scalar type");
-    }
-    _options->Fact = dofact ? DOFACT : SamePattern;
+    _options->Fact = fact == "DOFACT" ? DOFACT : SamePattern;
   }
   else if (fact == "SamePattern_SameRowPerm")
   {
@@ -658,14 +642,9 @@ int SuperLUDistSolver<T>::solve(const la::Vector<T>& b, la::Vector<T>& u)
 
   if (_options->ParSymbFact == YES and _options->ColPerm != PARMETIS)
     throw std::invalid_argument("ParSymbFact YES requires ColPerm PARMETIS");
-  if (_options->ParSymbFact == YES and _options->Fact == SamePattern)
-  {
-    throw std::invalid_argument(
-        "ParSymbFact YES does not support Fact SamePattern");
-  }
 
-  // Warn if Factor is DOFACT but solve already appears to be initialised.
-  if (_options->Fact == DOFACT && _options->SolveInitialized == YES)
+  // A second DOFACT solve would refactor the matrix modified by the first.
+  if (_options->Fact == DOFACT and _factored)
   {
     logger().warn("Extra call to solve with option Fact set to DOFACT. "
                   "This leads to incorrect results; try FACTORED.");

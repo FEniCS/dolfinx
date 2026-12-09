@@ -540,26 +540,9 @@ if(_DOLFINX_USE_KAHIP)
 endif()
 
 if(_DOLFINX_USE_SUPERLU_DIST)
-  find_package(PkgConfig REQUIRED)
-  # If PETSc was built with SuperLU_DIST then pickup install there
+  # PETSc may have installed SuperLU_DIST in its prefix.
   dolfinx_prepend_pkgconfig_path(PETSC_DIR)
-
-  pkg_search_module(
-    SUPERLU_DIST
-    ${_REQUIRE_SUPERLU_DIST_KEYWORD}
-    IMPORTED_TARGET
-    superlu_dist
-  )
-
-  if(SUPERLU_DIST_FOUND)
-    message(
-      STATUS
-      "Found SuperLU_DIST version ${SUPERLU_DIST_VERSION}, prefix: ${SUPERLU_DIST_PREFIX}"
-    )
-    set_property(GLOBAL APPEND PROPERTY PACKAGES_FOUND SuperLU_DIST)
-  else()
-    set_property(GLOBAL APPEND PROPERTY PACKAGES_NOT_FOUND SuperLU_DIST)
-  endif()
+  find_package(SuperLU_DIST 9.3.2 ${_REQUIRE_SUPERLU_DIST_KEYWORD} MODULE)
 endif()
 
 # ------------------------------------------------------------------------------
@@ -571,7 +554,7 @@ dolfinx_feature_info(DOLFINX_ENABLE_SLEPC TARGET PkgConfig::SLEPC)
 dolfinx_feature_info(DOLFINX_ENABLE_SCOTCH TARGET SCOTCH::ptscotch)
 dolfinx_feature_info(DOLFINX_ENABLE_PARMETIS TARGET ParMETIS::ParMETIS)
 dolfinx_feature_info(DOLFINX_ENABLE_KAHIP TARGET KaHIP::KaHIP)
-dolfinx_feature_info(DOLFINX_ENABLE_SUPERLU_DIST TARGET PkgConfig::SUPERLU_DIST)
+dolfinx_feature_info(DOLFINX_ENABLE_SUPERLU_DIST SuperLU_DIST_FOUND)
 
 # ------------------------------------------------------------------------------
 # Print summary of found and not found optional packages
