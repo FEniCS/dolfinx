@@ -80,8 +80,7 @@ Time-dependent and nonlinear problems
 * :doc:`demos/demo_cahn-hilliard` -- solve the time-dependent, nonlinear
   Cahn-Hilliard equation with a Newton solver.
 * :doc:`demos/demo_cahn-hilliard-block` -- solve the same equation with
-  a Schur complement block preconditioner whose iteration count barely
-  moves as the mesh is refined, driving PETSc's ``SNES`` directly.
+  a Schur complement block preconditioner, driving PETSc's ``SNES`` directly.
 * :doc:`demos/demo_snap-through` -- trace the snap-through buckling of a
   hyperelastic arch past a limit point, using PETSc's ``SNESNEWTONAL``
   arc-length continuation solver.

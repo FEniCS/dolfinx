@@ -86,23 +86,11 @@
 # $(N + \lambda K) M^{-1}$ and adding it to the second removes the
 # $(1,0)$ block and leaves $S$ in the $(1,1)$ position.
 #
-# The factorisation is useful because each factor is easy to invert.
-# $L$ and $U$ are block triangular with identity diagonal blocks, so
-# their inverses are the same matrices with the off-diagonal block
-# negated, and $D$ is block diagonal. Hence
-#
-# $$
-# J^{-1} = U^{-1} D^{-1} L^{-1} =
-# \begin{bmatrix} I & -M^{-1} \theta \Delta t\, K \\ 0 & I \end{bmatrix}
-# \begin{bmatrix} M^{-1} & 0 \\ 0 & S^{-1} \end{bmatrix}
-# \begin{bmatrix} I & 0 \\ (N + \lambda K) M^{-1} & I \end{bmatrix},
-# $$
-#
-# so solving with $J$ needs only solves with the two diagonal blocks $M$
-# and $S$, and products with the off-diagonal blocks. The $(0,0)$ block
-# is a mass matrix, which conjugate gradients with a diagonal
-# preconditioner solves in a mesh-independent number of steps. The work
-# is therefore in $S$, which is dense and never formed.
+# Applying $J^{-1} = U^{-1} D^{-1} L^{-1}$ requires solves with $M$ and
+# $S$ and products with the off-diagonal blocks. For these elements,
+# diagonally preconditioned conjugate gradients solves with $M$ in a
+# mesh-independent number of steps. The challenge is solving with $S$,
+# which is dense and is represented implicitly.
 #
 # ## Approximating the Schur complement
 #
@@ -113,8 +101,8 @@
 # $$
 #
 # a mass matrix plus a discrete fourth-order (biharmonic) operator.
-# $M^{-1}$ makes $S_0$ dense, so it cannot be assembled and handed to
-# AMG. Following the *matching* strategy of {cite:t}`Pearson2012schur`,
+# $M^{-1}$ makes $S_0$ dense, so forming it for AMG would be impractical.
+# Following the *matching* strategy of {cite:t}`Pearson2012schur`,
 # look instead for an approximation $\hat{S} = S_1 M^{-1} S_2$ with
 # sparse factors, chosen so that the product reproduces both terms.
 # Taking $S_1 = S_2 = B = M + aK$ gives
@@ -158,23 +146,16 @@
 #
 # Since $0 \le x/(1 + x)^{2} \le 1/4$, the eigenvalues lie in
 # $[(2 + \beta)/4, 1]$ for $\beta < 2$ and in $[1, (2 + \beta)/4]$
-# otherwise; $\beta = 0$ recovers the bound above. $\beta$ does not
-# depend on the mesh size, which is why the iteration counts at the end
-# of this demo barely move under refinement, but it does depend on
-# $\Delta t / \lambda$. Near the pure phases $f'' \to 200$,
-# $\beta \approx 3.2$ and the bound is $[1, 1.3]$, which is harmless.
-# Inside the spinodal region the lower end falls: at the initial
-# $c \approx 0.63$, $\beta \approx -1.3$ and the bound is $[0.19, 1]$,
-# and at $c = 1/2$, where $f'' = -100$ is smallest, $\beta \approx -1.6$
-# and the bound is $[0.11, 1]$. The lower end reaches zero at
-# $\beta = -2$, that is when
+# otherwise. The interval depends on $\Delta t / \lambda$ and the
+# frozen value of $f''$. For example, at $c = 1/2$, where $f'' = -100$
+# is smallest, the demo parameters give $\beta \approx -1.58$ and
+# the bound is approximately $[0.10, 1]$.
 #
-# $$
-# \theta \Delta t \, (\min f'')^{2} = 4 \lambda ,
-# $$
-#
-# which here is $\Delta t = 8 \times 10^{-6}$. Beyond it, in this
-# frozen-$f''$ model, $S$ is indefinite.
+# In this worst-case frozen model, the lower bound reaches zero at
+# $\beta = -2$, which here corresponds to $\Delta t = 8 \times 10^{-6}$.
+# A zero eigenvalue at that threshold would require a discrete mode
+# with $ak = 1$. Above the threshold a negative eigenvalue requires a
+# mode in the interval where $1 + \beta x + x^2 < 0$.
 #
 # The point of the construction is that $B = M + aK$ is a shifted
 # Laplacian: sparse, symmetric, positive definite, and exactly what
@@ -217,11 +198,12 @@
 #   = L\, {\rm diag}(I, S \hat{S}^{-1}) ,
 # $$
 #
-# which is block lower triangular, so its eigenvalues are 1 and those of
-# $S \hat{S}^{-1}$, which are the eigenvalues of $\hat{S}^{-1} S$
-# bounded above. With $\hat{S} = S$ it is $L$, and since $L - I$ has
-# only an off-diagonal block, $(L - I)^2 = 0$ and GMRES converges in two
-# iterations.
+# which is block lower triangular with eigenvalues $1$ and those of
+# $S \hat{S}^{-1}$. With $\hat{S} = S$ and exact block solves,
+# $(J P^{-1} - I)^2 = 0$, so GMRES converges in at most two iterations
+# in exact arithmetic. The bounds above concern the ideal Schur block
+# for $N = 0$ or frozen $f''$. The refinement results below measure the
+# performance of FGMRES with spatially varying $f''$ and inexact solves.
 #
 # Applying $P^{-1}$ takes one solve with $\hat{S}$, one product with
 # $\theta \Delta t\, K$ and one solve with $M$. In the code, $M^{-1}$ is
@@ -265,11 +247,16 @@ theta = 0.5  # time stepping family
 #
 # The demo doubles as a test. That run only has to exercise the code, so
 # under CI it takes a coarse mesh and a few steps; run on its own it
-# solves the problem the results at the end were measured on.
+# uses the largest mesh in the results below. Set
+# `DOLFINX_CH_BLOCK_CELLS` and `DOLFINX_CH_BLOCK_STEPS` to override
+# the number of cells per side and time steps.
 
 # +
 ci = "CI" in os.environ or "GITHUB_ACTIONS" in os.environ
-n = 16 if ci else 64
+n = int(os.getenv("DOLFINX_CH_BLOCK_CELLS", "16" if ci else "64"))
+num_steps = int(os.getenv("DOLFINX_CH_BLOCK_STEPS", "3" if ci else "30"))
+if min(n, num_steps) < 1:
+    raise ValueError("The number of cells per side and time steps must be positive.")
 
 msh = mesh.create_unit_cube(MPI.COMM_WORLD, n, n, n, mesh.CellType.tetrahedron)
 V = fem.functionspace(msh, ("Lagrange", 1))
@@ -310,19 +297,6 @@ J = [
     [fem.form(ufl.derivative(F0, c, dc)), fem.form(ufl.derivative(F0, mu, dmu))],
     [J10, fem.form(ufl.derivative(F1, mu, dmu))],
 ]
-
-# The Schur approximation needs $B = M + aK$ and $M$. $B$ is
-# independent of the solution and of time, so it is assembled once. $M$
-# is the $(1,1)$ Jacobian block, which never changes, so it is taken
-# from the Jacobian below rather than assembled again.
-
-# +
-a_schur = np.sqrt(theta * dt * lmbda)
-B_mat = assemble_matrix(
-    fem.form(ufl.inner(dmu, v) * ufl.dx + a_schur * ufl.inner(ufl.grad(dmu), ufl.grad(v)) * ufl.dx)
-)
-B_mat.assemble()
-# -
 
 # A PETSc Python preconditioner is any object with an `apply` method.
 # This one applies $\hat{S}^{-1} = B^{-1} M B^{-1}$. The
@@ -377,11 +351,10 @@ A.assemble()
 # matrix it receives rather than one captured here: a line search
 # evaluates the residual in a work vector duplicated from `b`.
 #
-# `x` arrives with its ghost entries out of date, because the Krylov
-# solver has just updated only the owned entries. Bringing them forward
-# before copying into `c` and `mu` is what lets the forms, which read
-# ghost values when integrating over cells owned by another process, see
-# a consistent solution.
+# The Krylov solver updates the owned entries of `x`. The forward scatter
+# refreshes the ghost entries before copying into `c` and `mu`. Assembly
+# needs these values when a locally owned cell uses DOFs owned by another
+# process.
 #
 # The Cahn-Hilliard problem has no Dirichlet conditions -- the boundary
 # conditions are the natural ones -- so neither callback has to lift
@@ -451,16 +424,20 @@ snes.setJacobian(jacobian, A, None)
 # needs one solve with the $(0,0)$ block per application rather than the
 # two a full factorisation needs, for the same iteration count here.
 #
-# Both inner tolerances are deliberately loose. A linear solve only has
-# to return a Newton direction good enough not to cost Newton steps, so
-# `ksp_rtol` is set three orders above the nonlinear tolerance; and the
-# $(0,0)$ solve sits inside a preconditioner, where tightening it beyond
-# `1e-2` buys no outer iterations and costs time.
+# In double precision, the outer linear solve uses a looser relative
+# tolerance than the nonlinear solve. The mass solve inside the
+# preconditioner uses a relative tolerance of `1e-2`.
+# Set `DOLFINX_CH_BLOCK_SCHUR=selfp` to use
+# PETSc's assembled Schur approximation for the benchmark comparison.
 
 # +
-# BoomerAMG where PETSc has hypre, GAMG otherwise. hypre is also passed
-# over in a complex build, where its parallel coarsening corrupts memory;
-# the problem is real-valued whatever PETSc's scalar type is
+schur = os.getenv("DOLFINX_CH_BLOCK_SCHUR", "matched")
+if schur not in ("matched", "selfp"):
+    raise ValueError("DOLFINX_CH_BLOCK_SCHUR must be 'matched' or 'selfp'.")
+matched = schur == "matched"
+amg_prefix = "schur_" if matched else "fieldsplit_mu_"
+
+# Use GAMG for complex scalars or when hypre is unavailable.
 complex_scalars = np.issubdtype(PETSc.ScalarType, np.complexfloating)
 amg = "hypre" if PETSc.Sys().hasExternalPackage("hypre") and not complex_scalars else "gamg"
 
@@ -477,28 +454,30 @@ petsc_options: dict[str, str | float | int] = {
     "pc_type": "fieldsplit",
     "pc_fieldsplit_type": "schur",
     "pc_fieldsplit_schur_fact_type": "upper",
+    "pc_fieldsplit_schur_precondition": "a11" if matched else "selfp",
     # The (0,0) block is a mass matrix: CG with Jacobi is mesh independent
     "fieldsplit_c_ksp_type": "cg",
     "fieldsplit_c_ksp_rtol": 1.0e-2,
     "fieldsplit_c_pc_type": "jacobi",
     "fieldsplit_mu_ksp_type": "preonly",
-    # One AMG V-cycle per application of B^{-1}
-    "schur_ksp_type": "preonly",
-    "schur_pc_type": amg,
 }
+if matched:
+    petsc_options["schur_ksp_type"] = "preonly"
+amg_options: dict[str, str | float | int] = {"pc_type": amg}
 if amg == "hypre":
-    # BoomerAMG's defaults suit two dimensions. These are its documented
-    # three-dimensional settings; they keep the coarse operators sparse,
-    # which is most of the cost of a V-cycle here
-    petsc_options |= {
-        "schur_pc_hypre_type": "boomeramg",
-        "schur_pc_hypre_boomeramg_strong_threshold": 0.7,
-        "schur_pc_hypre_boomeramg_coarsen_type": "HMIS",
-        "schur_pc_hypre_boomeramg_interp_type": "ext+i",
-        "schur_pc_hypre_boomeramg_P_max": 4,
-        "schur_pc_hypre_boomeramg_truncfactor": 0.3,
-        "schur_pc_hypre_boomeramg_agg_nl": 1,
+    # BoomerAMG settings chosen to limit coarse operator fill on this mesh.
+    amg_options |= {
+        "pc_hypre_type": "boomeramg",
+        "pc_hypre_boomeramg_max_iter": 1,
+        "pc_hypre_boomeramg_tol": 0.0,
+        "pc_hypre_boomeramg_strong_threshold": 0.7,
+        "pc_hypre_boomeramg_coarsen_type": "HMIS",
+        "pc_hypre_boomeramg_interp_type": "ext+i",
+        "pc_hypre_boomeramg_P_max": 4,
+        "pc_hypre_boomeramg_truncfactor": 0.3,
+        "pc_hypre_boomeramg_agg_nl": 1,
     }
+petsc_options.update({amg_prefix + key: value for key, value in amg_options.items()})
 
 # The options go into PETSc's global options database under a prefix
 # that only this solver uses, and are removed once the solver is set up
@@ -522,7 +501,10 @@ assign([c, mu], x)
 # setting up a Schur complement needs the operators. The index sets come
 # from the nest, and naming the splits `c` and `mu` is what makes the
 # `fieldsplit_c_` and `fieldsplit_mu_` options above apply to them. The
-# preconditioner for the Schur block is then replaced by the Python one.
+# matched variant supplies a Python PC for the Schur block. It assembles
+# $B = M + aK$ once and takes $M$ from the constant $(1,1)$ block of the
+# Jacobian. In the `selfp` variant, PETSc builds the Schur approximation
+# from the Jacobian blocks and applies AMG directly to it.
 
 # +
 ksp = snes.getKSP()
@@ -534,10 +516,23 @@ for index_set in row_sets + col_sets:
     index_set.destroy()
 pc.setUp()
 
-schur_pc = pc.getFieldSplitSubKSP()[1].getPC()
-schur_pc.setType("python")
-schur_pc.setPythonContext(MatchedSchur(B_mat, A.getNestSubMatrix(1, 1), prefix + "schur_"))
-schur_pc.setUp()
+if matched:
+    a_schur = np.sqrt(theta * dt * lmbda)
+    B_mat = assemble_matrix(
+        fem.form(
+            ufl.inner(dmu, v) * ufl.dx + a_schur * ufl.inner(ufl.grad(dmu), ufl.grad(v)) * ufl.dx
+        )
+    )
+    B_mat.assemble()
+
+    mass_ksp, schur_ksp = pc.getFieldSplitSubKSP()
+    schur_pc = schur_ksp.getPC()
+    schur_pc.setType("python")
+    schur_pc.setPythonContext(MatchedSchur(B_mat, A.getNestSubMatrix(1, 1), prefix + "schur_"))
+    schur_pc.setUp()
+    # The owning KSPs and PCFIELDSPLIT retain references to these objects.
+    for obj in (B_mat, schur_pc, schur_ksp, mass_ksp):
+        obj.destroy()
 
 for key in petsc_options:
     del opts[prefix + key]
@@ -554,13 +549,12 @@ snes.setConvergenceHistory(reset=True)
 # can start from an extrapolation rather than from a standstill.
 
 # +
-out = Path("demo_ch_block")
+out = Path("demo_ch_block" if matched else "demo_ch_block_selfp")
 out.mkdir(parents=True, exist_ok=True)
 file = io.XDMFFile(msh.comm, out / "output.xdmf", "w")
 file.write_mesh(msh)
 file.write_function(c, 0.0)  # the initial condition, before any step
 
-num_steps = 3 if ci else 30
 t = 0.0
 newton_total, krylov_total = 0, 0
 c_prev, mu_prev = np.zeros_like(c.x.array), np.zeros_like(mu.x.array)
@@ -604,9 +598,8 @@ for step in range(num_steps):
 file.close()
 # -
 
-# The figure of merit is the number of Krylov iterations per Newton step.
-# If the preconditioner is doing its job, refining the mesh leaves it
-# unchanged.
+# Compare the average number of Krylov iterations per Newton step
+# across meshes to assess how the preconditioner scales with refinement.
 
 # +
 num_dofs = V.dofmap.index_map.size_global + W.dofmap.index_map.size_global
@@ -626,66 +619,45 @@ if msh.comm.rank == 0:
 # being destroyed.
 
 # +
-for obj in (schur_pc, pc, ksp, snes, A, b, x, B_mat):
+for obj in (pc, ksp, snes, A, b, x):
     obj.destroy()
 PETSc.garbage_cleanup(msh.comm)  # type: ignore[arg-type]
 # -
 
-# Measured on this problem, running the thirty steps above on one
-# process and refining the mesh with everything else held fixed. The
-# comparison is against PETSc's own Schur complement approximation,
-# `-pc_fieldsplit_schur_precondition selfp`, which assembles
-# $A_{11} - A_{10} \, {\rm diag}(A_{00})^{-1} A_{01}$ and is given
-# the same multigrid settings; everything else is identical.
+# ## Results
 #
-# The matched approximation, as the demo runs it:
+# The table reports thirty steps on one process with real double
+# precision and BoomerAMG, using a Release build. PETSc's `selfp` forms
+# $A_{11} - A_{10}\, {\rm diag}(A_{00})^{-1} A_{01}$. Both variants
+# use the same AMG settings and outer and mass solvers. For example, to
+# run the two cases with 16 cells per side:
 #
-# | per side | unknowns | its | time | memory |
-# | --- | --- | --- | --- | --- |
-# | 16 | 9 826   | 13.8 |   2.7 s |  161 MB |
-# | 24 | 31 250  | 15.1 |   7.8 s |  217 MB |
-# | 32 | 71 874  | 15.1 |  20.4 s |  328 MB |
-# | 48 | 235 298 | 16.0 |  74.3 s |  798 MB |
-# | 64 | 549 250 | 17.2 | 185.8 s | 1690 MB |
+# ```sh
+# DOLFINX_CH_BLOCK_CELLS=16 DOLFINX_CH_BLOCK_STEPS=30 \
+#   python demo_cahn-hilliard-block.py
+# DOLFINX_CH_BLOCK_CELLS=16 DOLFINX_CH_BLOCK_STEPS=30 \
+#   DOLFINX_CH_BLOCK_SCHUR=selfp python demo_cahn-hilliard-block.py
+# ```
 #
-# and `selfp` over the same mesh sequence:
+# | Cells per side | Unknowns | Matched | `selfp` |
+# | --- | --- | --- | --- |
+# | 16 | 9 826   | 13.8 /   2.7 s /  161 MB |  9.0 /   3.5 s /  171 MB |
+# | 24 | 31 250  | 15.1 /   7.8 s /  217 MB | 10.1 /  12.8 s /  269 MB |
+# | 32 | 71 874  | 15.1 /  20.4 s /  328 MB | 11.6 /  33.2 s /  457 MB |
+# | 48 | 235 298 | 16.0 /  74.3 s /  798 MB | 17.9 / 141.0 s / 1235 MB |
+# | 64 | 549 250 | 17.2 / 185.8 s / 1690 MB | 25.7 / 436.5 s / 2845 MB |
 #
-# | per side | unknowns | its | time | memory |
-# | --- | --- | --- | --- | --- |
-# | 16 | 9 826   |  9.0 |   3.5 s |  171 MB |
-# | 24 | 31 250  | 10.1 |  12.8 s |  269 MB |
-# | 32 | 71 874  | 11.6 |  33.2 s |  457 MB |
-# | 48 | 235 298 | 17.9 | 141.0 s | 1235 MB |
-# | 64 | 549 250 | 25.7 | 436.5 s | 2845 MB |
+# Each entry gives the average Krylov iterations per Newton step, wall
+# time and peak resident set size. The matched solver's iteration count
+# rises by about a quarter and the `selfp` count nearly triples. The
+# matched solver is faster on all five meshes. It reuses the AMG
+# hierarchy for $B$, whereas the `selfp` matrix contains
+# $f''(c)$ and requires a new hierarchy as the Jacobian changes.
 #
-# where "its" is Krylov iterations per Newton step and the memory
-# columns are peak resident set size for the whole run. Both solvers
-# take the same Newton steps, 116 to 118, and agree to twelve
-# significant figures.
-#
-# Over a fifty-six-fold increase in problem size, the iteration count of
-# the matched approximation rises by a quarter, consistent with the
-# mesh-independent bound above, whereas that of `selfp` nearly triples.
-# The matched approximation is also cheaper to apply. $B$ is fixed, so
-# its multigrid hierarchy is built once for the whole run, whereas the
-# `selfp` matrix contains $f''(c)$, has to be re-formed and re-coarsened
-# at every Newton step, and is denser, which is where the extra memory
-# goes. So the matched approximation is faster at every size, even on
-# the coarser meshes where it needs more iterations: by 30% on the
-# coarsest mesh and by a factor of 2.3 on the finest.
-#
-# The demo is not threaded, but it is parallel. The 549 250-unknown
-# case takes 185.8 s on one process, 117.3 s on two and 69.0 s on four.
-# The iteration count is unchanged; the Newton count moves by a few per
-# cent only because the random initial condition is drawn per process
-# and so depends on how many there are.
-#
-# The usable range of $\Delta t$ and $\lambda$ is limited by the
-# condition $\theta \Delta t\, (\min f'')^{2} < 4 \lambda$ above, and the
-# nonlinear problem gives out beyond it as well: at
-# $\Delta t = 5 \times 10^{-5}$, or at $\lambda = 10^{-3}$ with this time
-# step, $\beta \approx -5$, and Newton's method fails with a direct
-# solver too.
+# In separate parallel runs, the matched solver took 185.8 s on one
+# process, 117.3 s on two and 69.0 s on four for 549 250 unknowns. Both
+# the partition used by AMG and the per-process random initial data can
+# affect iteration counts.
 #
 # ## References
 # ```{bibliography}
