@@ -107,17 +107,62 @@ function, gives a consistent normal, as needed for the surface curl
 rotated Nédélec flux and reproduces the Raviart-Thomas solution.
 
 
-### Assembly over ridges with data on a codimension-2 submesh
+### Assembly over ridges and peaks with data on a submesh
 
 **Authors**: [Jørgen S. Dokken](https://github.com/jorgensd)
 
-A form integrated over the ridges of a mesh (`ufl.dR`) may now have an
-argument or coefficient on a codimension-2 submesh, in the same way that a
-facet integral may have one on a codimension-1 submesh.
+A form integrated over the ridges (`ufl.dr`) or peaks (`ufl.dp`) of a mesh may
+now have an argument or coefficient on a codimension-2 or codimension-3
+submesh, in the same way that a facet integral may have one on a codimension-1
+submesh.
 
-Vertex integrals with data on another mesh remain unsupported and now raise a
-message naming the types that are supported.
 
+### Peak integrals replace vertex integrals
+
+**Authors**: [Paul T. Kühner](https://github.com/schnellerhase) and [Jørgen S. Dokken](https://github.com/jorgensd)
+
+An integral over the vertices of a mesh, previously written with `ufl.dP`, now
+uses the measure for the codimension of those vertices. On a tetrahedral or
+hexahedral mesh, the vertices are peaks (codimension 3), integrated with the new
+measure {py:obj}`ufl.dp`. On a triangular or quadrilateral mesh, the vertices
+are ridges (codimension 2), integrated with {py:obj}`ufl.dr`. For example, on a 3D mesh,
+
+```python
+L = f * v * ufl.dP(1, domain=mesh, subdomain_data=tags)
+```
+
+becomes
+
+```python
+L = f * v * ufl.dp(1, domain=mesh, subdomain_data=tags)
+```
+
+On an interval mesh, `ufl.ds` covers only the boundary vertices, whether integrated over the
+whole mesh or over tagged vertices. To integrate over every vertex of an
+interval mesh, pass `(cell, local vertex)` pairs to `ufl.ds`:
+
+```python
+vertices = np.arange(mesh.topology.index_map(0).size_local, dtype=np.int32)
+mesh.topology.create_connectivity(0, 1)
+mesh.topology.create_connectivity(1, 0)
+entities = dolfinx.fem.compute_integration_domains(
+    dolfinx.fem.IntegralType.exterior_facet, mesh.topology, vertices
+)
+ds = ufl.Measure("ds", domain=mesh, subdomain_data=[(1, entities)])
+L = f * v * ds(1)
+```
+
+With custom integration, ridge and peak integrals accept discontinuous
+elements. Each ridge or peak is integrated from one of the cells that share it,
+and a discontinuous field takes its value from that cell. To choose the cell,
+pass the `(cell, local entity)` pairs yourself. For example, to integrate a
+discontinuous field `g` over ridges, each seen from a chosen cell,
+
+```python
+entities = np.array([[cell_0, local_ridge_0], [cell_1, local_ridge_1]], dtype=np.int32)
+dr = ufl.Measure("dr", domain=mesh, subdomain_data=[(1, entities.ravel())])
+J = g * dr(1)
+```
 
 ### Entity permutations are computed per dimension
 
@@ -218,6 +263,13 @@ and can be deselected with `-m "not hdf5"`.
 `cell_map`/`vertex_map` arguments in that order (previously
 `vertex_map`/`cell_map`), matching the `(entity_map, vertex_map)` order
 {py:func}`dolfinx.mesh.create_submesh` returns them in.
+
+### `IntegralType.vertex` replaced by `IntegralType.peak`
+
+{py:class}`dolfinx.fem.IntegralType` replaces `vertex` with `peak`. In C++,
+`fem::IntegralType` and `ufcx_integral_type` now order their values by
+codimension: `ridge` changes from 4 to 3, and `peak` takes the value 4. Code
+that stores or compares these integer values must be updated.
 
 ### Removal of the deprecated Newton solver
 
