@@ -1747,7 +1747,7 @@ create_mesh(MPI_Comm comm, std::span<const std::int64_t> cells,
 /// @return A sub-geometry and a map from sub-geometry coordinate
 /// degree-of-freedom to the coordinate degree-of-freedom in `geometry`.
 template <std::floating_point T>
-std::pair<Geometry<T>, std::vector<int32_t>>
+std::pair<Geometry<T>, std::vector<std::int32_t>>
 create_subgeometry(const Mesh<T>& mesh, int dim,
                    std::span<const std::int32_t> subentity_to_entity)
 {
@@ -1823,10 +1823,10 @@ create_subgeometry(const Mesh<T>& mesh, int dim,
                          [&igi](auto sub_x_dof) { return igi[sub_x_dof]; });
 
   // Create geometry
-  return {Geometry(
-              sub_x_dof_index_map,
-              std::vector<std::vector<std::int32_t>>{std::move(sub_x_dofmap)},
-              {sub_cmap}, std::move(sub_x), geometry.dim(), std::move(sub_igi)),
+  std::vector<std::vector<std::int32_t>> dofmaps;
+  dofmaps.emplace_back(std::move(sub_x_dofmap));
+  return {Geometry(sub_x_dof_index_map, std::move(dofmaps), {sub_cmap},
+                   std::move(sub_x), geometry.dim(), std::move(sub_igi)),
           std::move(subx_to_x_dofmap)};
 }
 

@@ -330,6 +330,7 @@
 
 # +
 import sys
+from pathlib import Path
 
 from mpi4py import MPI
 from petsc4py import PETSc
@@ -338,7 +339,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 import ufl
-from dolfinx import default_real_type, default_scalar_type, fem, mesh, plot
+from dolfinx import default_real_type, default_scalar_type, fem, has_hdf5, io, mesh, plot
 from dolfinx.fem.petsc import (
     apply_lifting,
     assemble_matrix,
@@ -348,7 +349,6 @@ from dolfinx.fem.petsc import (
     create_vector,
     set_bc,
 )
-from dolfinx.io import XDMFFile
 
 # The problem is real-valued, and the continuation is run to tolerances
 # below single precision, so skip the builds this demo does not support
@@ -830,12 +830,16 @@ snapshots: list[np.ndarray] = []
 
 # XDMF carries fields of the mesh degree only, so the quadratic
 # displacement is interpolated onto a linear space for output. The
-# PyVista frames above draw the quadratic field itself.
+# PyVista frames above draw the quadratic field itself. XDMF output
+# requires DOLFINx to be built with HDF5.
 u_linear = fem.Function(fem.functionspace(msh, ("Lagrange", 1, (3,))), name="displacement")
 
-history = XDMFFile(msh.comm, "out_snap-through/deformation.xdmf", "w")
-history.write_mesh(msh)
-history.write_function(u_linear, 0.0)
+out_folder = Path("out_snap-through")
+out_folder.mkdir(parents=True, exist_ok=True)
+history = io.XDMFFile(msh.comm, out_folder / "deformation.xdmf", "w") if has_hdf5 else None
+if history is not None:
+    history.write_mesh(msh)
+    history.write_function(u_linear, 0.0)
 draw_frame(0, 0.0, 0.0)
 
 
@@ -848,7 +852,8 @@ def record(snes: PETSc.SNES, _its: int, _fnorm: float) -> None:
         path.append((n, lam, w))
         snapshots.append(u.x.array.real.copy())
         u_linear.interpolate(u)
-        history.write_function(u_linear, float(n))
+        if history is not None:
+            history.write_function(u_linear, float(n))
         draw_frame(n, lam, w)
 
 
@@ -910,7 +915,8 @@ assign(u, x_vec)
 snes.solve(None, x_vec)
 x_vec.ghostUpdate(addv=PETSc.InsertMode.INSERT, mode=PETSc.ScatterMode.FORWARD)
 assign(x_vec, u)
-history.close()
+if history is not None:
+    history.close()
 assert snes.getConvergedReason() > 0  # type: ignore[operator]
 # -
 
