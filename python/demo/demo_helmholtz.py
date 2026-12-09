@@ -666,11 +666,11 @@ if pyvista is not None:
 #
 # where $I$ denotes the remaining degrees of freedom. Eigenmodes of
 # $S_i g = \lambda M_{\Gamma} g$, where $M_{\Gamma}$ is the interface mass
-# matrix, with $\operatorname{Re} \lambda < k^{4/3}$
-# {cite}`bootland2021dtn` are the traces the local solves damp least.
-# Extended by a local Helmholtz solve and weighted by the partition of
-# unity, they form the columns of $Z$, and the coarse correction is applied
-# by deflation,
+# matrix, are selected using $\operatorname{Re} \lambda < k^{4/3}$
+# {cite}`bootland2021dtn`. We extend them by a local Helmholtz solve and
+# weight them by the partition of unity. A local SVD removes dependencies
+# introduced by the weights. The retained basis vectors form the columns
+# of $Z$, and the coarse correction is applied by deflation,
 #
 # $$
 # M_{2}^{-1} = Q + M^{-1} (I - A Q), \qquad Q = Z E^{-1} Z^{*},
@@ -685,8 +685,10 @@ if pyvista is not None:
 # the ghost layer of {py:attr}`GhostMode.shared_facet
 # <dolfinx.mesh.GhostMode>`; a forward scatter supplies the ghost values
 # for $R_i$. $D_i$ gives each owned degree of freedom to the first local
-# subdomain whose part, before growing, holds it, so values on $\Gamma_i$
-# are discarded and $R_i^T D_i$ needs no communication. Each process
+# subdomain whose part, before growing, holds it. A retained degree of
+# freedom can lie on $\Gamma_i$ where the available ghost cells do not
+# cover its full neighbourhood. The weights still sum to one for every
+# degree of freedom, and $R_i^T D_i$ needs no communication. Each process
 # holds its subdomains' columns of $Z$, and only the coarse matrix and
 # right-hand side are summed across processes.
 #
@@ -836,8 +838,7 @@ def build_subdomains(mesh_data: io.gmsh.MeshData, V: fem.FunctionSpace, radius: 
         dofs[V_sub.dofmap.list] = V.dofmap.list[parent]
         interface = np.sort(fem.locate_dofs_topological(V_sub, fdim, interface_facets))
         interior = np.setdiff1d(np.arange(dofs.size), interface)
-        # Keep each owned degree-of-freedom from the first subdomain
-        # whose core holds it, away from the artificial interface
+        # Give each owned degree of freedom to its first core.
         in_core = np.isin(dofs, V.dofmap.list[core])
         weight = in_core & (dofs < index_map.size_local) & ~claimed[dofs]
         claimed[dofs[weight]] = True
@@ -871,7 +872,7 @@ def schwarz(subdomains, scatter, num_owned: int):
 
 
 def dtn_coarse_space(subdomains, num_owned: int, threshold: float):
-    """Extend and weight the interface modes below the threshold."""
+    """Build a basis from the weighted extensions of interface modes."""
     columns = []
     for s in subdomains:
         interface, interior = s.interface, s.interior
@@ -880,12 +881,22 @@ def dtn_coarse_space(subdomains, num_owned: int, threshold: float):
         S += s.neumann[interface][:, interior] @ extension
         mass = s.mass[interface][:, interface].toarray()
         eigenvalues, modes = scipy.linalg.eig(S, mass)
-        for mode in modes[:, eigenvalues.real < threshold].T:
-            local = np.empty(s.dofs.size, dtype=dtype)
-            local[interface] = mode
-            local[interior] = extension @ mode
+        traces = modes[:, eigenvalues.real < threshold]
+        local = np.empty((s.dofs.size, traces.shape[1]), dtype=dtype)
+        local[interface] = traces
+        local[interior] = extension @ traces
+
+        # Disjoint masks allow the rank to be determined locally.
+        weighted = local[s.weight]
+        basis, singular_values, _ = scipy.linalg.svd(weighted, full_matrices=False)
+        if singular_values.size == 0:
+            continue
+        rank_tolerance = (
+            max(weighted.shape) * np.finfo(singular_values.dtype).eps * singular_values[0]
+        )
+        for mode in basis[:, singular_values > rank_tolerance].T:
             column = np.zeros(num_owned, dtype=dtype)
-            column[s.dofs[s.weight]] = local[s.weight]
+            column[s.dofs[s.weight]] = mode
             columns.append(column)
     return columns
 
@@ -894,6 +905,8 @@ def two_level(columns, matvec, one_level, num_owned: int, comm):
     """Factorise ``Z* A Z`` and return the deflated preconditioner."""
     offsets = np.cumsum([0, *comm.allgather(len(columns))])
     offset, size = offsets[comm.rank], offsets[-1]
+    if size == 0:
+        return one_level, size
 
     E = np.zeros((size, size), dtype=dtype)
     empty = np.zeros(num_owned, dtype=dtype)
