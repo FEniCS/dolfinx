@@ -4,6 +4,8 @@
 //
 // SPDX-License-Identifier:    LGPL-3.0-or-later
 
+#ifdef HAS_HDF5
+
 #include "HDF5Interface.h"
 #include <algorithm>
 #include <cstddef>
@@ -341,3 +343,5 @@ io::hdf5::get_dataset_shape(hid_t handle, std::string_view dataset_path)
   return std::vector<std::int64_t>(size.begin(), size.end());
 }
 //-----------------------------------------------------------------------------
+
+#endif

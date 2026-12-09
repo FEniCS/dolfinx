@@ -78,7 +78,7 @@ from petsc4py.PETSc import ScalarType
 import numpy as np
 
 import ufl
-from dolfinx import fem, io, mesh, plot
+from dolfinx import fem, has_hdf5, io, mesh, plot
 from dolfinx.fem.petsc import LinearProblem
 
 # -
@@ -169,14 +169,17 @@ assert isinstance(uh, fem.Function)
 
 # The solution can be written to a {py:class}`XDMFFile
 # <dolfinx.io.XDMFFile>` file visualization with [ParaView](https://www.paraview.org/)
-# or [VisIt](https://visit-dav.github.io/visit-website/):
+# or [VisIt](https://visit-dav.github.io/visit-website/). XDMF output
+# requires DOLFINx to be built with HDF5, which `dolfinx.has_hdf5`
+# reports:
 
 # +
 out_folder = Path("out_poisson")
 out_folder.mkdir(parents=True, exist_ok=True)
-with io.XDMFFile(msh.comm, out_folder / "poisson.xdmf", "w") as file:
-    file.write_mesh(msh)
-    file.write_function(uh)
+if has_hdf5:
+    with io.XDMFFile(msh.comm, out_folder / "poisson.xdmf", "w") as file:
+        file.write_mesh(msh)
+        file.write_function(uh)
 # -
 
 # and displayed using [pyvista](https://docs.pyvista.org/).

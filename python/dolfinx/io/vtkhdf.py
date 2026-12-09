@@ -16,6 +16,10 @@ import numpy.typing as npt
 import basix.ufl
 import ufl
 from dolfinx import cpp as _cpp
+
+if not _cpp.common.has_hdf5:
+    raise ImportError("DOLFINx has not been built with HDF5 support.")
+
 from dolfinx.cpp.io import (
     read_vtkhdf_mesh_float32,
     read_vtkhdf_mesh_float64,

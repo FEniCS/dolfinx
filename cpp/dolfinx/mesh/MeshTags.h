@@ -56,7 +56,7 @@ public:
            V&& values, std::string name = "mesh_tags")
       : _topology(std::move(topology)), _dim(dim),
         _indices(std::forward<U>(indices)), _values(std::forward<V>(values)),
-        _name(name)
+        _name(std::move(name))
   {
     if (!_topology)
       throw std::invalid_argument("topology must not be null.");
