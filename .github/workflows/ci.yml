@@ -45,7 +45,7 @@ jobs:
         include:
           - {mpi: openmpi, petsc: true, hdf5: true, scalar: float32, index: int32,
              petsc_dep: "^petsc+mpi+hpddm+metis+mumps+ptscotch+scalapack+superlu-dist~hypre~suite-sparse~double~complex~int64 ^slepc+hpddm"}
-          - {mpi: openmpi, petsc: true, hdf5: true, scalar: float64, index: int32,
+          - {mpi: openmpi, petsc: true, hdf5: true, scalar: float64, index: int32, superlu_dist: "+superlu-dist",
              petsc_dep: "^petsc+mpi+hpddm+hypre+metis+mumps+ptscotch+scalapack+suite-sparse+superlu-dist+double~complex~int64 ^slepc+hpddm"}
           - {mpi: openmpi, petsc: true, hdf5: true, scalar: complex64, index: int32,
              petsc_dep: "^petsc+mpi+hpddm+metis+mumps+ptscotch+scalapack~hypre~suite-sparse~superlu-dist~double+complex~int64 ^slepc+hpddm"}
@@ -61,7 +61,7 @@ jobs:
              petsc_dep: "^petsc+mpi+hpddm+hypre+metis+mumps+ptscotch+scalapack+suite-sparse+superlu-dist+double+complex~int64 ^slepc+hpddm"}
           - {mpi: openmpi, petsc: true, hdf5: false, scalar: float64, index: int32,
              petsc_dep: "^petsc+mpi+hpddm+hypre+metis+mumps+ptscotch+scalapack+suite-sparse+superlu-dist+double~complex~int64 ^slepc+hpddm"}
-          - {mpi: openmpi, petsc: false, hdf5: false}
+          - {mpi: openmpi, petsc: false, hdf5: false, superlu_dist: "+superlu-dist"}
 
     steps:
       - name: Branch and commit SHA
@@ -89,7 +89,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: fenics/spack-fenics
-          ref: 66296efcf25f8e0192c08e5beca3f646a577f3db # main, 2026-12-07
+          ref: c2755355c41f8effc0a3aa2b9fc9468fe232d37a # main, 2026-12-08
           path: spack-fenics
 
       # Add FEniCS Spack packages on top of the upstream Spack packages
