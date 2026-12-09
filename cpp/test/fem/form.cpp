@@ -249,7 +249,7 @@ TEST_CASE("Form with several default kernels of one integral type",
 
   // Copy the form, with each kernel twice and the id -1 for both
   const ufcx_form& form = *form_expr_M_entities;
-  constexpr int num_types = ufcx_integral_type::ridge + 1;
+  constexpr int num_types = ufcx_integral_type::peak + 1;
   std::vector<ufcx_integral*> kernels;
   std::vector<int> ids;
   std::array<int, num_types + 1> offsets{0};
