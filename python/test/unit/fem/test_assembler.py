@@ -2217,6 +2217,62 @@ def test_ridge_peak_integral_accepts_single_valued(make_element, tdim, measure, 
         fem.assemble_scalar(F)
 
 
+@pytest.mark.parametrize("as_argument", [False, True], ids=["coefficient", "argument"])
+@pytest.mark.parametrize("tdim, measure", [(2, dr), (3, dr), (3, dp)], ids=["dr2D", "dr3D", "dp3D"])
+@pytest.mark.parametrize(
+    "integrand",
+    [
+        lambda f, msh: ufl.grad(f)[0],
+        lambda f, msh: ufl.CellDiameter(msh) * f,
+        lambda f, msh: ufl.FacetNormal(msh)[0] * f,
+    ],
+    ids=["grad", "cell_diameter", "facet_normal"],
+)
+def test_ridge_peak_integral_rejects_multi_valued_expression(integrand, tdim, measure, as_argument):
+    """Reject ridge/peak integrands that depend on the cell, even of H1 functions.
+
+    A derivative or a cell/facet geometric quantity takes a different
+    value in each cell attached to the entity.
+    """
+    msh = _unit_mesh(tdim, default_real_type)
+    V = fem.functionspace(msh, ("Lagrange", 1))
+    f = ufl.TestFunction(V) if as_argument else fem.Function(V)
+    with pytest.raises(ValueError, match="not single-valued on the integration entities"):
+        fem.form(integrand(f, msh) * measure(domain=msh))
+
+
+@pytest.mark.parametrize("tdim, measure", [(2, dr), (3, dr), (3, dp)], ids=["dr2D", "dr3D", "dp3D"])
+def test_ridge_peak_integral_submesh(tdim, measure):
+    """A function on a submesh of the integration mesh is multi-valued.
+
+    The cell a ridge/peak of the parent mesh is evaluated in may lie
+    outside the submesh. Conversely, a function on the parent mesh is
+    single-valued on the ridges/peaks of the submesh.
+    """
+    msh = _unit_mesh(tdim, default_real_type)
+    cells = locate_entities(msh, tdim, lambda x: x[0] <= 0.5)
+    smsh, entity_map, _, _ = mesh.create_submesh(msh, tdim, cells)
+
+    def expr(x):
+        return x[0] + 2 * x[1]
+
+    f = fem.Function(fem.functionspace(msh, ("Lagrange", 1)))
+    f.interpolate(expr)
+    f_sub = fem.Function(fem.functionspace(smsh, ("Lagrange", 1)))
+    f_sub.interpolate(expr)
+
+    # Parent function over submesh entities matches the submesh function
+    F = fem.form(f * measure(domain=smsh), entity_maps=[entity_map])
+    F_sub = fem.form(f_sub * measure(domain=smsh))
+    value = msh.comm.allreduce(fem.assemble_scalar(F), op=MPI.SUM)
+    expected = msh.comm.allreduce(fem.assemble_scalar(F_sub), op=MPI.SUM)
+    assert value == pytest.approx(expected)
+
+    # Submesh function over parent entities is rejected
+    with pytest.raises(ValueError, match="not single-valued on the integration entities"):
+        fem.form(f_sub * measure(domain=msh), entity_maps=[entity_map])
+
+
 @pytest.mark.parametrize("tdim, measure", [(2, dr), (3, dr), (3, dp)], ids=["dr2D", "dr3D", "dp3D"])
 def test_ridge_peak_integral_explicit_entities_discontinuous(tdim, measure):
     """A DG function is accepted when the integration entities fix the cell.

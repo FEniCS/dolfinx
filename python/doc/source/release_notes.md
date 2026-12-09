@@ -152,9 +152,12 @@ ds = ufl.Measure("ds", domain=mesh, subdomain_data=[(1, entities)])
 L = f * v * ds(1)
 ```
 
-With custom integration, ridge and peak integrals accept discontinuous
-elements. Each ridge or peak is integrated from one of the cells that share it,
-and a discontinuous field takes its value from that cell. To choose the cell,
+Each ridge or peak is integrated from one of the cells that share it, so
+without custom integration {py:func}`dolfinx.fem.form` rejects an integrand
+that is not single-valued there: a discontinuous field, a derivative, cell
+geometry, or a function on a submesh of the integration mesh (see
+{py:func}`ufl.algorithms.check_single_valued`). With custom integration, a
+discontinuous field takes its value from the chosen cell. To choose the cell,
 pass the `(cell, local entity)` pairs yourself. For example, to integrate a
 discontinuous field `g` over ridges, each seen from a chosen cell,
 
