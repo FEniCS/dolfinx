@@ -2,8 +2,7 @@
 
 ## v0.12.0
 
-Since v0.11.0, DOLFINx has merged 359 pull requests. Seventeen contributors
-opened 351 of them, and Dependabot opened the other eight.
+Since v0.11.0, we have merged 359 pull requests into DOLFINx, with contributions from 17 people.
 
 See the [full diff from v0.11.0 to v0.12.0](https://github.com/FEniCS/dolfinx/compare/v0.11.0...v0.12.0).
 
