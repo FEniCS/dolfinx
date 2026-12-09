@@ -398,26 +398,18 @@ gmsh.finalize()
 msh = mesh_data.mesh
 # -
 
-# ## Subdomains in parallel
+# ## Subdomains
 #
-# Each process partitions its cells on {py:data}`MPI.COMM_SELF
-# <mpi4py.MPI.COMM_SELF>`, grows each part by one cell layer, and assembles
-# the local operators on separate meshes. The overlap between processes is
-# the ghost layer of {py:attr}`GhostMode.shared_facet
-# <dolfinx.mesh.GhostMode>`; a forward scatter supplies the ghost values
-# for $R_i$. $D_i$ gives each owned degree of freedom to the first local
-# subdomain whose part, before growing, holds it. A retained degree of
-# freedom can lie on $\Gamma_i$ where the available ghost cells do not
-# cover its full neighbourhood. The weights still sum to one for every
-# degree of freedom, and $R_i^T D_i$ needs no communication. Each process
-# holds its subdomains' columns of $Z$, and only the coarse matrix and
-# right-hand side are summed across processes.
+# The subdomains come from the mesh distribution. Each process
+# partitions the cells it holds, grows each part into an overlapping
+# subdomain and copies it onto a mesh of its own, on which the local
+# operators are assembled like those of any other problem. The overlap
+# between processes is the ghost layer of {py:attr}`GhostMode.shared_facet
+# <dolfinx.mesh.GhostMode>`, so a subdomain may contain ghost cells.
 #
-# The Krylov solves use complex PETSc in parallel, with a Python
-# preconditioner, and SciPy in serial, which also works with real PETSc;
-# the demo runs whichever are available. SciPy tests the true residual,
-# PETSc's left-preconditioned GMRES the preconditioned one. Errors are
-# relative to the first direct solution.
+# The parameters of the solver are the number of subdomains on each
+# process, the overlap, the selection threshold for the coarse space, and
+# the GMRES settings.
 
 # +
 subdomains_per_process = 4
@@ -426,7 +418,11 @@ coarse_threshold = k ** (4 / 3) * (2 * radius) ** (1 / 3)
 iteration_limit = 500
 restart = 100
 tolerance = np.sqrt(np.finfo(dtype).eps)
+radiation_marker, interface_marker = 1, 2  # Subdomain facet tags
 # -
+
+# Each subdomain keeps its map into the process's degrees of freedom,
+# its partition-of-unity weights, and the factorised local operators.
 
 
 class Subdomain(typing.NamedTuple):
@@ -440,6 +436,13 @@ class Subdomain(typing.NamedTuple):
     mass: scipy.sparse.csc_matrix
     impedance: scipy.sparse.linalg.SuperLU
     interior_lu: scipy.sparse.linalg.SuperLU
+
+
+# The cells a process holds are partitioned on {py:data}`MPI.COMM_SELF
+# <mpi4py.MPI.COMM_SELF>`, and each part is grown by layers of cells
+# sharing a vertex with it. A degree of freedom on the boundary of a
+# part then lies inside the grown subdomain, away from its artificial
+# interface, unless the process does not hold all the cells around it.
 
 
 def partition_local_cells(msh: mesh.Mesh, num_parts: int, layers: int):
@@ -466,6 +469,12 @@ def partition_local_cells(msh: mesh.Mesh, num_parts: int, layers: int):
             grown = mesh.compute_incident_entities(topology, incident, 0, tdim)
         partition.append((core, grown))
     return partition
+
+
+# A subdomain's cells are copied onto a mesh on `MPI.COMM_SELF`, and the
+# facet tags carried over through their geometry nodes. The boundary
+# facets of the subdomain mesh that carry no tag form the artificial
+# interface $\Gamma_i$.
 
 
 def subdomain_mesh(msh: mesh.Mesh, cells):
@@ -512,14 +521,59 @@ def subdomain_facet_tags(msh: mesh.Mesh, tags: mesh.MeshTags, cells, sub_msh: me
     )
 
 
+# On a subdomain, the Neumann matrix $A$ is the Helmholtz operator with
+# the radiation condition on $\Gamma_{R}$ and the natural condition on
+# $\Gamma_i$; the obstacle is sound-hard, so it contributes nothing. With
+# the interface mass matrix $M_{\Gamma}$, the impedance condition gives
+# the ORAS local operator $A_i = A - i k M_{\Gamma}$, and $A$ itself
+# gives the DtN operator.
+
+
+def local_operators(sub_msh: mesh.Mesh, facet_tags: mesh.MeshTags, radius: float):
+    """Assemble the Neumann and interface mass matrices of a subdomain.
+
+    The wavenumber, polynomial degree and facet markers are taken from
+    the parameters set above.
+
+    Returns:
+        The subdomain's function space, Neumann matrix and interface
+        mass matrix.
+    """
+    V_sub = fem.functionspace(sub_msh, ("Lagrange", degree))
+    u, v = ufl.TrialFunction(V_sub), ufl.TestFunction(V_sub)
+    ds = ufl.Measure("ds", domain=sub_msh, subdomain_data=facet_tags)
+    beta = fem.Constant(sub_msh, dtype(1j * k - 1 / (2 * radius)))
+    mass = ufl.inner(u, v)
+    a = (ufl.inner(ufl.grad(u), ufl.grad(v)) - k**2 * mass) * ufl.dx
+    a -= beta * mass * ds(radiation_marker)
+    m = mass * ds(interface_marker)
+    A = fem.assemble_matrix(fem.form(a, dtype=dtype)).to_scipy().tocsc()
+    M = fem.assemble_matrix(fem.form(m, dtype=dtype)).to_scipy().tocsc()
+    return V_sub, A, M
+
+
+# A subdomain's degrees of freedom are mapped to the process's through
+# the parent of each subdomain cell, without matching coordinates. $D_i$
+# gives each owned degree of freedom to the first subdomain whose part,
+# before growing, holds it. The weights sum to one for every degree of
+# freedom, although a retained degree of freedom can lie on $\Gamma_i$
+# where the process's ghost cells do not cover its full neighbourhood.
+
+
 def build_subdomains(mesh_data: io.gmsh.MeshData, V: fem.FunctionSpace, radius: float):
-    """Assemble local operators and compute their partition weights."""
+    """Build the subdomains of the cells this process holds.
+
+    The number of subdomains, the overlap, the wavenumber and the
+    facet markers are taken from the parameters set above.
+
+    Returns:
+        The process's subdomains.
+    """
     msh = mesh_data.mesh
     fdim = msh.topology.dim - 1
     tags = mesh_data.facet_tags
     assert tags is not None, "Facet tags are missing"
     radiating_tag = mesh_data.physical_groups["radiating"].tag
-    radiation_marker, interface_marker = 1, 2
     index_map = V.dofmap.index_map
     claimed = np.zeros(index_map.size_local + index_map.num_ghosts, dtype=bool)
 
@@ -536,17 +590,7 @@ def build_subdomains(mesh_data: io.gmsh.MeshData, V: fem.FunctionSpace, radius: 
         marked = np.union1d(radiating_facets, interface_facets)
         values = np.where(np.isin(marked, interface_facets), interface_marker, radiation_marker)
         facet_tags = mesh.meshtags(sub_msh, fdim, marked, values.astype(np.int32))
-
-        V_sub = fem.functionspace(sub_msh, ("Lagrange", degree))
-        u, v = ufl.TrialFunction(V_sub), ufl.TestFunction(V_sub)
-        ds = ufl.Measure("ds", domain=sub_msh, subdomain_data=facet_tags)
-        beta = fem.Constant(sub_msh, dtype(1j * k - 1 / (2 * radius)))
-        mass = ufl.inner(u, v)
-        a = (ufl.inner(ufl.grad(u), ufl.grad(v)) - k**2 * mass) * ufl.dx
-        a -= beta * mass * ds(radiation_marker)
-        m = mass * ds(interface_marker)
-        A = fem.assemble_matrix(fem.form(a, dtype=dtype)).to_scipy().tocsc()
-        M = fem.assemble_matrix(fem.form(m, dtype=dtype)).to_scipy().tocsc()
+        V_sub, A, M = local_operators(sub_msh, facet_tags, radius)
 
         # A subdomain cell keeps its parent's vertex order, and Lagrange
         # dofmaps are permuted to the reference cell, so the two cell
@@ -575,6 +619,15 @@ def build_subdomains(mesh_data: io.gmsh.MeshData, V: fem.FunctionSpace, radius: 
     return subdomains
 
 
+# ## One-level preconditioner
+#
+# The two parallel operations in $R_i^{T} D_i A_i^{-1} R_i$ are ones a
+# distributed vector already provides: $R_i$ reads the owned and ghost
+# entries after a forward scatter, and $R_i^{T} D_i$ keeps owned entries
+# only, each from one of the process's subdomains, so it needs no
+# communication.
+
+
 def schwarz(subdomains, scatter, num_owned: int):
     """Return the restricted additive Schwarz preconditioner."""
 
@@ -589,6 +642,46 @@ def schwarz(subdomains, scatter, num_owned: int):
     return apply
 
 
+# ## Coarse space
+#
+# On each subdomain the Schur complement $S_i$ is formed from the Neumann
+# matrix, and the eigenmodes of $S_i g = \lambda M_{\Gamma} g$ below the
+# threshold are extended into the subdomain by a solve with $A_{II}$.
+# Away from the radiation boundary the matrices are real symmetric and
+# $M_{\Gamma}$ is positive definite, so a Hermitian eigensolver applies.
+
+
+def dtn_modes(s: Subdomain, threshold: float) -> np.ndarray:
+    """Compute the extended DtN eigenmodes of a subdomain.
+
+    Returns:
+        The selected modes on the subdomain's degrees-of-freedom, one
+        per column.
+    """
+    interface, interior = s.interface, s.interior
+    extension = -s.interior_lu.solve(s.neumann[interior][:, interface].toarray())
+    S = s.neumann[interface][:, interface].toarray()
+    S += s.neumann[interface][:, interior] @ extension
+    mass = s.mass[interface][:, interface].toarray()
+    if s.neumann.imag.count_nonzero() == 0:
+        # No radiation facets: S is real symmetric, M_Gamma SPD
+        eigenvalues, modes = scipy.linalg.eigh((S + S.conj().T) / 2, mass)
+    else:
+        eigenvalues, modes = scipy.linalg.eig(S, mass)
+    traces = modes[:, eigenvalues.real < threshold]
+    local = np.empty((s.dofs.size, traces.shape[1]), dtype=dtype)
+    local[interface] = traces
+    local[interior] = extension @ traces
+    return local
+
+
+# The modes are weighted by $D_i$ and mapped to the process's owned
+# degrees of freedom. The weights can make modes linearly dependent, and
+# as the subdomains' weights do not overlap, an SVD of each subdomain's
+# weighted modes removes the dependencies locally. Each process holds the
+# columns of $Z$ for its own subdomains, as a sparse matrix.
+
+
 def dtn_coarse_space(subdomains, num_owned: int, threshold: float):
     """Build a basis from the weighted extensions of interface modes.
 
@@ -598,23 +691,7 @@ def dtn_coarse_space(subdomains, num_owned: int, threshold: float):
     """
     blocks = [scipy.sparse.csc_matrix((num_owned, 0), dtype=dtype)]
     for s in subdomains:
-        interface, interior = s.interface, s.interior
-        extension = -s.interior_lu.solve(s.neumann[interior][:, interface].toarray())
-        S = s.neumann[interface][:, interface].toarray()
-        S += s.neumann[interface][:, interior] @ extension
-        mass = s.mass[interface][:, interface].toarray()
-        if s.neumann.imag.count_nonzero() == 0:
-            # No radiation facets: S is real symmetric, M_Gamma SPD
-            eigenvalues, modes = scipy.linalg.eigh((S + S.conj().T) / 2, mass)
-        else:
-            eigenvalues, modes = scipy.linalg.eig(S, mass)
-        traces = modes[:, eigenvalues.real < threshold]
-        local = np.empty((s.dofs.size, traces.shape[1]), dtype=dtype)
-        local[interface] = traces
-        local[interior] = extension @ traces
-
-        # Disjoint masks allow the rank to be determined locally.
-        weighted = local[s.weight]
+        weighted = dtn_modes(s, threshold)[s.weight]
         basis, singular_values, _ = scipy.linalg.svd(weighted, full_matrices=False)
         if singular_values.size == 0:
             continue
@@ -630,6 +707,16 @@ def dtn_coarse_space(subdomains, num_owned: int, threshold: float):
             )
         )
     return scipy.sparse.hstack(blocks, format="csc")
+
+
+# ## Two-level preconditioner
+#
+# Each column of $Z$ is non-zero on its own process only, so a process
+# can compute the rows of $E = Z^{*} A Z$ for its own columns. For each
+# column in turn, every process takes part in the product with $A$, the
+# owner supplying the column and the others zero, and fills its rows.
+# Only the small matrix $E$ and the coarse right-hand side are summed
+# across processes.
 
 
 def two_level(Z, matvec, one_level, comm):
@@ -661,6 +748,17 @@ def two_level(Z, matvec, one_level, comm):
     return apply, size
 
 
+# ## Krylov solvers
+#
+# Only the global operator and the Krylov method depend on the backend.
+# With complex PETSc, the operator is a `PETSc.Mat` and the
+# preconditioner a Python `PC` inside PETSc's GMRES, which runs on any
+# number of processes. Otherwise DOLFINx's own matrix is passed to SciPy's
+# GMRES, on one process. Both also factorise the operator directly, for
+# comparison. The stopping tests differ: SciPy tests the true residual,
+# PETSc's left-preconditioned GMRES the preconditioned one.
+
+
 class SchwarzPreconditioner:
     """Adapt a preconditioner on owned entries to a PETSc Python PC."""
 
@@ -673,7 +771,10 @@ class SchwarzPreconditioner:
 
 
 def petsc_backend(a: ufl.Form, L: ufl.Form, comm):
-    """Assemble a PETSc operator for mat-vecs, LU and GMRES."""
+    """Assemble a PETSc operator for mat-vecs, LU and GMRES.
+
+    The GMRES settings are taken from the parameters set above.
+    """
     A = fem_petsc.assemble_matrix(fem.form(a, dtype=dtype))
     A.assemble()
     rhs = fem_petsc.assemble_vector(fem.form(L, dtype=dtype))
@@ -719,7 +820,10 @@ def petsc_backend(a: ufl.Form, L: ufl.Form, comm):
 
 
 def scipy_backend(a: ufl.Form, L: ufl.Form):
-    """Assemble a serial SciPy operator for mat-vecs, LU and GMRES."""
+    """Assemble a serial SciPy operator for mat-vecs, LU and GMRES.
+
+    The GMRES settings are taken from the parameters set above.
+    """
     A = fem.assemble_matrix(fem.form(a, dtype=dtype))
     A.scatter_reverse()
     rhs = fem.assemble_vector(fem.form(L, dtype=dtype))
@@ -751,6 +855,14 @@ def scipy_backend(a: ufl.Form, L: ufl.Form):
     return matvec, solve
 
 
+# ## Solving
+#
+# The forms are assembled on the distributed mesh, with a ghosted vector
+# for the forward scatter that $R_i$ needs. The demo builds the
+# preconditioners, then runs the direct solver and both Schwarz methods
+# on whichever backends are available, reporting the elapsed time of the
+# slowest process. Errors are relative to the first direct solution.
+
 # +
 comm = msh.comm
 tdim = msh.topology.dim
@@ -770,6 +882,11 @@ def scatter(x_owned):
     return ghosted.array
 
 
+def global_norm(x):
+    """Compute the global Euclidean norm from the owned entries."""
+    return np.sqrt(comm.allreduce(float(np.vdot(x, x).real), MPI.SUM))
+
+
 backends = {}
 if petsc_is_complex:
     backends["PETSc"] = petsc_backend(a, L, comm)
@@ -777,7 +894,6 @@ if comm.size == 1:
     backends["SciPy"] = scipy_backend(a, L)
 matvec, _ = next(iter(backends.values()))
 
-# Report the elapsed time of the slowest process.
 start = time.perf_counter()
 subdomains = build_subdomains(mesh_data, V, radius)
 one_level = schwarz(subdomains, scatter, num_owned)
@@ -787,12 +903,6 @@ start = time.perf_counter()
 Z = dtn_coarse_space(subdomains, num_owned, coarse_threshold)
 two_level_apply, coarse_size = two_level(Z, matvec, one_level, comm)
 coarse_time = comm.allreduce(time.perf_counter() - start, MPI.MAX)
-
-
-def global_norm(x):
-    """Compute the global Euclidean norm from the owned entries."""
-    return np.sqrt(comm.allreduce(float(np.vdot(x, x).real), MPI.SUM))
-
 
 num_subdomains = comm.allreduce(len(subdomains), MPI.SUM)
 PETSc.Sys.Print(
