@@ -102,10 +102,9 @@ import numpy as np
 import basix
 import ufl
 from basix.ufl import blocked_element, element, enriched_element, mixed_element
-from dolfinx import default_real_type, fem, mesh
+from dolfinx import default_real_type, fem, has_hdf5, mesh
 from dolfinx.fem.petsc import LinearProblem
 from dolfinx.io import gmsh as gmshio
-from dolfinx.io import vtkhdf
 
 comm = MPI.COMM_WORLD
 R, length = 1.0, 2.0
@@ -501,7 +500,8 @@ if comm.rank == 0:
 # displacement as point data. Equispaced cubic nodes preserve the bubble
 # contribution and match VTK's Lagrange node convention. Each cell has
 # its own nodes, so the interpolated displacement is preserved cellwise.
-# The VTKHDF writer names its point-data array `u`.
+# VTKHDF output requires HDF5 support. The writer names its point-data
+# array `u`.
 #
 # Open `out_shell/shell.vtkhdf` in ParaView, click **Apply**, and use
 # **Surface** representation and **Reset Camera**. Apply **Warp By Vector**
@@ -518,6 +518,8 @@ def keep_cells_on_rank(
 
 def write_shell_vtkhdf(filename: Path, displacement: fem.Function, coordinates: np.ndarray) -> None:
     """Write cubic geometry and displacement with matching nodes."""
+    from dolfinx.io import vtkhdf
+
     V_output = displacement.function_space
     source = V_output.mesh
     index_map = V_output.dofmap.index_map
@@ -551,26 +553,27 @@ def write_shell_vtkhdf(filename: Path, displacement: fem.Function, coordinates: 
     vtkhdf.write_point_data(filename, output_mesh, values.ravel(), 0.0)
 
 
-output_element = element(
-    "DG",
-    msh.basix_cell(),
-    3,
-    lagrange_variant=basix.LagrangeVariant.equispaced,
-    shape=(3,),
-    dtype=default_real_type,
-)
-V_out = fem.functionspace(msh, output_element)
-displacement = fem.Function(V_out, dtype=PETSc.ScalarType)
-displacement.interpolate(solution.sub(0))
-reference_position = fem.Function(V_out, dtype=default_real_type)
-reference_position.interpolate(
-    fem.Expression(position, V_out.element.interpolation_points, dtype=default_real_type)
-)
-out_folder = Path("out_shell")
-out_folder.mkdir(exist_ok=True)
-write_shell_vtkhdf(
-    out_folder / "shell.vtkhdf", displacement, reference_position.x.array.reshape(-1, 3)
-)
+if has_hdf5:
+    output_element = element(
+        "DG",
+        msh.basix_cell(),
+        3,
+        lagrange_variant=basix.LagrangeVariant.equispaced,
+        shape=(3,),
+        dtype=default_real_type,
+    )
+    V_out = fem.functionspace(msh, output_element)
+    displacement = fem.Function(V_out, dtype=PETSc.ScalarType)
+    displacement.interpolate(solution.sub(0))
+    reference_position = fem.Function(V_out, dtype=default_real_type)
+    reference_position.interpolate(
+        fem.Expression(position, V_out.element.interpolation_points, dtype=default_real_type)
+    )
+    out_folder = Path("out_shell")
+    out_folder.mkdir(exist_ok=True)
+    write_shell_vtkhdf(
+        out_folder / "shell.vtkhdf", displacement, reference_position.x.array.reshape(-1, 3)
+    )
 # -
 
 # ## Starting from a Gmsh surface mesh
@@ -1038,14 +1041,15 @@ if comm.rank == 0:
 # -
 
 # +
-V_surface_out = fem.functionspace(surface, output_element)
-surface_displacement = fem.Function(V_surface_out, dtype=PETSc.ScalarType)
-surface_displacement.interpolate(surface_solution.sub(0))
-write_shell_vtkhdf(
-    out_folder / "shell_gmsh.vtkhdf",
-    surface_displacement,
-    V_surface_out.tabulate_dof_coordinates(),
-)
+if has_hdf5:
+    V_surface_out = fem.functionspace(surface, output_element)
+    surface_displacement = fem.Function(V_surface_out, dtype=PETSc.ScalarType)
+    surface_displacement.interpolate(surface_solution.sub(0))
+    write_shell_vtkhdf(
+        out_folder / "shell_gmsh.vtkhdf",
+        surface_displacement,
+        V_surface_out.tabulate_dof_coordinates(),
+    )
 # -
 
 # Open `out_shell/shell_gmsh.vtkhdf` with the same ParaView steps.
@@ -1058,8 +1062,8 @@ del surface_problem, surface_tdnns_problem, problem, problem_tdnns, verification
 
 # ## PyVista visualization
 #
-# If PyVista is installed, read the two VTKHDF files on rank zero and
-# plot the complete shells, including when the solver runs under MPI.
+# With HDF5 support and PyVista installed, read the two VTKHDF files on
+# rank zero and plot the complete shells, including under MPI.
 # Show displacement magnitude on the deformed surface, with deformation
 # amplified by at most 1000, capped at 15% of the panel length, and the
 # reference mesh in grey. Annotate the actual amplification factor. A
@@ -1068,7 +1072,7 @@ del surface_problem, surface_tdnns_problem, problem, problem_tdnns, verification
 # Set `PYVISTA_OFF_SCREEN=true` to save images without opening windows.
 
 # +
-if comm.rank == 0:
+if has_hdf5 and comm.rank == 0:
     try:
         import pyvista
     except ModuleNotFoundError:
