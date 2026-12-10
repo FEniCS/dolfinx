@@ -137,11 +137,14 @@ target_link_libraries(dolfinx PUBLIC MPI::MPI_CXX)
 
 target_link_libraries(dolfinx PUBLIC spdlog::spdlog)
 
-# HDF5
-target_link_libraries(dolfinx PUBLIC hdf5::hdf5)
-
 # ------------------------------------------------------------------------------
 # Optional packages
+
+# HDF5
+if(_DOLFINX_USE_HDF5 AND HDF5_FOUND)
+  target_link_libraries(dolfinx PUBLIC hdf5::hdf5)
+  target_compile_definitions(dolfinx PUBLIC HAS_HDF5)
+endif()
 
 # ADIOS2
 if(_DOLFINX_USE_ADIOS2 AND ADIOS2_FOUND)
@@ -192,8 +195,15 @@ if(_DOLFINX_USE_KAHIP AND TARGET KaHIP::KaHIP)
 endif()
 
 # SuperLU_DIST
-if(_DOLFINX_USE_SUPERLU_DIST AND TARGET PkgConfig::SUPERLU_DIST)
+if(_DOLFINX_USE_SUPERLU_DIST AND SuperLU_DIST_FOUND)
   target_compile_definitions(dolfinx PUBLIC HAS_SUPERLU_DIST)
+  # Partitioners can share a prefix with an older SuperLU_DIST installation.
+  target_include_directories(
+    dolfinx
+    SYSTEM
+    BEFORE
+    PRIVATE ${SUPERLU_DIST_INCLUDE_DIRS}
+  )
   target_link_libraries(dolfinx PRIVATE PkgConfig::SUPERLU_DIST)
 endif()
 
@@ -267,6 +277,7 @@ install(
     ${DOLFINX_SOURCE_DIR}/cmake/modules/DolfinxDemo.cmake
     ${DOLFINX_SOURCE_DIR}/cmake/modules/DolfinxPkgConfigHelpers.cmake
     ${DOLFINX_SOURCE_DIR}/cmake/modules/FindParMETIS.cmake
+    ${DOLFINX_SOURCE_DIR}/cmake/modules/FindSuperLU_DIST.cmake
     ${DOLFINX_SOURCE_DIR}/cmake/modules/FindKaHIP.cmake
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/dolfinx
   COMPONENT Development
@@ -290,8 +301,8 @@ block(
   if(TARGET PkgConfig::SLEPC)
     list(APPEND PKG_REQUIRES ${SLEPC_MODULE_NAME})
   endif()
-  if(TARGET PkgConfig::SUPERLU_DIST)
-    list(APPEND PKG_REQUIRES ${SUPERLU_DIST_MODULE_NAME})
+  if(SuperLU_DIST_FOUND)
+    list(APPEND PKG_REQUIRES "superlu_dist >= 9.3.2")
   endif()
 
   list(JOIN PKG_REQUIRES " " PKG_REQUIRES)
