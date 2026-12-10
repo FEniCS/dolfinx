@@ -18,7 +18,6 @@ import ufl
 from basix.ufl import element
 from dolfinx import default_real_type
 from dolfinx.fem import assemble_scalar, form, mixed_topology_form
-from dolfinx.io import XDMFFile
 from dolfinx.io.gmsh import model_to_mesh
 from dolfinx.io.utils import cell_perm_vtk
 from dolfinx.mesh import CellType, Mesh, create_mesh, create_submesh
@@ -712,10 +711,13 @@ def test_map_vtk_to_dolfin(vtk, dolfin, cell_type, dtype) -> None:
     assert (cell_p == vtk).all()
 
 
+@pytest.mark.hdf5
 @pytest.mark.skipif(default_real_type != np.float64, reason="float32 not supported yet")
 @pytest.mark.skip_in_parallel
 @pytest.mark.parametrize("dtype", [np.float64])
 def test_xdmf_input_tri(datadir, dtype) -> None:
+    from dolfinx.io import XDMFFile
+
     with XDMFFile(
         MPI.COMM_WORLD, Path(datadir, "mesh.xdmf"), "r", encoding=XDMFFile.Encoding.ASCII
     ) as xdmf:
@@ -761,7 +763,7 @@ def test_gmsh_mixed_mesh_2d(order, dtype) -> None:
             cell_name = cell_type.name
             cmap = mesh.geometry.cmaps[i]
             domain = ufl.Mesh(
-                basix.ufl.element(
+                element(
                     "Lagrange",
                     cell_name,
                     cmap.degree,
@@ -886,7 +888,7 @@ def test_gmsh_mixed_mesh_3d(order, dtype) -> None:
             cell_name = cell_type.name
             cmap = mesh.geometry.cmaps[i]
             domain = ufl.Mesh(
-                basix.ufl.element(
+                element(
                     "Lagrange",
                     cell_name,
                     cmap.degree,

@@ -60,7 +60,7 @@ jobs:
 
       # Ninja avoids vcpkg resolving debug libraries into a Release build.
       - name: Set up MSVC developer environment
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: TheMrMilchmann/setup-msvc-dev@v4
         with:
           arch: amd64
 
@@ -125,7 +125,7 @@ jobs:
           cmake --build build-dir --config Release
           cmake --install build-dir --config Release --prefix D:/a/dolfinx/ufcx-install
 
-      - uses: mpi4py/setup-mpi@v1.4.4
+      - uses: mpi4py/setup-mpi@v1.4.5
         with:
           mpi: "intelmpi"
 
@@ -136,7 +136,7 @@ jobs:
       - name: Configure DOLFINx (C++)
         working-directory: dolfinx-src/cpp
         run: |
-          cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DDOLFINX_BUILD_DEMOS=ON -DINSTALL_RUNTIME_DEPENDENCIES=ON -DDOLFINX_BASIX_PYTHON=OFF -DDOLFINX_UFCX_PYTHON=OFF -Dufcx_DIR="D:/a/dolfinx/ufcx-install/share/ufcx/cmake" -DDOLFINX_ENABLE_SCOTCH=ON -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_OVERLAY_PORTS="cmake/vcpkg-overlay" -DVCPKG_MANIFEST_FEATURES=basix-from-source -B build-dir -S .
+          cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DDOLFINX_BUILD_DEMOS=ON -DINSTALL_RUNTIME_DEPENDENCIES=ON -DDOLFINX_BASIX_PYTHON=OFF -DDOLFINX_UFCX_PYTHON=OFF -Dufcx_DIR="D:/a/dolfinx/ufcx-install/share/ufcx/cmake" -DDOLFINX_ENABLE_HDF5=ON -DDOLFINX_ENABLE_SCOTCH=ON -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_OVERLAY_PORTS="cmake/vcpkg-overlay" -DVCPKG_MANIFEST_FEATURES=basix-from-source -B build-dir -S .
 
       - name: Install Basix Python build dependencies
         run: |
@@ -154,7 +154,11 @@ jobs:
       - name: Insert add_dll_directory calls into DOLFINx
         working-directory: dolfinx-src/python/dolfinx
         run: |
-          (Get-Content __init__.py).Replace('# WINDOWSDLL', 'import os; os.add_dll_directory("D:/a/dolfinx/dolfinx-install/bin"); os.add_dll_directory("C:/Program Files (x86)/Intel/oneAPI/mpi/latest/opt/mpi/libfabric/bin")') | Set-Content __init__.py
+          # libfabric.dll location varies between Intel MPI releases
+          $ofi = (Get-ChildItem -Path $env:ONEAPI_ROOT -Recurse -Filter libfabric.dll | Select-Object -First 1).DirectoryName
+          if (-not $ofi) { throw "libfabric.dll not found under $env:ONEAPI_ROOT" }
+          $ofi = $ofi -replace '\\', '/'
+          (Get-Content __init__.py).Replace('# WINDOWSDLL', 'import os; os.add_dll_directory("D:/a/dolfinx/dolfinx-install/bin"); os.add_dll_directory("' + $ofi + '")') | Set-Content __init__.py
           Get-Content __init__.py
 
       - name: Build and install DOLFINx (C++)
@@ -200,7 +204,7 @@ jobs:
         run: |
           pip install gmsh networkx matplotlib scipy pyvista
 
-      - uses: pyvista/setup-headless-display-action@v5.1.0
+      - uses: pyvista/setup-headless-display-action@v5.2.0
 
       - name: Run Python demos, skip demo_comm-pattern (serial)
         working-directory: dolfinx-src/python/demo

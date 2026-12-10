@@ -13,7 +13,6 @@
 #include <dolfinx/fem/ElementDofLayout.h>
 #include <dolfinx/fem/Function.h>
 #include <dolfinx/io/VTKFile.h>
-#include <dolfinx/io/XDMFFile.h>
 #include <dolfinx/io/utils.h>
 #include <dolfinx/mesh/Mesh.h>
 #include <dolfinx/mesh/MeshTags.h>
@@ -34,6 +33,10 @@
 #include <dolfinx/io/ADIOS2Writers.h>
 #endif
 
+#ifdef HAS_HDF5
+#include <dolfinx/io/XDMFFile.h>
+#endif
+
 namespace dolfinx_wrappers
 {
 namespace nb = nanobind;
@@ -43,6 +46,7 @@ namespace md = MDSPAN_IMPL_STANDARD_NAMESPACE;
 template <typename T, std::size_t ndim>
 using mdspan_t = md::mdspan<const T, md::dextents<std::size_t, ndim>>;
 
+#ifdef HAS_HDF5
 /// Add real-valued mesh functions to XDMFFile
 template <typename T>
 void declare_xdmf_real_fn(auto&& m)
@@ -74,6 +78,7 @@ void declare_xdmf_scalar_fn(auto&& m)
       { self.write_function(u, t, mesh_xpath); },
       nb::arg("u"), nb::arg("t"), nb::arg("mesh_xpath"));
 }
+#endif
 
 /// Add real-valued mesh write methods to VTKFile
 template <typename T>

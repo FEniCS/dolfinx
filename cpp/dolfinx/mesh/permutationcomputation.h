@@ -1,5 +1,5 @@
 // Copyright (C) 2020 Matthew Scroggs
-// Copyright (C) 2020-2026 Matthew Scroggs and Jørgen S. Dokken
+// Copyright (C) 2020-2026 Matthew Scroggs, Jørgen S. Dokken and Garth N. Wells
 //
 // This file is part of DOLFINx (https://www.fenicsproject.org)
 //
@@ -61,8 +61,14 @@ constexpr std::uint32_t orientation_mask(int tdim)
 /// `cell_index`. This data passed to FFCx kernels, where it is used to
 /// permute quadrature points on sub-entity integrals when data from
 /// more than one cell incident to the entity is used.
-
 ///
+/// Measures the entities against their incident cells, independently
+/// of Topology::create_entity_permutations, which unpacks the same
+/// values from the packed cell permutations.
+///
+/// @pre The entities of dimension `dim`, and their connectivity with
+/// the cells and the vertices, must already exist (see
+/// Topology::create_entities).
 /// @param[in] topology Mesh topology.
 /// @param[in] dim Topological dimension of the entities to permute.
 /// Must satisfy `0 <= dim < topology.dim()`. Vertices (`dim == 0`) have
@@ -120,8 +126,7 @@ std::vector<std::uint8_t> compute_entity_permutations(const Topology& topology,
 ///   - edge 5 is not permuted (0)
 ///
 /// @note Not collective.
-/// @pre All entities of dimension `< topology.dim()` must already exist
-/// (see Topology::create_entities).
+/// @pre Cell-to-vertex connectivity and the vertex index map must exist.
 /// @param[in] topology Mesh topology.
 /// @param[in] num_threads Number of threads to use. Must be >= 1.
 /// @return Facet permutation and cell permutations, covering both owned
@@ -153,5 +158,34 @@ std::vector<std::uint32_t> compute_cell_permutations(const Topology& topology,
 /// cells, after all communication. On every process in Developer and
 /// Debug builds, otherwise only on the processes holding such an edge.
 std::vector<std::uint32_t> compute_facet_orientations(const Topology& topology);
+
+/// @brief Compute a consistent orientation of the cells of a surface
+/// mesh.
+///
+/// The normal of a cell on a surface follows the order of its vertices,
+/// so neighbouring cells may point to opposite sides. This returns, for
+/// each cell, the sign that makes them agree, e.g. to give a consistent
+/// normal for the surface curl \f$n \cdot \nabla \times w\f$ of a
+/// vector field \f$w\f$. The result is not stored.
+///
+/// Cells connected through shared edges form a surface; cells meeting
+/// only at a vertex are not connected. Each surface is oriented by its
+/// cell with the lowest global index (which gets `1`), so the
+/// orientation is partition dependent.
+///
+/// @note Collective.
+/// @pre The cell-to-edge connectivity and the edge permutations (see
+/// Topology::create_entity_permutations) must have been created.
+/// @param[in] topology Topology of a mesh of triangles or
+/// quadrilaterals.
+/// @return For each owned and ghost cell, in local cell order, `1` if
+/// its vertex order agrees with the orientation of its surface and `-1`
+/// otherwise.
+/// @throws std::invalid_argument If the topological dimension is not
+/// 2.
+/// @throws std::runtime_error If the connectivity is missing, the
+/// topology has more than one cell type, the surface is not orientable,
+/// e.g. a Möbius strip, or an edge is shared by more than two cells.
+std::vector<std::int8_t> compute_cell_orientations(const Topology& topology);
 
 } // namespace dolfinx::mesh
