@@ -8,7 +8,6 @@
 #include "cell_types.h"
 #include <algorithm>
 #include <array>
-#include <boost/sort/sort.hpp>
 #include <cassert>
 #include <cstdint>
 #include <dolfinx/common/MPI.h>
@@ -848,32 +847,8 @@ mesh::build_local_dual_graph(
   // 3) Sort facets by vertex key
   common::Timer timer3("Compute local part of mesh dual graph: 3");
 
-  std::vector<std::int32_t> perm;
-  if (num_threads > 1)
-  {
-    perm.resize(facet_count, 0);
-    std::iota(perm.begin(), perm.end(), 0);
-    boost::sort::block_indirect_sort(
-        perm.begin(), perm.end(),
-        [facets = std::span<const std::span<std::int64_t>>(facets)](
-            std::int32_t f0, std::int32_t f1)
-        {
-          for (std::span<const std::int64_t> col : facets)
-          {
-            if (col[f0] != col[f1])
-              return col[f0] < col[f1];
-          }
-          // Preserve the order of equal keys from the stable serial sort.
-          return f0 < f1;
-        },
-        num_threads);
-  }
-  else
-  {
-    std::vector<std::span<const std::int64_t>> sort_cols(facets.begin(),
-                                                         facets.end());
-    perm = dolfinx::sort_by_perm(std::span(sort_cols));
-  }
+  std::vector<std::int32_t> perm = dolfinx::sort_by_perm(
+      std::span<const std::span<std::int64_t>>(facets), num_threads);
 
   timer3.stop();
   timer3.flush();

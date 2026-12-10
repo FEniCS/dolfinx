@@ -33,7 +33,7 @@ TEST_CASE("parallel_for covers the range exactly once", "[parallel_for]")
     {
       std::vector<std::int8_t> visits(N, 0);
       std::mutex mutex;
-      std::vector<std::array<std::size_t, 2>> chunks;
+      std::vector<std::array<std::size_t, 3>> chunks;
       common::parallel_for(
           N, num_threads,
           [&visits, &chunks, &mutex](int c, std::size_t i0, std::size_t i1)
@@ -41,9 +41,12 @@ TEST_CASE("parallel_for covers the range exactly once", "[parallel_for]")
             for (std::size_t i = i0; i < i1; ++i)
               ++visits[i];
             std::scoped_lock lock(mutex);
-            chunks.push_back({static_cast<std::size_t>(c), i0});
-            CHECK(i0 <= i1);
+            chunks.push_back({static_cast<std::size_t>(c), i0, i1});
           });
+
+      // Catch2 assertions are not thread-safe, so check the ranges here
+      for (const std::array<std::size_t, 3>& c : chunks)
+        CHECK(c[1] <= c[2]);
 
       // Every element visited exactly once
       CHECK(std::ranges::all_of(visits, [](std::int8_t v) { return v == 1; }));
@@ -56,7 +59,7 @@ TEST_CASE("parallel_for covers the range exactly once", "[parallel_for]")
       std::ranges::sort(chunks);
       for (std::size_t c = 0; c < chunks.size(); ++c)
         CHECK(chunks[c][0] == c);
-      CHECK(std::ranges::is_sorted(chunks, {}, [](std::array<std::size_t, 2> c)
+      CHECK(std::ranges::is_sorted(chunks, {}, [](std::array<std::size_t, 3> c)
                                    { return c[1]; }));
     }
   }
@@ -67,6 +70,16 @@ TEST_CASE("parallel_for rejects num_threads < 1", "[parallel_for]")
   auto noop = [](int, std::size_t, std::size_t) {};
   CHECK_THROWS_AS(common::parallel_for(10, 0, noop), std::invalid_argument);
   CHECK_THROWS_AS(common::parallel_for(10, -1, noop), std::invalid_argument);
+}
+
+TEST_CASE("parallel_for rethrows an exception from a worker", "[parallel_for]")
+{
+  auto throw_last = [](int c, std::size_t, std::size_t)
+  {
+    if (c == 3)
+      throw std::runtime_error("Chunk failed.");
+  };
+  CHECK_THROWS_AS(common::parallel_for(10, 4, throw_last), std::runtime_error);
 }
 
 TEST_CASE("Concatenate chunk buffers", "[concatenate]")

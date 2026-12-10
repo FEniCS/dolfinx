@@ -11,6 +11,7 @@
 #include <array>
 #include <boost/sort/sort.hpp>
 #include <boost/unordered/unordered_flat_map.hpp>
+#include <cassert>
 #include <cstdint>
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/common/Timer.h>
@@ -169,11 +170,8 @@ void pack_send_rows(std::span<const std::array<int, 3>> dest_to_index,
 /// @brief Unpack the received rows `[q0, q1)` into the output arrays.
 ///
 /// Owned rows are placed before ghost rows, each group keeping the
-/// order the rows were received in. A call writes the owned rows it
-/// finds from `owned_pos` on and the ghost rows from `ghost_pos` on;
-/// with those two positions set from the counts of the preceding
-/// ranges (see the owned-row count in ::distribute), the ranges write disjoint
-/// output and together reproduce what one serial pass gives.
+/// order the rows were received in. Calls on disjoint ranges write
+/// disjoint output.
 ///
 /// @param[in] recv_buffer Received rows, flattened row-major.
 /// @param[in] buffer_shape1 Number of entries per received row.
@@ -183,10 +181,7 @@ void pack_send_rows(std::span<const std::array<int, 3>> dest_to_index,
 /// @param[in] rank This rank.
 /// @param[in] recv_disp Receive displacements, one per source rank.
 /// @param[in] src Source ranks.
-/// @param[in] owned_pos Output row for the first owned row found,
-/// i.e. the number of owned rows in `[0, q0)`. The first ghost row
-/// found then goes at ghost index `q0 - owned_pos`, the number of rows
-/// before `q0` that were not owned.
+/// @param[in] owned_pos Number of owned rows in `[0, q0)`.
 /// @param[in] num_owned Total number of owned rows, i.e. the output
 /// row at which the ghost rows start.
 /// @param[out] data Unpacked rows, flattened row-major.
@@ -206,17 +201,19 @@ void unpack_recv_rows(std::span<const std::int64_t> recv_buffer,
   std::int32_t ghost_pos = static_cast<std::int32_t>(q0) - owned_pos;
 
   // Index of the source rank that sent row q0
-  std::size_t p = std::ranges::distance(
-      recv_disp.begin(),
-      std::ranges::upper_bound(recv_disp, static_cast<std::int32_t>(q0)));
-  p = p > 0 ? p - 1 : 0;
+  assert(recv_disp.front() == 0);
+  std::size_t p
+      = std::ranges::distance(
+            recv_disp.begin(),
+            std::ranges::upper_bound(recv_disp, static_cast<std::int32_t>(q0)))
+        - 1;
 
   for (std::size_t q = q0; q < q1; ++q)
   {
     while (static_cast<std::size_t>(recv_disp[p + 1]) <= q)
       ++p;
 
-    std::span row(recv_buffer.data() + q * buffer_shape1, buffer_shape1);
+    std::span row = recv_buffer.subspan(q * buffer_shape1, buffer_shape1);
     auto info = row.last(2);
     int owner = static_cast<int>(info[0]);
     std::int32_t pos;
@@ -428,9 +425,7 @@ graph::build::distribute(MPI_Comm comm, std::span<const std::int64_t> list,
 
   DistributionPlan plan = compute_distribution_plan(comm, destinations);
 
-  // Pack send buffer. Allocated without initialisation (hence
-  // std::unique_ptr, not std::vector): every entry of every row is
-  // written below before it is sent.
+  // Pack send buffer (uninitialised: every entry is written below)
   const std::size_t send_size = buffer_shape1 * plan.send_disp.back();
   std::unique_ptr<std::int64_t[]> send_storage
       = std::make_unique_for_overwrite<std::int64_t[]>(send_size);

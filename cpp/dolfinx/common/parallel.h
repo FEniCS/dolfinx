@@ -12,6 +12,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
@@ -26,7 +27,9 @@ namespace dolfinx::common
 /// chunk is complete. The number of chunks is capped at `N`, so a
 /// chunk is never empty, except for the single chunk when `N == 0`.
 /// If a worker cannot be launched, the calling thread executes the
-/// remaining chunks.
+/// remaining chunks. If `f` throws, the exception from the
+/// lowest-numbered failing chunk is rethrown on the calling thread once
+/// every chunk has finished.
 ///
 /// @param[in] N Size of the range to split.
 /// @param[in] num_threads Maximum number of threads to use. Must be
@@ -43,12 +46,22 @@ void parallel_for(std::int64_t N, int num_threads, F f)
 
   int nchunks = static_cast<int>(
       std::max<std::int64_t>(1, std::min<std::int64_t>(num_threads, N)));
+  // Declared before `threads`, so outlives the workers writing to it
+  std::vector<std::exception_ptr> errors(nchunks);
   std::vector<std::jthread> threads;
   threads.reserve(nchunks - 1);
-  auto run_chunk = [&f, N, nchunks](int i)
+  auto run_chunk = [&f, &errors, N, nchunks](int i)
   {
-    std::array<std::int64_t, 2> r = local_range(i, N, nchunks);
-    f(i, static_cast<std::size_t>(r[0]), static_cast<std::size_t>(r[1]));
+    // An exception escaping a std::jthread calls std::terminate
+    try
+    {
+      std::array<std::int64_t, 2> r = local_range(i, N, nchunks);
+      f(i, static_cast<std::size_t>(r[0]), static_cast<std::size_t>(r[1]));
+    }
+    catch (...)
+    {
+      errors[i] = std::current_exception();
+    }
   };
 
   int i = 1;
@@ -59,11 +72,18 @@ void parallel_for(std::int64_t N, int num_threads, F f)
   }
   catch (const std::system_error&)
   {
-    // The chunks already launched still run and are joined on return.
+    // The chunks already launched still run and are joined below.
   }
 
   run_chunk(0);
   for (; i < nchunks; ++i)
     run_chunk(i);
+
+  threads.clear(); // Join
+  for (const std::exception_ptr& e : errors)
+  {
+    if (e)
+      std::rethrow_exception(e);
+  }
 }
 } // namespace dolfinx::common
