@@ -2,20 +2,18 @@ name: "CI (RHEL clone: gcc, oneAPI)"
 
 on:
   push:
-    branches:
-      - release
+    tags:
+      - "v*"
   pull_request:
     branches:
       - main
-    tags:
-      - "v*"
   merge_group:
     branches:
       - main
   workflow_dispatch:
 
 # Cancel superseded runs: a new commit on a pull request makes the
-# previous run's result irrelevant. Pushes to 'main' and 'release' are
+# previous run's result irrelevant. Pushes to 'main' and tags are
 # left to finish, since they populate caches and publish artefacts.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -61,6 +59,18 @@ jobs:
           # spack-packages 'develop' at 2026-10-05. Bumping re-solves the
           # graph and can invalidate cached binaries; warm the cache first.
           packages_ref: c0109598cd38b30d9af1d4fbbbbba23eb2efa828
+
+      - name: Get FEniCS Spack packages
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: fenics/spack-fenics
+          ref: c2755355c41f8effc0a3aa2b9fc9468fe232d37a # main, 2026-12-08
+          path: spack-fenics
+
+      # Add FEniCS Spack packages on top of the upstream Spack packages
+      - name: Add FEniCS Spack packages repo
+        run: |
+          spack repo add --name fenics $GITHUB_WORKSPACE/spack-fenics/spack_repo/fenics
 
       - name: Checkout DOLFINx
         uses: actions/checkout@v7
@@ -123,7 +133,7 @@ jobs:
         run: |
           spack env activate py
           cmake -Werror=dev --warn-uninitialized -G Ninja -DBUILD_TESTING=true -DCMAKE_BUILD_TYPE=Developer \
-            -DDOLFINX_ENABLE_PETSC=on -DDOLFINX_ENABLE_SLEPC=true \
+            -DDOLFINX_ENABLE_HDF5=true -DDOLFINX_ENABLE_PETSC=on -DDOLFINX_ENABLE_SLEPC=true \
             -DDOLFINX_ENABLE_PARMETIS=true -DDOLFINX_ENABLE_SUPERLU_DIST=true -B build -S dolfinx-src/cpp/
           cmake --build build
         shell: spack-bash {0}

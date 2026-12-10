@@ -15,6 +15,7 @@
 #include <basix/mdspan.hpp>
 #include <concepts>
 #include <dolfinx/common/IndexMap.h>
+#include <dolfinx/common/log.h>
 #include <dolfinx/common/types.h>
 #include <dolfinx/geometry/utils.h>
 #include <dolfinx/mesh/Mesh.h>
@@ -126,6 +127,15 @@ std::vector<T> interpolation_coords(const fem::FiniteElement<T>& element,
 /// @param[in] cells Indices of the cells in the mesh on which to
 /// interpolate. Should be the same as the list of cells used when
 /// calling `interpolation_coords`.
+///
+/// @note If `u` is in a symmetric rank-2 tensor space, `f` holds
+/// either all `d * d` components of the `(d, d)` tensor, row-major
+/// (FiniteElement::value_size is `d * d`), or only the `d * (d + 1) /
+/// 2` components the element stores: the lower triangle, row by row,
+/// i.e. `(0, 0), (1, 0), (1, 1), (2, 0), ...`. All `d * d` components
+/// should be symmetric. Symmetry is not checked. The diagonal is taken
+/// from the diagonal of the input; the choice of off-diagonal
+/// components retained from non-symmetric data is unspecified.
 template <dolfinx::scalar T, std::floating_point U>
 void interpolate(Function<T, U>& u, std::span<const T> f,
                  std::array<std::size_t, 2> fshape,
@@ -452,9 +462,8 @@ void interpolate_same_map(Function<T, U>& u1, mesh::CellRange auto&& cells1,
 /// the same mesh.
 ///
 /// This interpolation function is for cases where the finite element
-/// basis functions for the two elements are mapped differently, e.g.
-/// one may be subject to a Piola mapping and the other to a standard
-/// isoparametric mapping.
+/// basis functions for the two elements may have different maps or
+/// different tensor component layouts.
 ///
 /// @param[out] u1 Function to interpolate to.
 /// @param[in] cells1 Cells to interpolate on.
@@ -817,10 +826,16 @@ void point_evaluation(const FiniteElement<U>& element, bool symmetric,
 
   if (symmetric)
   {
+    // f holds all d * d components of the (d, d) tensor, or only the
+    // d * (d + 1) / 2 the element stores, in the order below
+    const bool stored_only = fshape[0] == static_cast<std::size_t>(element_bs);
     std::size_t matrix_size = 0;
-    while (matrix_size * matrix_size < fshape[0])
+    while (matrix_size * (matrix_size + 1) / 2
+           < static_cast<std::size_t>(element_bs))
+    {
       ++matrix_size;
-    assert(matrix_size * matrix_size == fshape[0]);
+    }
+    assert(stored_only or matrix_size * matrix_size == fshape[0]);
 
     // Loop over cells
     for (auto cell_it = cells.begin(); cell_it != cells.end(); ++cell_it)
@@ -845,11 +860,15 @@ void point_evaluation(const FiniteElement<U>& element, bool symmetric,
           rowstart = k;
         }
 
+        // Row of f holding entry (row, k - rowstart)
+        const std::size_t f_row = stored_only
+                                      ? static_cast<std::size_t>(k)
+                                      : row * matrix_size + k - rowstart;
+
         // num_scalar_dofs is the number of interpolation points per
         // cell in this case (interpolation matrix is identity)
         std::copy_n(
-            std::next(f.begin(), (row * matrix_size + k - rowstart) * fshape[1]
-                                     + offset * num_scalar_dofs),
+            std::next(f.begin(), f_row * fshape[1] + offset * num_scalar_dofs),
             num_scalar_dofs, coeffs_b.data());
         if (apply_inv_transpose_dof_transformation)
         {
@@ -1261,14 +1280,19 @@ void interpolate(Function<T, U>& u, std::span<const T> f,
   auto mesh = u.function_space()->mesh();
   assert(mesh);
 
-  if (fshape[0]
-          != (std::size_t)u.function_space()->elements(index)->value_size()
+  // A symmetric rank-2 tensor space also accepts only the components
+  // it stores
+  const bool symmetric_stored_only
+      = u.function_space()->symmetric()
+        and fshape[0] == static_cast<std::size_t>(element_bs);
+  if ((fshape[0] != static_cast<std::size_t>(element->value_size())
+       and !symmetric_stored_only)
       or f.size() != fshape[0] * fshape[1])
   {
     throw std::invalid_argument("Interpolation data has the wrong shape/size.");
   }
 
-  spdlog::debug("Check for dof transformation");
+  logger().debug("Check for dof transformation");
   std::span<const std::uint32_t> cell_info;
   if (element->needs_dof_transformations())
   {
@@ -1277,7 +1301,7 @@ void interpolate(Function<T, U>& u, std::span<const T> f,
   }
 
   // Get dofmap
-  spdlog::debug("Interpolate: get dofmap");
+  logger().debug("Interpolate: get dofmap");
   const auto dofmap = u.function_space()->dofmaps().at(index);
   assert(dofmap);
 
@@ -1289,19 +1313,19 @@ void interpolate(Function<T, U>& u, std::span<const T> f,
   {
     // This assumes that any element with an identity interpolation
     // matrix is a point evaluation
-    spdlog::debug("Interpolate: point evaluation");
+    logger().debug("Interpolate: point evaluation");
     impl::point_evaluation(*element, symmetric, *dofmap, cells, cell_info, f,
                            fshape, coeffs);
   }
   else if (element->map_ident())
   {
-    spdlog::debug("Interpolate: identity-mapped evaluation");
+    logger().debug("Interpolate: identity-mapped evaluation");
     impl::identity_mapped_evaluation(*element, symmetric, *dofmap, cells,
                                      cell_info, f, fshape, coeffs);
   }
   else
   {
-    spdlog::debug("Interpolate: Piola-mapped evaluation");
+    logger().debug("Interpolate: Piola-mapped evaluation");
     impl::piola_mapped_evaluation(*element, symmetric, *dofmap, cells,
                                   cell_info, f, fshape, *mesh, coeffs);
   }
@@ -1400,6 +1424,14 @@ void interpolate(Function<T, U>& u1, const Function<T, U>& u0,
 /// the mesh associated with `u1`, then `cells0[i]` is the index of the
 /// *same* cell but in the mesh associated with `u0`.
 ///
+/// @note Interpolation between a symmetric blocked tensor element and an
+/// element using a full tensor representation is supported. A symmetric
+/// blocked `u0` has its stored components expanded to the full tensor.
+/// For a symmetric `u1`, the input should be symmetric. Symmetry is not
+/// checked. The diagonal is taken from the diagonal of the input; the
+/// choice of off-diagonal components retained from non-symmetric data
+/// is unspecified.
+///
 /// @pre `cells0` and `cells1` have the same size.
 template <dolfinx::scalar T, std::floating_point U>
 void interpolate(Function<T, U>& u1, mesh::CellRange auto&& cells1,
@@ -1424,7 +1456,14 @@ void interpolate(Function<T, U>& u1, mesh::CellRange auto&& cells1,
         "Interpolation: elements have different value dimensions");
   }
 
-  if (V1->mesh() == V0->mesh() and (e1 == e0 or *e1 == *e0))
+  if (e0->symmetric() != e1->symmetric())
+  {
+    // Convert between independent and full tensor components. This must
+    // precede the same-map branch below, which cannot change the number
+    // of components.
+    impl::interpolate_nonmatching_maps(u1, cells1, u0, cells0);
+  }
+  else if (V1->mesh() == V0->mesh() and (e1 == e0 or *e1 == *e0))
   {
     // Same element and same mesh
     if (e1->block_size() != e0->block_size())
