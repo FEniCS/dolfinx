@@ -8,7 +8,7 @@
 
 #include <algorithm>
 #include <bit>
-#include <boost/sort/block_indirect_sort/block_indirect_sort.hpp>
+#include <boost/sort/sample_sort/sample_sort.hpp>
 #include <cassert>
 #include <concepts>
 #include <cstdint>
@@ -303,7 +303,8 @@ std::vector<std::int32_t> sort_by_perm(std::span<const std::span<T>> x,
 
   std::vector<std::int32_t> perm(x.empty() ? 0 : x.front().size());
   std::iota(perm.begin(), perm.end(), 0);
-  boost::sort::block_indirect_sort(
+  // Stable, so no tie-break is needed
+  boost::sort::sample_sort(
       perm.begin(), perm.end(),
       [x](std::int32_t i0, std::int32_t i1)
       {
@@ -312,7 +313,7 @@ std::vector<std::int32_t> sort_by_perm(std::span<const std::span<T>> x,
           if (col[i0] != col[i1])
             return col[i0] < col[i1];
         }
-        return i0 < i1; // Tie-break for stability
+        return false;
       },
       num_threads);
   return perm;
