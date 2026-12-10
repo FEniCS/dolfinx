@@ -569,6 +569,13 @@ if pyvista is not None:
     else:
         plotter.show()
 
+# ## Larger problems
+#
+# Sparse LU factors fill in quickly in three dimensions. The
+# {doc}`Schwarz solver demo <demo_helmholtz_schwarz>` solves the reflector
+# problem with GMRES and a two-level overlapping Schwarz preconditioner
+# instead.
+
 # ## References
 # ```{bibliography}
 # :filter: docname in docnames
