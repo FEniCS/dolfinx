@@ -65,7 +65,7 @@ jobs:
 
 
   ccpp-build:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     needs: [lint]
     env:
       OMPI_ALLOW_RUN_AS_ROOT: 1
@@ -85,7 +85,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install catch2 cmake g++ libblas-dev libboost-dev \
-             libhdf5-mpi-dev liblapack-dev libparmetis-dev libpugixml-dev \
+             libhdf5-mpi-dev liblapack-dev libptscotch-dev libpugixml-dev \
              libspdlog-dev mpi-default-dev ninja-build pkg-config
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -128,7 +128,8 @@ jobs:
           -DDOLFINX_ENABLE_HDF5=true
           -DDOLFINX_ENABLE_PETSC=false
           -DDOLFINX_ENABLE_SUPERLU_DIST=false
-          -DDOLFINX_ENABLE_PARMETIS=true
+          -DDOLFINX_ENABLE_SCOTCH=true
+          -DDOLFINX_ENABLE_PARMETIS=false
           -DDOLFINX_INSTALL_RPATH_USE_LINK_PATH=false
 
       - name: Build and install (C++)
