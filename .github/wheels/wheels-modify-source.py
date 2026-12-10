@@ -1,4 +1,4 @@
-"""Stamp dev versions, pin the stack and inject the MPI check for the wheels."""
+"""Pin the released stack and inject the MPI check for the wheels."""
 
 import argparse
 import pathlib
@@ -10,7 +10,6 @@ from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--dev-stamp", required=True, help="replaces 0 in each .dev0 version")
 parser.add_argument("--build-stack", action="store_true", help="also prepare UFL, FFCx and Basix")
 args = parser.parse_args()
 
@@ -25,11 +24,9 @@ projects = {name: tomlkit.parse(path.read_text(encoding="utf-8")) for name, path
 versions = {}
 for name, pyproject in projects.items():
     version = Version(pyproject["project"]["version"])
-    if version.dev != 0 or version.local:
-        raise RuntimeError(f"{paths[name]} has version {version}, not a .dev0 version")
-    versions[name] = Version(f"{str(version).removesuffix('.dev0')}.dev{args.dev_stamp}")
-    pyproject["project"]["version"] = str(versions[name])
-    print(f"{name} {versions[name]}")
+    if version.is_prerelease or version.local:
+        raise ValueError(f"{paths[name]} must contain a release version, got {version}")
+    versions[name] = version
 
 
 # DOLFINx links the Basix it was built with, and PyPI rejects direct URL

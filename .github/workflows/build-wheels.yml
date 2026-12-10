@@ -194,15 +194,17 @@ jobs:
           path: dolfinx
           ref: ${{ inputs.dolfinx_ref || 'main' }}
 
-      # PyPI never accepts a filename twice, so each build gets a unique
-      # .devN. The stack is pinned exactly since DOLFINx links against the
-      # Basix it was built with. Only the wheels fix the MPI family, so the
-      # MPI check is injected here.
+      - name: Checkout release wheel helper
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: wheel-driver
+          sparse-checkout: .github/wheels
+
       - name: Prepare sources for wheels
         shell: bash
         run: |
-          python dolfinx/.github/wheels/wheels-modify-source.py \
-            --dev-stamp ${{ needs.dev_version.outputs.stamp }} \
+          python wheel-driver/.github/wheels/wheels-modify-source.py \
             ${{ env.BUILD_STACK == 'true' && '--build-stack' || '' }}
           git -C dolfinx diff python/pyproject.toml python/dolfinx/__init__.py
 
@@ -547,7 +549,7 @@ jobs:
 
   upload_test_pypi:
     name: Upload to Test PyPI (optional)
-    if: ${{ github.event_name == 'schedule' || inputs.test_pypi_publish }}
+    if: ${{ false }}
     needs: [build_wheels, test_wheels]
     runs-on: ubuntu-latest
     environment:
