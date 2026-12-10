@@ -33,7 +33,7 @@ from petsc4py import PETSc
 import numpy as np
 
 import ufl
-from dolfinx import la
+from dolfinx import has_hdf5, io, la
 from dolfinx.fem import (
     Expression,
     Function,
@@ -44,7 +44,6 @@ from dolfinx.fem import (
     locate_dofs_topological,
 )
 from dolfinx.fem.petsc import apply_lifting, assemble_matrix, assemble_vector
-from dolfinx.io import XDMFFile
 from dolfinx.mesh import CellType, GhostMode, create_box, locate_entities_boundary
 
 dtype = PETSc.ScalarType
@@ -257,17 +256,17 @@ sigma_vm_h.interpolate(sigma_vm_expr)
 # -
 
 # Save displacement field `uh` and the Von Mises stress `sigma_vm_h` in
-# XDMF format files.
+# XDMF format files. XDMF output requires DOLFINx to be built with HDF5.
 
 # +
-with XDMFFile(msh.comm, "out_elasticity/displacements.xdmf", "w") as file:
-    file.write_mesh(msh)
-    file.write_function(uh)
+if has_hdf5:
+    with io.XDMFFile(msh.comm, "out_elasticity/displacements.xdmf", "w") as file:
+        file.write_mesh(msh)
+        file.write_function(uh)
 
-# Save solution to XDMF format
-with XDMFFile(msh.comm, "out_elasticity/von_mises_stress.xdmf", "w") as file:
-    file.write_mesh(msh)
-    file.write_function(sigma_vm_h)
+    with io.XDMFFile(msh.comm, "out_elasticity/von_mises_stress.xdmf", "w") as file:
+        file.write_mesh(msh)
+        file.write_function(sigma_vm_h)
 # -
 
 # Finally, we compute the $L^2$ norm of the displacement solution

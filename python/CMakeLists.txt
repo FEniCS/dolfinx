@@ -59,8 +59,10 @@ get_target_property(
 )
 if("HAS_SUPERLU_DIST" IN_LIST _dolfinx_defs)
   # SuperLU_DIST Python interface requires the superlu_defs.h header for int_t.
-  find_package(PkgConfig REQUIRED)
-  pkg_search_module(SUPERLU_DIST IMPORTED_TARGET superlu_dist)
+  dolfinx_prepend_pkgconfig_path(PETSC_DIR)
+  list(APPEND CMAKE_MODULE_PATH "${DOLFINX_DIR}")
+  find_package(SuperLU_DIST 9.3.2 REQUIRED MODULE)
+  list(POP_BACK CMAKE_MODULE_PATH)
 endif()
 
 # Create the binding library nanobind handles its own calls to
@@ -89,7 +91,7 @@ nanobind_add_module(
   dolfinx/wrappers/refinement.cpp
 )
 set_target_properties(cpp PROPERTIES CXX_EXTENSIONS OFF)
-if(TARGET PkgConfig::SUPERLU_DIST)
+if(SuperLU_DIST_FOUND)
   target_include_directories(cpp PRIVATE ${SUPERLU_DIST_INCLUDE_DIRS})
 endif()
 
@@ -206,7 +208,11 @@ set(
 # it as dolfinx.cpp. Otherwise submodule references in the stubs resolve to
 # a bare "cpp" and become Any. The directory also fixes where stubgen writes.
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/dolfinx)
-file(TOUCH ${CMAKE_CURRENT_BINARY_DIR}/dolfinx/__init__.py)
+# Import mpi4py and basix first so their libraries are loaded before cpp.
+file(
+  WRITE ${CMAKE_CURRENT_BINARY_DIR}/dolfinx/__init__.py
+  "import mpi4py\nimport basix\n"
+)
 # The generator expression stops Visual Studio adding a config subdirectory.
 set_target_properties(
   cpp
@@ -214,16 +220,12 @@ set_target_properties(
 )
 
 if(WIN32)
-  # The module can only be imported if the DLLs of DOLFINx and Basix sit
-  # next to it.
+  # The module can only be imported if the DLLs of DOLFINx sit next to it.
   add_custom_command(
     TARGET cpp
     POST_BUILD
     COMMAND
       ${CMAKE_COMMAND} -E copy_directory $<TARGET_FILE_DIR:dolfinx::dolfinx>
-      $<TARGET_FILE_DIR:cpp>
-    COMMAND
-      ${CMAKE_COMMAND} -E copy_directory $<TARGET_FILE_DIR:Basix::basix>
       $<TARGET_FILE_DIR:cpp>
   )
 endif()

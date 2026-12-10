@@ -108,10 +108,11 @@ interpolate_geometry(std::shared_ptr<mesh::Mesh<T>> mesh,
   std::vector<std::int64_t> igi(num_nodes);
   new_imap->local_to_global(local, igi);
 
-  mesh::Geometry<T> geometry(
-      new_imap, std::vector<std::vector<std::int32_t>>{std::move(dofmap_flat)},
-      std::vector<mesh::CoordinateElement<T>>{new_cmap}, std::move(x_new), gdim,
-      std::move(igi));
+  std::vector<std::vector<std::int32_t>> dofmaps;
+  dofmaps.emplace_back(std::move(dofmap_flat));
+  mesh::Geometry<T> geometry(new_imap, std::move(dofmaps),
+                             std::vector<mesh::CoordinateElement<T>>{new_cmap},
+                             std::move(x_new), gdim, std::move(igi));
 
   return mesh::Mesh<T>(mesh->comm(), mesh->topology(), std::move(geometry));
 }

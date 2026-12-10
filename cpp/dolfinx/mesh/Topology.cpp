@@ -15,9 +15,9 @@
 #include <boost/unordered/unordered_flat_map.hpp>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
-#include <dolfinx/common/local_range.h>
 #include <dolfinx/common/log.h>
 #include <dolfinx/common/sort.h>
+#include <dolfinx/common/threading.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <dolfinx/graph/partition.h>
 #include <format>
@@ -28,7 +28,6 @@
 #include <set>
 #include <span>
 #include <stdexcept>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -791,17 +790,13 @@ std::vector<std::int32_t> convert_to_local_indexing(
   };
 
   std::vector<std::int32_t> data(g.size());
-  assert(num_threads > 0);
-  std::vector<std::jthread> threads;
-  for (int i = 1; i < num_threads; ++i)
-  {
-    auto [c0, c1] = common::local_range(i, g.size(), num_threads);
-    threads.emplace_back(transform, std::span(data.data() + c0, c1 - c0),
-                         g.subspan(c0, c1 - c0), global_to_local);
-  }
-  auto [c0, c1] = common::local_range(0, g.size(), num_threads);
-  transform(std::span(data.data() + c0, c1 - c0), g.subspan(c0, c1 - c0),
-            global_to_local);
+  common::for_each_range(
+      g.size(), num_threads,
+      [&transform, &data, &global_to_local, g](std::int64_t c0, std::int64_t c1)
+      {
+        transform(std::span(data.data() + c0, c1 - c0), g.subspan(c0, c1 - c0),
+                  global_to_local);
+      });
 
   return data;
 }
@@ -895,10 +890,7 @@ Topology::Topology(
   }
 }
 //-----------------------------------------------------------------------------
-int Topology::dim() const noexcept
-{
-  return cell_dim(_entity_types.back().front());
-}
+int Topology::dim() const { return cell_dim(_entity_types.back().front()); }
 //-----------------------------------------------------------------------------
 const std::vector<CellType>& Topology::entity_types(int dim) const
 {
@@ -1647,7 +1639,7 @@ mesh::create_topology(MPI_Comm comm, std::span<const std::int64_t> cells,
                          {ghost_owners}, boundary_vertices, num_threads);
 }
 //-----------------------------------------------------------------------------
-std::tuple<Topology, std::vector<int32_t>, std::vector<int32_t>>
+std::tuple<Topology, std::vector<std::int32_t>, std::vector<std::int32_t>>
 mesh::create_subtopology(const Topology& topology, int dim,
                          std::span<const std::int32_t> entities)
 {
@@ -1658,7 +1650,7 @@ mesh::create_subtopology(const Topology& topology, int dim,
   // Create a map from an entity in the sub-topology to the
   // corresponding entity in the topology, and create an index map
   std::shared_ptr<common::IndexMap> submap;
-  std::vector<int32_t> subentities;
+  std::vector<std::int32_t> subentities;
   {
     // FIXME Make this an input requirement?
     std::vector<std::int32_t> _entities(entities.begin(), entities.end());
@@ -1697,11 +1689,11 @@ mesh::create_subtopology(const Topology& topology, int dim,
   // Create map from the vertices in the sub-topology to the vertices in
   // the parent topology, and an index map
   std::shared_ptr<common::IndexMap> submap0;
-  std::vector<int32_t> subvertices0;
+  std::vector<std::int32_t> subvertices0;
   {
     // An owner change is permitted here: a vertex may be incident to a
     // sub-topology entity on a ghosting rank but not on its owner.
-    std::tuple<common::IndexMap, std::vector<int32_t>, bool> map_data
+    std::tuple<common::IndexMap, std::vector<std::int32_t>, bool> map_data
         = common::create_sub_index_map(
             *map0, compute_incident_entities(topology, subentities, dim, 0),
             common::IndexMapOrder::any);
