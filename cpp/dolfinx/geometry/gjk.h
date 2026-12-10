@@ -14,14 +14,13 @@
 #include <cmath>
 #include <concepts>
 #include <cstddef>
-#include <dolfinx/common/local_range.h>
-#include <functional>
+#include <cstdint>
+#include <dolfinx/common/threading.h>
 #include <iterator>
 #include <limits>
 #include <span>
 #include <spdlog/spdlog.h>
 #include <stdexcept>
-#include <thread>
 #include <vector>
 
 namespace dolfinx::geometry
@@ -537,36 +536,18 @@ compute_distances_gjk(const std::vector<std::span<const T>>& bodies,
   if (num_threads <= 0)
     throw std::invalid_argument("num_threads must be >= 1.");
 
-  std::size_t total_size = bodies.size();
-  num_threads
-      = std::max<std::size_t>(1, std::min(num_threads, (int)total_size));
-
-  std::vector<T> results(total_size * 3);
-  auto compute_chunk
-      = [](std::vector<T>& chunk_results,
-           const std::vector<std::span<const T>>& chunk_bodies, std::size_t c0,
-           std::size_t c1, std::span<const T> q_ref)
-  {
-    for (std::size_t i = c0; i < c1; ++i)
-    {
-      // Using U explicitly as the internal precision type
-      std::array<T, 3> dist
-          = compute_distance_gjk<T, U>(chunk_bodies[i], q_ref);
-      chunk_results[3 * i + 0] = dist[0];
-      chunk_results[3 * i + 1] = dist[1];
-      chunk_results[3 * i + 2] = dist[2];
-    }
-  };
-
-  std::vector<std::jthread> threads;
-  for (int i = 1; i < num_threads; ++i)
-  {
-    auto [c0, c1] = common::local_range(i, total_size, num_threads);
-    threads.emplace_back(compute_chunk, std::ref(results), std::ref(bodies), c0,
-                         c1, std::ref(q));
-  }
-  auto [c0, c1] = common::local_range(0, total_size, num_threads);
-  compute_chunk(std::ref(results), std::cref(bodies), c0, c1, q);
+  std::vector<T> results(bodies.size() * 3);
+  common::for_each_range(
+      bodies.size(), num_threads,
+      [&results, &bodies, q](std::int64_t c0, std::int64_t c1)
+      {
+        for (std::int64_t i = c0; i < c1; ++i)
+        {
+          // Using U explicitly as the internal precision type
+          std::array<T, 3> dist = compute_distance_gjk<T, U>(bodies[i], q);
+          std::ranges::copy(dist, std::next(results.begin(), 3 * i));
+        }
+      });
 
   return results;
 }
