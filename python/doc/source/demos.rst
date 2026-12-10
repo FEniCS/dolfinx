@@ -20,8 +20,6 @@ Getting started
 
 * :doc:`demos/demo_poisson` -- the recommended starting point: solve the
   Poisson equation with mixed Dirichlet/Neumann boundary conditions.
-* :doc:`demos/demo_helmholtz` -- solve the Helmholtz equation with both
-  real-valued and complex-valued formulations.
 * :doc:`demos/demo_biharmonic` -- solve the biharmonic equation using an
   interior penalty discontinuous Galerkin method.
 
@@ -139,6 +137,18 @@ Mesh generation, partitioning and parallel data
   boundary of a Gmsh volume mesh as a submesh.
 * :doc:`demos/demo_mobius` -- see *Problems on manifolds*: build a
   non-orientable higher-order surface mesh by hand.
+* :doc:`demos/demo_helmholtz` -- see *Acoustics and wave scattering*:
+  build an exterior scattering domain with Gmsh from Boolean geometry,
+  using a mesh size field and curved cells.
+
+
+Acoustics and wave scattering
+-----------------------------
+
+* :doc:`demos/demo_helmholtz` -- solve the Helmholtz equation for the
+  sound scattered by rigid obstacles, with a complex-valued formulation
+  and an approximate radiation condition on the truncated domain, and
+  verify it against a series solution (requires Gmsh).
 
 
 Electromagnetics
@@ -172,7 +182,6 @@ PETSc scalars.
    :caption: Getting started
 
    demos/demo_poisson.md
-   demos/demo_helmholtz.md
    demos/demo_biharmonic.md
 
 .. toctree::
@@ -236,6 +245,13 @@ PETSc scalars.
    demos/demo_partition.md
    demos/demo_comm-pattern.md
    demos/demo_mixed-topology.md
+
+.. toctree::
+   :hidden:
+   :maxdepth: 1
+   :caption: Acoustics and wave scattering
+
+   demos/demo_helmholtz.md
 
 .. toctree::
    :hidden:
