@@ -397,26 +397,58 @@ def test_cell_h(c0, c1, c5) -> None:
         assert c[0].h(c[1], np.array([c[2]]))
 
 
-def test_cell_h_prism() -> None:
+@pytest.mark.parametrize("num_threads", [1, 2])
+def test_cell_h_prism(num_threads) -> None:
     N = 3
     mesh = create_unit_cube(MPI.COMM_WORLD, N, N, N, cell_type=CellType.prism)
     tdim = mesh.topology.dim
     mesh.topology.create_connectivity(tdim, tdim)
     num_cells = mesh.topology.index_map(tdim).size_local
     cells = np.arange(num_cells, dtype=np.int32)
-    h = mesh.h(tdim, cells)
+    h = mesh.h(tdim, cells, num_threads)
     assert np.allclose(h, np.sqrt(3 / (N**2)))
 
 
+@pytest.mark.parametrize("num_threads", [1, 2])
 @pytest.mark.parametrize("ct", [CellType.hexahedron, CellType.tetrahedron])
-def test_facet_h(ct) -> None:
+def test_facet_h(ct, num_threads) -> None:
     N = 3
     mesh = create_unit_cube(MPI.COMM_WORLD, N, N, N, ct)
     left_facets = locate_entities_boundary(
         mesh, mesh.topology.dim - 1, lambda x: np.isclose(x[0], 0)
     )
-    h = mesh.h(mesh.topology.dim - 1, left_facets)
+    h = mesh.h(mesh.topology.dim - 1, left_facets, num_threads)
     assert np.allclose(h, np.sqrt(2 / (N**2)))
+
+
+@pytest.mark.parametrize("ct", [CellType.triangle, CellType.quadrilateral])
+def test_threaded_entity_geometry(ct) -> None:
+    """Threaded h, midpoints and normals match the single-threaded result."""
+    mesh = create_unit_square(MPI.COMM_WORLD, 7, 5, ct)
+    tdim = mesh.topology.dim
+    mesh.topology.create_connectivity(tdim, tdim)
+    cells = np.arange(mesh.topology.index_map(tdim).size_local, dtype=np.int32)
+
+    def compute(entities, num_threads):
+        return (
+            mesh.h(tdim, entities, num_threads),
+            _mesh.compute_midpoints(mesh, tdim, entities, num_threads),
+            _mesh.cell_normals(mesh, tdim, entities, num_threads),
+        )
+
+    # Uneven chunks, and more threads than entities
+    for entities in (cells, cells[:2]):
+        ref = compute(entities, 1)
+        for num_threads in (2, 3, 8):
+            for a, b in zip(ref, compute(entities, num_threads), strict=True):
+                assert np.array_equal(a, b)
+
+    with pytest.raises(ValueError):
+        mesh.h(tdim, cells, 0)
+    with pytest.raises(ValueError):
+        _mesh.compute_midpoints(mesh, tdim, cells, 0)
+    with pytest.raises(ValueError):
+        _mesh.cell_normals(mesh, tdim, cells, 0)
 
 
 @pytest.fixture(params=["dir1_fixture", "dir2_fixture"])
@@ -425,6 +457,7 @@ def dirname(request):
 
 
 @pytest.mark.skip_in_parallel
+@pytest.mark.parametrize("num_threads", [1, 2])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize(
     "_mesh,hmin,hmax",
@@ -434,12 +467,12 @@ def dirname(request):
         (mesh_3d, math.sqrt(2.0), math.sqrt(2.0)),
     ],
 )
-def test_hmin_hmax(_mesh, dtype, hmin, hmax) -> None:
+def test_hmin_hmax(_mesh, dtype, hmin, hmax, num_threads) -> None:
     mesh = _mesh(dtype)
     tdim = mesh.topology.dim
     mesh.topology.create_connectivity(tdim, tdim)
     num_cells = mesh.topology.index_map(tdim).size_local
-    h = mesh.h(tdim, np.arange(num_cells))
+    h = mesh.h(tdim, np.arange(num_cells), num_threads)
     assert h.min() == pytest.approx(hmin)
     assert h.max() == pytest.approx(hmax)
 
