@@ -395,6 +395,32 @@ void test_matrix()
                      std::vector<std::int32_t>{0})),
         "Local row out of range");
   }
+
+  // A blocked insertion writes columns [col, col + BS1), so every one of
+  // them must be in the sparsity, not just the first
+  {
+    auto map1 = std::make_shared<common::IndexMap>(MPI_COMM_WORLD, 4);
+    la::SparsityPattern p1(MPI_COMM_WORLD, {map1, map1}, {1, 1});
+    for (std::int32_t i = 0; i < 2; ++i)
+    {
+      p1.insert(i, 0);
+      p1.insert(i, 2);
+    }
+    p1.finalize();
+    la::MatrixCSR<T> B(p1);
+
+    // Column 1 is missing, column 2 follows column 0
+    CHECK_THROWS_WITH(
+        (B.add<2, 2>(std::vector<T>{1, 2, 3, 4}, std::vector<std::int32_t>{0},
+                     std::vector<std::int32_t>{0})),
+        "Entry not in sparsity");
+
+    // Column 3 is missing, column 2 ends the row
+    CHECK_THROWS_WITH(
+        (B.add<2, 2>(std::vector<T>{1, 2, 3, 4}, std::vector<std::int32_t>{0},
+                     std::vector<std::int32_t>{1})),
+        "Entry not in sparsity");
+  }
 #endif
 
   const std::vector Adense0 = A.to_dense();

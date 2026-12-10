@@ -69,9 +69,8 @@ std::size_t csr_position(const V& cols, std::size_t begin, std::size_t end,
 /// @param[in] xrows Row indices of `x`.
 /// @param[in] xcols Column indices of `x`.
 /// @param[in] op The operation (set or add),
-/// @param[in] num_rows Maximum row index that can be set. Used when
-/// debugging to check that rows beyond a permitted range are not being
-/// set.
+/// @param[in] num_rows Number of block rows in the matrix, i.e. an
+/// exclusive upper bound on `xrows`. Checked in debug builds only.
 ///
 /// @note In the case of block data, where BS0 or BS1 are greater than
 /// one, the layout of the input data is still the same. For example,
@@ -146,9 +145,9 @@ void insert_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
 /// @param[in] xrows Row indices of `x`.
 /// @param[in] xcols Column indices of `x`.
 /// @param[in] op The operation (set or add).
-/// @param[in] num_rows Maximum row index that can be set. Used when
-/// debugging to check that rows beyond a permitted range are not being
-/// set.
+/// @param[in] num_rows Number of rows in the matrix, i.e. an exclusive
+/// upper bound on `xrows[i] * BS0 + BS0 - 1`. Checked in debug builds
+/// only.
 template <int BS0, int BS1, typename OP, typename U, typename V, typename W,
           typename X, typename Y>
 void insert_blocked_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
@@ -181,6 +180,12 @@ void insert_blocked_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
         std::size_t d = csr_position(cols, row_begin, row_end, xcols[c] * BS1);
         if (d == row_end or cols[d] != xcols[c] * BS1)
           throw std::out_of_range("Entry not in sparsity");
+#ifndef NDEBUG
+        // Columns [d, d + BS1) are written below. Row columns are sorted
+        // and unique, so checking the last one covers the block.
+        if (d + BS1 > row_end or cols[d + BS1 - 1] != xcols[c] * BS1 + BS1 - 1)
+          throw std::out_of_range("Entry not in sparsity");
+#endif
 
         assert(d < data.size());
         std::size_t xi = c * BS1;
@@ -202,12 +207,12 @@ void insert_blocked_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
 /// @param[in] row_ptr Pointer to the ith row in the CSR data.
 /// @param[in] x The `m` by `n` dense block of values (row-major) to add
 /// to the matrix.
-/// @param[in] xrows Rrow indices of `x`.
+/// @param[in] xrows Row indices of `x`.
 /// @param[in] xcols Column indices of `x`.
 /// @param[in] op The operation (set or add).
-/// @param[in] num_rows Maximum row index that can be set. Used when
-/// debugging to check that rows beyond a permitted range are not being
-/// set.
+/// @param[in] num_rows Number of block rows in the matrix, i.e. an
+/// exclusive upper bound on `xrows[i] / bs0`. Checked in debug builds
+/// only.
 /// @param[in] bs0 Row block size of matrix.
 /// @param[in] bs1 Column block size of matrix.
 template <typename OP, typename U, typename V, typename W, typename X,
