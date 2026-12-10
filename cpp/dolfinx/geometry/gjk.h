@@ -1,4 +1,5 @@
 // Copyright (C) 2020-2026 Chris Richardson and Jørgen S. Dokken
+// Copyright (C) 2026 Garth N. Wells
 //
 // This file is part of DOLFINx (https://www.fenicsproject.org)
 //
@@ -9,13 +10,17 @@
 #include <algorithm>
 #include <array>
 #include <boost/multiprecision/cpp_bin_float.hpp>
+#include <cassert>
 #include <cmath>
 #include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <dolfinx/common/threading.h>
+#include <iterator>
 #include <limits>
-#include <numeric>
 #include <span>
-#include <thread>
-#include <utility>
+#include <spdlog/spdlog.h>
+#include <stdexcept>
 #include <vector>
 
 namespace dolfinx::geometry
@@ -31,7 +36,7 @@ namespace impl_gjk
 /// @param s Flattened array of four 3D vertices (row-major) 4x3.
 /// @returns Cofactors/determinants for each set of three vertices
 template <typename T>
-inline std::array<T, 4> det4(const std::array<T, 12>& s)
+std::array<T, 4> det4(const std::array<T, 12>& s)
 {
   std::span<const T, 3> s0(s.begin(), 3);
   std::span<const T, 3> s1(s.begin() + 3, 3);
@@ -59,7 +64,7 @@ inline std::array<T, 4> det4(const std::array<T, 12>& s)
 /// @param b Vector of size 3
 /// @returns a.b
 template <typename Vec>
-inline Vec::value_type dot3(const Vec& a, const Vec& b)
+Vec::value_type dot3(const Vec& a, const Vec& b)
 {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
@@ -206,23 +211,40 @@ void nearest_simplex(const std::array<T, 12>& s, std::array<T, 4>& coordinates)
     // outcomes (4 vertices, 6 edges, 4 facets and the interior).
     std::ranges::fill(coordinates, 0.0);
 
-    T d[4][4];
+    // d[i][j] = s_i.(s_i - s_j), i != j. d[i][j] > 0 means the origin
+    // lies towards s_j as seen from s_i; vertex i is closest iff
+    // d[i][j] <= 0 for all j.
+    //
+    // Each s_i.s_j, j > i, is computed once and gives both d[i][j] and
+    // d[j][i]. Row i of d is complete at the end of iteration i.
+    std::array<T, 4> sii;
     for (int i = 0; i < 4; ++i)
-    // Compute dot products at each vertex
     {
       std::span<const T, 3> si(s.begin() + i * 3, 3);
-      T sii = dot3(si, si);
-      bool out = true;
-      for (int j = 0; j < 4; ++j)
+      sii[i] = dot3(si, si);
+    }
+
+    T d[4][4];
+    std::array<bool, 4> out = {true, true, true, true};
+    for (int i = 0; i < 4; ++i)
+    {
+      std::span<const T, 3> si(s.begin() + i * 3, 3);
+      for (int j = i + 1; j < 4; ++j)
       {
         std::span<const T, 3> sj(s.begin() + j * 3, 3);
-        if (i != j)
-          d[i][j] = (sii - dot3(si, sj));
-        SPDLOG_DEBUG("d[{}][{}] = {}", i, j, static_cast<double>(d[i][j]));
+        T sij = dot3(si, sj);
+        d[i][j] = sii[i] - sij;
+        d[j][i] = sii[j] - sij;
+        SPDLOG_DEBUG("d[{}][{}] = {}, d[{}][{}] = {}", i, j,
+                     static_cast<double>(d[i][j]), j, i,
+                     static_cast<double>(d[j][i]));
         if (d[i][j] > 0.0)
-          out = false;
+          out[i] = false;
+        if (d[j][i] > 0.0)
+          out[j] = false;
       }
-      if (out)
+
+      if (out[i])
       {
         // Return if a vertex is closest
         coordinates[i] = 1.0;
@@ -332,7 +354,7 @@ void nearest_simplex(const std::array<T, 12>& s, std::array<T, 4>& coordinates)
 /// @param v A point in 3D
 /// @returns Index of point p in `bd` which maximises p.v
 template <typename T>
-inline int support(std::span<const T> bd, const std::array<T, 3>& v)
+int support(std::span<const T> bd, const std::array<T, 3>& v)
 {
   int i = 0;
   T qmax = bd[0] * v[0] + bd[1] * v[1] + bd[2] * v[2];
@@ -443,6 +465,7 @@ std::array<T, 3> compute_distance_gjk(std::span<const T> p0,
                  static_cast<double>(eps));
 
     // Add new vertex to simplex
+    assert(simplex_size < 4);
     std::ranges::copy(s_k, s.begin() + 3 * simplex_size);
     ++simplex_size;
 
@@ -480,6 +503,12 @@ std::array<T, 3> compute_distance_gjk(std::span<const T> p0,
     }
     simplex_size = j;
 
+    // Origin is in the interior of a tetrahedron: bodies intersect. Exit
+    // here, since rounding can leave |x_k| above the tolerance of the 3rd
+    // exit condition and the simplex cannot grow further.
+    if (simplex_size == 4)
+      break;
+
     // 2nd exit condition - strict monotonicity
     const U x_next_norm2 = impl_gjk::dot3(x_k, x_k);
     if (x_norm2 <= x_next_norm2)
@@ -506,7 +535,7 @@ std::array<T, 3> compute_distance_gjk(std::span<const T> p0,
 /// Row-major storage.
 /// @param[in] q Body 2 list of points, `shape=(num_points, 3)`. Row-major
 /// storage.
-/// @param[in] num_threads Thread count.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
 ///
 /// @tparam T Floating point type
 /// @tparam U Floating point type used for geometry computations internally,
@@ -517,38 +546,23 @@ template <std::floating_point T,
           typename U = boost::multiprecision::cpp_bin_float_double_extended>
 std::vector<T>
 compute_distances_gjk(const std::vector<std::span<const T>>& bodies,
-                      std::span<const T> q, size_t num_threads)
+                      std::span<const T> q, int num_threads)
 {
-  size_t total_size = bodies.size();
-  num_threads = std::min(num_threads, total_size);
+  if (num_threads <= 0)
+    throw std::invalid_argument("num_threads must be >= 1.");
 
-  std::vector<T> results(total_size * 3);
-  auto compute_chunk
-      = [&results, &bodies](size_t c0, size_t c1, std::span<const T> q_ref)
-  {
-    for (size_t i = c0; i < c1; ++i)
-    {
-      // Using U explicitly as the internal precision type
-      std::array<T, 3> dist = compute_distance_gjk<T, U>(bodies[i], q_ref);
-      results[3 * i + 0] = dist[0];
-      results[3 * i + 1] = dist[1];
-      results[3 * i + 2] = dist[2];
-    }
-  };
-
-  if (num_threads <= 1)
-  {
-    compute_chunk(0, total_size, q);
-  }
-  else
-  {
-    std::vector<std::jthread> threads(num_threads);
-    for (size_t i = 0; i < num_threads; ++i)
-    {
-      auto [c0, c1] = dolfinx::MPI::local_range(i, total_size, num_threads);
-      threads[i] = std::jthread(compute_chunk, c0, c1, q);
-    }
-  }
+  std::vector<T> results(bodies.size() * 3);
+  common::for_each_range(
+      bodies.size(), num_threads,
+      [&results, &bodies, q](std::int64_t c0, std::int64_t c1)
+      {
+        for (std::int64_t i = c0; i < c1; ++i)
+        {
+          // Using U explicitly as the internal precision type
+          std::array<T, 3> dist = compute_distance_gjk<T, U>(bodies[i], q);
+          std::ranges::copy(dist, std::next(results.begin(), 3 * i));
+        }
+      });
 
   return results;
 }

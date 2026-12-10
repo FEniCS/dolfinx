@@ -1,4 +1,4 @@
-# Copyright (C) 2018-2025 Garth N. Wells, Nathan Sime and Jørgen S. Dokken
+# Copyright (C) 2018-2026 Garth N. Wells, Nathan Sime and Jørgen S. Dokken
 #
 # This file is part of DOLFINx (https://www.fenicsproject.org)
 #
@@ -26,17 +26,17 @@ from __future__ import annotations
 import contextlib
 import ctypes as _ctypes
 import functools
-import os
-import pathlib
-import warnings
+import typing
 from collections.abc import Sequence
+from typing import overload
 
 from petsc4py import PETSc
 
-# ruff: noqa: E402
 import dolfinx
+from dolfinx.log import LogLevel, log
 
-assert dolfinx.has_petsc4py
+if not dolfinx.has_petsc4py:
+    raise RuntimeError("DOLFINx has not been built with petsc4py support.")
 
 
 import numpy as np
@@ -45,12 +45,19 @@ from numpy import typing as npt
 import dolfinx.cpp as _cpp
 import dolfinx.la.petsc
 import ufl
+from dolfinx.common import IndexMap
 from dolfinx.cpp.fem.petsc import discrete_curl as _discrete_curl
 from dolfinx.cpp.fem.petsc import discrete_gradient as _discrete_gradient
 from dolfinx.cpp.fem.petsc import interpolation_matrix as _interpolation_matrix
-from dolfinx.fem import IntegralType, pack_coefficients, pack_constants
-from dolfinx.fem.assemble import _assemble_vector_array
-from dolfinx.fem.assemble import apply_lifting as _apply_lifting
+from dolfinx.fem import pack_coefficients, pack_constants
+from dolfinx.fem.assemble import (
+    _apply_lifting_markers,
+    _assemble_vector_array,
+    _bc_dof_markers_by_space,
+    _bc_lifting_markers,
+    _bc_lifting_values,
+    _owned_marked_rows,
+)
 from dolfinx.fem.bcs import DirichletBC
 from dolfinx.fem.bcs import bcs_by_block as _bcs_by_block
 from dolfinx.fem.forms import Form, derivative_block
@@ -62,7 +69,6 @@ from dolfinx.mesh import EntityMap as _EntityMap
 
 __all__ = [
     "LinearProblem",
-    "NewtonSolverNonlinearProblem",
     "NonlinearProblem",
     "apply_lifting",
     "assemble_jacobian",
@@ -89,7 +95,7 @@ def create_vector(
     V: _FunctionSpace | Sequence[_FunctionSpace | None],
     /,
     kind: str | None = None,
-) -> PETSc.Vec:  # type: ignore[name-defined]
+) -> PETSc.Vec:
     """Create a vector compatible with linear form(s) or function space(s).
 
     Three cases are supported:
@@ -134,24 +140,30 @@ def create_vector(
         A PETSc vector with a layout that is compatible with ``V``. The
         vector is not initialised to zero.
     """
-    if isinstance(
-        V, _FunctionSpace | _cpp.fem.FunctionSpace_float32 | _cpp.fem.FunctionSpace_float64
-    ):
+    if isinstance(V, _FunctionSpace):
         V = [V]
     elif any(_V is None for _V in V):
-        raise RuntimeError("Can not create vector for None block.")
+        raise ValueError("Can not create vector for None block.")
 
     maps = [(_V.dofmap.index_map, _V.dofmap.index_map_bs) for _V in V]  # type: ignore
     return dolfinx.la.petsc.create_vector(maps, kind=kind)
+
+
+def _create_vector_from_form(L: Form | Sequence[Form], kind: str | None = None) -> PETSc.Vec:
+    """Create a vector from the function spaces of linear forms."""
+    spaces = typing.cast(
+        _FunctionSpace | Sequence[_FunctionSpace | None], _extract_function_spaces(L)
+    )
+    return create_vector(spaces, kind=kind)
 
 
 # -- Matrix instantiation -------------------------------------------------
 
 
 def create_matrix(
-    a: Form | Sequence[Sequence[Form]],
-    kind: str | Sequence[Sequence[str]] | None = None,
-) -> PETSc.Mat:  # type: ignore[name-defined]
+    a: Form | Sequence[Sequence[Form | None]],
+    kind: str | Sequence[Sequence[str | None]] | None = None,
+) -> PETSc.Mat:
     """Create a matrix compatible with a sequence of bilinear forms.
 
     Three cases are supported:
@@ -165,8 +177,8 @@ def create_matrix(
        with the forms ``a``.
     3. For a rectangular array of bilinear forms, it create a single
        (non-nested) matrix of type ``kind`` that is compatible with the
-       array of for forms ``a``. If ``kind`` is ``None``, then the
-       matrix is the default type.
+       array of for forms ``a``. If ``kind`` is ``None`` or
+       ``PETSc.Vec.Type.MPI``, then the matrix is the default type.
 
        In this case, the matrix is arranged::
 
@@ -176,27 +188,65 @@ def create_matrix(
                  [a_m0 ..  a_mn]
 
     Args:
-        a: A bilinear form or a nested sequence of bilinear forms.
-        kind: The PETSc matrix type (``MatType``).
+        a: A bilinear form or a nested sequence of bilinear forms. Each
+            block row and column must use a distinct function space; use
+            ``FunctionSpace.clone()`` for separate blocks on the same
+            finite element space.
+        kind: The PETSc matrix type (``MatType``). An entry of an array
+            of types is unused, and may be ``None``, where ``a`` holds
+            no form.
 
     Returns:
         A PETSc matrix.
+
+    Raises:
+        ValueError: If ``kind`` is ``PETSc.Mat.Type.IS`` (MATIS) and the
+            mesh has ghost cells. MATIS requires each process to hold
+            one non-overlapping subdomain; build the mesh with
+            ``GhostMode.none``.
     """
     if isinstance(a, Sequence):
+        _extract_block_spaces(a)
         _a = [[None if form is None else form._cpp_object for form in arow] for arow in a]
-        if kind == PETSc.Mat.Type.NEST:  # type: ignore[attr-defined]
+        if kind == PETSc.Mat.Type.NEST:
             # Create nest matrix with default types
-            return _cpp.fem.petsc.create_matrix_nest(_a, None)
+            return _cpp.fem.petsc.create_matrix_nest(_a, None)  # type: ignore[arg-type]
         else:
             if kind is None or isinstance(kind, str):  # Single 'kind' type
-                return _cpp.fem.petsc.create_matrix_block(_a, kind)
+                # "mpi" is create_vector's sentinel, not a Mat type
+                mat_kind = None if kind == PETSc.Vec.Type.MPI else kind
+                return _cpp.fem.petsc.create_matrix_block(_a, mat_kind)  # type: ignore[arg-type]
             else:  # Array of 'kind' types
-                return _cpp.fem.petsc.create_matrix_nest(_a, kind)
+                return _cpp.fem.petsc.create_matrix_nest(_a, kind)  # type: ignore[arg-type]
     else:  # Single form
-        return _cpp.fem.petsc.create_matrix(a._cpp_object, kind)
+        return _cpp.fem.petsc.create_matrix(a._cpp_object, kind)  # type: ignore
 
 
 # -- Vector assembly ------------------------------------------------------
+@overload
+def assemble_vector(
+    L: Form | Sequence[Form],
+    constants: npt.NDArray | Sequence[npt.NDArray] | None = None,
+    coeffs: (
+        dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]
+        | Sequence[dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]]
+        | None
+    ) = None,
+    kind: str | None = None,
+) -> PETSc.Vec: ...
+
+
+@overload
+def assemble_vector(
+    b: PETSc.Vec,
+    L: Form | Sequence[Form],
+    constants: npt.NDArray | Sequence[npt.NDArray] | None = None,
+    coeffs: (
+        dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]
+        | Sequence[dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]]
+        | None
+    ) = None,
+) -> PETSc.Vec: ...
 
 
 @functools.singledispatch
@@ -204,12 +254,12 @@ def assemble_vector(
     L: Form | Sequence[Form],
     constants: npt.NDArray | Sequence[npt.NDArray] | None = None,
     coeffs: (
-        dict[tuple[IntegralType, int], npt.NDArray]
-        | Sequence[dict[tuple[IntegralType, int], npt.NDArray]]
+        dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]
+        | Sequence[dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]]
         | None
     ) = None,
     kind: str | None = None,
-) -> PETSc.Vec:  # type: ignore[name-defined]
+) -> PETSc.Vec:
     """Assemble linear form(s) into a new PETSc vector.
 
     Three cases are supported:
@@ -232,7 +282,7 @@ def assemble_vector(
     3. If ``L`` is a sequence of linear forms and ``kind`` is
        ``PETSc.Vec.Type.NEST``, the forms are assembled into a PETSc
        nested vector ``b`` (a nest of ghosted PETSc vectors) such that
-       ``L[i]`` is assembled into into the ith nested matrix in ``b``.
+       ``L[i]`` is assembled into the ith nested matrix in ``b``.
 
     Constant and coefficient data that appear in the forms(s) can be
     packed outside of this function to avoid re-packing by this
@@ -257,22 +307,22 @@ def assemble_vector(
     Returns:
         An assembled vector.
     """
-    b = create_vector(_extract_function_spaces(L), kind=kind)  # type: ignore
+    b = _create_vector_from_form(L, kind=kind)
     dolfinx.la.petsc._zero_vector(b)
-    return assemble_vector(b, L, constants, coeffs)  # type: ignore[arg-type]
+    return typing.cast(PETSc.Vec, _assemble_vector_petsc(b, L, constants, coeffs))
 
 
-@assemble_vector.register
-def _(
-    b: PETSc.Vec,  # type: ignore[name-defined]
+@assemble_vector.register  # type: ignore[attr-defined]
+def _assemble_vector_petsc(
+    b: PETSc.Vec,
     L: Form | Sequence[Form],
     constants: npt.NDArray | Sequence[npt.NDArray] | None = None,
     coeffs: (
-        dict[tuple[IntegralType, int], npt.NDArray]
-        | Sequence[dict[tuple[IntegralType, int], npt.NDArray]]
+        dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]
+        | Sequence[dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]]
         | None
     ) = None,
-) -> PETSc.Vec:  # type: ignore[name-defined]
+) -> PETSc.Vec:
     """Assemble linear form(s) into a PETSc vector.
 
     The vector ``b`` must have been initialized with a size/layout that
@@ -303,48 +353,110 @@ def _(
     Returns:
         Assembled vector.
     """
-    if b.getType() == PETSc.Vec.Type.NEST:  # type: ignore[attr-defined]
+    if b.getType() == PETSc.Vec.Type.NEST:
         if not isinstance(L, Sequence):
             raise ValueError("Must provide a sequence of forms when assembling a nest vector")
-        constants = [None] * len(L) if constants is None else constants  # type: ignore[list-item]
-        coeffs = [None] * len(L) if coeffs is None else coeffs  # type: ignore[list-item]
-        for b_sub, L_sub, const, coeff in zip(b.getNestSubVecs(), L, constants, coeffs):
+        if isinstance(constants, np.ndarray):
+            raise ValueError("Must provide a sequence of constants when assembling a nest vector")
+        if isinstance(coeffs, dict):
+            raise ValueError(
+                "Must provide a sequence of coefficients when assembling a nest vector"
+            )
+        constants_nest: Sequence[npt.NDArray | None] = (
+            [None] * len(L) if constants is None else constants
+        )
+        coeffs_nest: Sequence[dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray] | None] = (
+            [None] * len(L) if coeffs is None else coeffs
+        )
+        for b_sub, L_sub, const, coeff in zip(
+            b.getNestSubVecs(), L, constants_nest, coeffs_nest, strict=True
+        ):
+            assert L_sub is not None
             with b_sub.localForm() as b_local:
-                _assemble_vector_array(b_local.array_w, L_sub, const, coeff)  # type: ignore[arg-type]
+                _assemble_vector_array(b_local.array_w, L_sub, const, coeff)
     elif isinstance(L, Sequence):
-        constants = pack_constants(L) if constants is None else constants
-        coeffs = pack_coefficients(L) if coeffs is None else coeffs
-        offset0, offset1 = b.getAttr("_blocks")
+        if isinstance(constants, np.ndarray):
+            raise ValueError("Must provide a sequence of constants when assembling blocked forms")
+        if isinstance(coeffs, dict):
+            raise ValueError(
+                "Must provide a sequence of coefficients when assembling blocked forms"
+            )
+        constants_block: Sequence[npt.NDArray] = (
+            pack_constants(L) if constants is None else constants
+        )
+        coeffs_block: Sequence[dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]] = (
+            pack_coefficients(L) if coeffs is None else coeffs
+        )
+        offset0, offset1 = b.getAttr("_blocks")  # type: ignore
         with b.localForm() as b_l:
             for L_, const, coeff, off0, off1, offg0, offg1 in zip(
-                L, constants, coeffs, offset0, offset0[1:], offset1, offset1[1:]
+                L,
+                constants_block,
+                coeffs_block,
+                offset0[:-1],
+                offset0[1:],
+                offset1[:-1],
+                offset1[1:],
+                strict=True,
             ):
-                bx_ = np.zeros((off1 - off0) + (offg1 - offg0), dtype=PETSc.ScalarType)  # type: ignore[attr-defined]
-                _assemble_vector_array(bx_, L_, const, coeff)  # type: ignore[arg-type]
+                bx_ = np.zeros((off1 - off0) + (offg1 - offg0), dtype=PETSc.ScalarType)
+                _assemble_vector_array(bx_, L_, const, coeff)
                 size = off1 - off0
                 b_l.array_w[off0:off1] += bx_[:size]
                 b_l.array_w[offg0:offg1] += bx_[size:]
     else:
+        if isinstance(constants, Sequence) or isinstance(coeffs, Sequence):
+            raise ValueError(
+                "Must not provide a sequence of constants/coefficients for a single form"
+            )
         with b.localForm() as b_local:
-            _assemble_vector_array(b_local.array_w, L, constants, coeffs)  # type: ignore[arg-type]
+            _assemble_vector_array(b_local.array_w, L, constants, coeffs)
 
     return b
 
 
 # -- Matrix assembly ------------------------------------------------------
-@functools.singledispatch
+@overload
 def assemble_matrix(
-    a: Form | Sequence[Sequence[Form]],
+    a: Form | Sequence[Sequence[Form | None]],
     bcs: Sequence[DirichletBC] | None = None,
-    diag: float = 1,
-    constants: Sequence[npt.NDArray] | Sequence[Sequence[npt.NDArray]] | None = None,
+    diag: float = 1.0,
+    constants: npt.NDArray | Sequence[Sequence[npt.NDArray]] | None = None,
+    coeffs: dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]
+    | Sequence[Sequence[dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]]]
+    | None = None,
+    kind: str | Sequence[Sequence[str | None]] | None = None,
+) -> PETSc.Mat: ...
+
+
+@overload
+def assemble_matrix(
+    A: PETSc.Mat,
+    a: Form | Sequence[Sequence[Form | None]],
+    bcs: Sequence[DirichletBC] | None = None,
+    diag: float = 1.0,
+    constants: npt.NDArray | Sequence[Sequence[npt.NDArray]] | None = None,
     coeffs: (
-        dict[tuple[IntegralType, int], npt.NDArray]
-        | Sequence[dict[tuple[IntegralType, int], npt.NDArray]]
+        dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]
+        | Sequence[Sequence[dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]]]
         | None
     ) = None,
-    kind=None,
-):
+) -> PETSc.Mat: ...
+
+
+@functools.singledispatch
+def assemble_matrix(
+    a: Form | Sequence[Sequence[Form | None]],
+    bcs: Sequence[DirichletBC] | None = None,
+    diag: float = 1,
+    constants: npt.NDArray | Sequence[Sequence[npt.NDArray]] | None = None,
+    coeffs: (
+        dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]
+        | Sequence[Sequence[dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]]]
+        | None
+    ) = None,
+    kind: str | Sequence[Sequence[str | None]] | None = None,
+) -> PETSc.Mat:
     """Assemble a bilinear form into a matrix.
 
     The following cases are supported:
@@ -394,25 +506,28 @@ def assemble_matrix(
 
     Returns:
         Matrix representing the bilinear form.
+
+    Note:
+        Convenience function for callers that have boundary conditions.
+        It rebuilds the constrained dof markers on every call, and
+        should not be called internally by the library.
     """  # noqa: D301
-    A = create_matrix(a, kind)
-    assemble_matrix(A, a, bcs, diag, constants, coeffs)  # type: ignore[arg-type]
-    return A
+    return _assemble_matrix_mat(create_matrix(a, kind), a, bcs, diag, constants, coeffs)
 
 
-@assemble_matrix.register
-def _(
-    A: PETSc.Mat,  # type: ignore[name-defined]
-    a: Form | Sequence[Sequence[Form]],
+@assemble_matrix.register  # type: ignore[attr-defined]
+def _assemble_matrix_mat(
+    A: PETSc.Mat,
+    a: Form | Sequence[Sequence[Form | None]],
     bcs: Sequence[DirichletBC] | None = None,
     diag: float = 1,
     constants: npt.NDArray | Sequence[Sequence[npt.NDArray]] | None = None,
     coeffs: (
-        dict[tuple[IntegralType, int], npt.NDArray]
-        | Sequence[Sequence[dict[tuple[IntegralType, int], npt.NDArray]]]
+        dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]
+        | Sequence[Sequence[dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]]]
         | None
     ) = None,
-) -> PETSc.Mat:  # type: ignore[name-defined]
+) -> PETSc.Mat:
     """Assemble bilinear form into a matrix.
 
     The matrix vector ``A`` must have been initialized with a
@@ -421,109 +536,470 @@ def _(
 
     The returned matrix is not finalised, i.e. ghost values are not
     accumulated.
+
+    Note:
+        Convenience function for callers that have boundary conditions.
+        It rebuilds the constrained dof markers on every call, and
+        should not be called internally by the library.
     """
-    if A.getType() == PETSc.Mat.Type.NEST:  # type: ignore[attr-defined]
-        if not isinstance(a, Sequence):
-            raise ValueError("Must provide a sequence of forms when assembling a nest matrix")
-        constants = [pack_constants(forms) for forms in a] if constants is None else constants  # type: ignore[misc]
-        coeffs = [pack_coefficients(forms) for forms in a] if coeffs is None else coeffs  # type: ignore[misc]
-        for i, (a_row, const_row, coeff_row) in enumerate(zip(a, constants, coeffs)):
-            for j, (a_block, const, coeff) in enumerate(zip(a_row, const_row, coeff_row)):
-                if a_block is not None:
-                    Asub = A.getNestSubMatrix(i, j)
-                    assemble_matrix(Asub, a_block, bcs, diag, const, coeff)  # type: ignore[arg-type]
-                elif i == j:
-                    for bc in bcs:
-                        row_forms = [row_form for row_form in a_row if row_form is not None]
-                        assert len(row_forms) > 0
-                        if row_forms[0].function_spaces[0].contains(bc.function_space):
-                            raise RuntimeError(
-                                f"Diagonal sub-block ({i}, {j}) cannot be 'None'"
-                                " and have DirichletBC applied."
-                                " Consider assembling a zero block."
-                            )
-    elif isinstance(a, Sequence):  # Blocked
-        consts = [pack_constants(forms) for forms in a] if constants is None else constants  # type: ignore[misc]
-        coeffs = [pack_coefficients(forms) for forms in a] if coeffs is None else coeffs  # type: ignore[misc]
-        V = (_extract_function_spaces(a, 0), _extract_function_spaces(a, 1))
-        for index in range(2):
-            # the check below is to ensure that a .dofmaps attribute is
-            # available when creating is0 and is1 below
-            Vi = V[index]
-            assert isinstance(Vi, list)
-            if all(Vsub is None for Vsub in Vi):
-                raise ValueError(
-                    "Cannot have a entire {'row' if index == 0 else 'column'} of a full of None"
-                )
-        is0 = _cpp.la.petsc.create_index_sets(
-            [(Vsub.dofmaps[0].index_map, Vsub.dofmaps[0].index_map_bs) for Vsub in V[0]]  # type: ignore[union-attr]
-        )
-        is1 = _cpp.la.petsc.create_index_sets(
-            [(Vsub.dofmaps[0].index_map, Vsub.dofmaps[0].index_map_bs) for Vsub in V[1]]  # type: ignore[union-attr]
-        )
+    bc_data = _matrix_bc_data(a, bcs)
+    return _assemble_matrix_petsc(
+        A,
+        a,
+        bc_data,
+        _matrix_diag_data(bc_data, diag, _diag_on_ghost_rows(A, a)),
+        pack_constants(a) if constants is None else constants,
+        pack_coefficients(a) if coeffs is None else coeffs,
+    )
 
-        _bcs = [bc._cpp_object for bc in bcs] if bcs is not None else []
-        for i, a_row in enumerate(a):
-            for j, a_sub in enumerate(a_row):
-                if a_sub is not None:
-                    Asub = A.getLocalSubMatrix(is0[i], is1[j])
-                    _cpp.fem.petsc.assemble_matrix(
-                        Asub,
-                        a_sub._cpp_object,
-                        consts[i][j],
-                        coeffs[i][j],  # type: ignore[index]
-                        _bcs,
-                        True,
+
+def _vector_kind(A: PETSc.Mat, kind, L) -> str | None:
+    """PETSc vector type matching a matrix built with ``kind``.
+
+    "nest" names both a matrix and a vector type, but MATIS has no Vec
+    counterpart: a blocked problem needs the monolithic "mpi" layout
+    that matches the matrix, and a single form the default type, since
+    "mpi" would build a blocked vector and send the form down the
+    blocked path.
+
+    Args:
+        A: Assembled matrix, whose type settles the nest case.
+        kind: Matrix kind the problem was created with.
+        L: Linear form(s), a sequence for a blocked problem.
+
+    Returns:
+        The vector type, or ``None`` for the default.
+    """
+    kind = "nest" if A.getType() == PETSc.Mat.Type.NEST else kind
+    if kind == "is":
+        kind = "mpi" if isinstance(L, Sequence) else None
+    assert kind is None or isinstance(kind, str)
+    return kind
+
+
+def _field_dm(A: PETSc.Mat, u, forms) -> PETSc.DMShell:
+    """DM carrying the field decomposition of a problem.
+
+    Preconditioners such as PCBDDC and PCFIELDSPLIT use it to split the
+    problem into fields. The caller attaches it to the preconditioner
+    only: on the KSP it would have PETSc rebuild the operators via
+    DMCreateMatrix.
+
+    Args:
+        A: Matrix the problem is assembled into.
+        u: Solution function(s).
+        forms: Form(s) giving the field layout.
+
+    Returns:
+        The DM, ready to attach.
+    """
+    dm = PETSc.DMShell().create(A.comm)
+    dm.setCreateMatrix(functools.partial(_dm_create_matrix, A))  # type: ignore[missing-attribute]
+    dm.setCreateFieldDecomposition(  # type: ignore[missing-attribute]
+        functools.partial(_dm_create_field_decomposition, u, forms)
+    )
+    return dm
+
+
+class _MatrixBCData(typing.NamedTuple):
+    """Cached constrained dof markers, one entry per block row/column.
+
+    The spaces the markers were built from are kept so that a repeated
+    caller resolves them once: :func:`_block_index_sets` needs the same
+    ones.
+    """
+
+    row_markers: list[npt.NDArray[np.int8]]
+    column_markers: list[npt.NDArray[np.int8]]
+    row_spaces: Sequence[_FunctionSpace | None]
+    column_spaces: Sequence[_FunctionSpace | None]
+
+
+def _extract_block_spaces(
+    a: Sequence[Sequence[Form | None]],
+) -> tuple[list[_FunctionSpace | None], list[_FunctionSpace | None]]:
+    """Test and trial spaces of a 2D array of forms.
+
+    Each block row and each block column must have its own function
+    space, so that the block a dof belongs to, and the blocks a
+    boundary condition on that space constrains, are unambiguous.
+
+    Raises:
+        ValueError: If one space is shared by two block rows or by two
+            block columns.
+    """
+    row_spaces = _extract_function_spaces(a, 0)
+    column_spaces = _extract_function_spaces(a, 1)
+    for spaces, what in ((row_spaces, "rows"), (column_spaces, "columns")):
+        for i, Vi in enumerate(spaces):
+            if Vi is None:
+                continue
+            for j, Vj in enumerate(spaces[:i]):
+                if Vj is not None and Vj._cpp_object is Vi._cpp_object:
+                    raise ValueError(
+                        f"Function space is shared by {what} {j} and {i} of a "
+                        f"blocked form. Each of the {what} must have its own space. "
+                        "Use FunctionSpace.clone() for separate blocks."
                     )
-                    A.restoreLocalSubMatrix(is0[i], is1[j], Asub)
-                elif i == j:
-                    for bc in _bcs:
-                        row_forms = [row_form for row_form in a_row if row_form is not None]
-                        assert len(row_forms) > 0
-                        if row_forms[0].function_spaces[0].contains(bc.function_space):
-                            raise RuntimeError(
-                                f"Diagonal sub-block ({i}, {j}) cannot be 'None' "
-                                " and have DirichletBC applied."
-                                " Consider assembling a zero block."
-                            )
+    return row_spaces, column_spaces
 
-        # Flush to enable switch from add to set in the matrix
-        A.assemble(PETSc.Mat.AssemblyType.FLUSH)  # type: ignore[attr-defined]
 
-        # Set diagonal
-        for i, a_row in enumerate(a):
-            for j, a_sub in enumerate(a_row):
-                if a_sub is not None:
-                    Asub = A.getLocalSubMatrix(is0[i], is1[j])
-                    if a_sub.function_spaces[0] is a_sub.function_spaces[1]:
-                        _cpp.fem.petsc.insert_diagonal(Asub, a_sub.function_spaces[0], _bcs, diag)
-                    A.restoreLocalSubMatrix(is0[i], is1[j], Asub)
-    else:  # Non-blocked
-        constants = pack_constants(a) if constants is None else constants  # type: ignore[assignment]
-        coeffs = pack_coefficients(a) if coeffs is None else coeffs  # type: ignore[assignment]
-        _bcs = [bc._cpp_object for bc in bcs] if bcs is not None else []
-        _cpp.fem.petsc.assemble_matrix(A, a._cpp_object, constants, coeffs, _bcs)
-        if a.function_spaces[0] is a.function_spaces[1]:
-            A.assemblyBegin(PETSc.Mat.AssemblyType.FLUSH)  # type: ignore[attr-defined]
-            A.assemblyEnd(PETSc.Mat.AssemblyType.FLUSH)  # type: ignore[attr-defined]
-            _cpp.fem.petsc.insert_diagonal(A, a.function_spaces[0], _bcs, diag)
+def _matrix_bc_data(
+    a: Form | Sequence[Sequence[Form | None]], bcs: Sequence[DirichletBC] | None
+) -> _MatrixBCData:
+    """Reusable constrained dof markers and resolved spaces.
 
+    Entries correspond to block rows and columns. A single form has one
+    entry in each field. Markers for a shared test/trial space share an
+    array, and column markers can also be used for lifting. Treat the
+    arrays as read-only. Boundary condition values are not cached.
+    """
+    if isinstance(a, Sequence):
+        V0, V1 = _extract_block_spaces(a)
+    else:
+        test_space, trial_space = a.function_spaces
+        V0, V1 = [test_space], [trial_space]
+    markers = _bc_dof_markers_by_space([*V0, *V1], bcs)
+    row_markers, column_markers = markers[: len(V0)], markers[len(V0) :]
+    return _MatrixBCData(row_markers, column_markers, V0, V1)
+
+
+def _block_index_sets(bc_data: _MatrixBCData) -> tuple[list, list]:
+    """Index sets addressing the block rows and columns of a form array.
+
+    :meth:`PETSc.Mat.getLocalSubMatrix` takes these to reach a block of
+    a blocked matrix. They follow from the function spaces, so a caller
+    assembling repeatedly can build them once.
+
+    Args:
+        bc_data: Constrained dofs, from :func:`_matrix_bc_data`, whose
+            resolved spaces give the layout.
+
+    Returns:
+        One index set per block row, and one per block column.
+
+    Raises:
+        ValueError: If a block row or column holds no form, leaving its
+            space undetermined.
+    """
+
+    def sets(spaces, what):
+        if all(V is None for V in spaces):
+            raise ValueError(f"Cannot have an entire {what} of forms be 'None'.")
+        return _cpp.la.petsc.create_index_sets(
+            [
+                (V.dofmaps[0].index_map._cpp_object, V.dofmaps[0].index_map_bs)  # type: ignore
+                for V in spaces
+            ]
+        )
+
+    return sets(bc_data.row_spaces, "row"), sets(bc_data.column_spaces, "column")
+
+
+class _MatrixDiagData(typing.NamedTuple):
+    """Rows carrying the constrained diagonal, and the value on each.
+
+    One entry per block row, as :class:`_MatrixBCData`. A value is
+    either a scalar for every row of its block, or one value per row.
+    Both forms are accepted by :func:`dolfinx.la.petsc.set_diagonal`.
+    """
+
+    rows: list[npt.NDArray[np.int32]]
+    values: list[npt.NDArray | float | complex]
+
+
+def _check_nest_forms(A: PETSc.Mat, a: Form | Sequence[Sequence[Form | None]]) -> None:
+    """Raise if a nest matrix is to be assembled from a single form.
+
+    Args:
+        A: Matrix to be assembled into.
+        a: Bilinear form, or a 2D array of them.
+
+    Raises:
+        ValueError: If ``A`` is a nest and ``a`` is a single form.
+    """
+    if A.getType() == PETSc.Mat.Type.NEST and not isinstance(a, Sequence):
+        raise ValueError("Must provide a sequence of forms when assembling a nest matrix")
+
+
+def _diag_on_ghost_rows(A: PETSc.Mat, a: Form | Sequence[Sequence[Form | None]]) -> list[bool]:
+    """Whether the diagonal is written on ghost rows as well as owned ones.
+
+    An assembled matrix has its constrained rows written by the process
+    owning them. An unassembled one (MATIS) has no insert stage in
+    which an owner could claim a row, so every process holding a
+    constrained row writes it, and a share of the value.
+
+    A nest holds a matrix per block, which may differ in type: a MATIS
+    velocity block beside an assembled pressure one, say. The diagonal
+    of block row ``i`` goes into the sub-matrix ``(i, i)``, so that is
+    the matrix governing it.
+
+    Args:
+        A: Matrix to be assembled into.
+        a: Bilinear form, or a 2D array of them.
+
+    Returns:
+        One flag per block row.
+
+    Raises:
+        ValueError: If ``A`` is a nest and ``a`` is a single form.
+    """
+    _check_nest_forms(A, a)
+    if A.getType() != PETSc.Mat.Type.NEST:
+        n = len(a) if isinstance(a, Sequence) else 1
+        return [A.getType() == PETSc.Mat.Type.IS] * n
+
+    # A block row with no diagonal block, because it is 'None' or
+    # because the nest is rectangular, carries no Dirichlet diagonal
+    ncols = len(a[0]) if len(a) > 0 else 0  # type: ignore[arg-type,index]
+    flags = []
+    for i in range(len(a)):  # type: ignore[arg-type]
+        sub = A.getNestSubMatrix(i, i) if i < ncols else None
+        flags.append(
+            False if sub is None or sub.handle == 0 else sub.getType() == PETSc.Mat.Type.IS
+        )
+    return flags
+
+
+def _matis_diag_data(
+    index_map: IndexMap,
+    bs: int,
+    dof_marker: npt.NDArray[np.int8],
+    diagonal: float | complex,
+) -> tuple[npt.NDArray[np.int32], npt.NDArray]:
+    """Constrained rows, and this process's share of ``diagonal``.
+
+    A MATIS matrix holds an unassembled local matrix per process, with
+    no insert stage in which an owner could claim a row. Every
+    constrained row is therefore written, ghosts included, and each
+    process sharing a row writes ``diagonal`` divided by the number of
+    processes sharing it. Summing the local matrices then recovers
+    ``diagonal``, whatever the partition.
+
+    Args:
+        index_map: Parallel layout of the rows.
+        bs: Block size relating the rows to the blocks of ``index_map``.
+        dof_marker: Constrained dof markers, covering owned and ghost
+            dofs of ``index_map``, unrolled by ``bs``.
+        diagonal: Value the assembled diagonal is to take.
+
+    Returns:
+        The rows, and the value each is to be written with.
+
+    Note:
+        Collective, as the sharer counts are.
+    """
+    rows = np.flatnonzero(dof_marker).astype(np.int32)
+    sharers = dolfinx.common.num_sharing_ranks(index_map, rows, bs)
+    return rows, (diagonal / sharers).astype(PETSc.ScalarType)
+
+
+def _matrix_diag_data(
+    bc_data: _MatrixBCData,
+    diagonal: float | complex,
+    include_ghosts: Sequence[bool],
+) -> _MatrixDiagData:
+    """Resolve ``diagonal`` to the rows it is written on, and the values.
+
+    Where only owned rows are written, the owned constrained rows that
+    :func:`_matrix_bc_data` already found take ``diagonal`` as it
+    stands. Where ghost rows are written too,
+    :func:`_matis_diag_data` supplies both.
+
+    The result depends only on the matrix type and on the dofs the
+    boundary conditions constrain, both fixed, so a repeated caller
+    should resolve once and reuse.
+
+    Args:
+        bc_data: Constrained dofs, from :func:`_matrix_bc_data`.
+        diagonal: Value the assembled diagonal is to take.
+        include_ghosts: Whether to write the diagonal on ghost rows as
+            well as owned ones, one per block row, from
+            :func:`_diag_on_ghost_rows`.
+
+    Returns:
+        The rows and values, one entry per block row.
+
+    Note:
+        Collective where a block row includes its ghosts.
+        ``include_ghosts`` follows from the matrix, which every process
+        sees alike, so all take the same branch.
+    """
+    rows: list[npt.NDArray[np.int32]] = []
+    values: list[npt.NDArray | float | complex] = []
+    for V, marker, ghost in zip(
+        bc_data.row_spaces, bc_data.row_markers, include_ghosts, strict=True
+    ):
+        if V is None or not ghost:
+            rows.append(np.empty(0, dtype=np.int32) if V is None else _owned_marked_rows(V, marker))
+            values.append(diagonal)
+        else:
+            dofmap = V.dofmaps[0]
+            row, value = _matis_diag_data(dofmap.index_map, dofmap.index_map_bs, marker, diagonal)
+            rows.append(row)
+            values.append(value)
+    return _MatrixDiagData(rows, values)
+
+
+def _assemble_matrix_single(
+    A: PETSc.Mat,
+    a: Form,
+    dof_markers: tuple[npt.NDArray[np.int8], npt.NDArray[np.int8]],
+    rows: npt.NDArray[np.int32],
+    diag: npt.NDArray | float | complex,
+    constants: npt.NDArray,
+    coeffs: dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray],
+    *,
+    unrolled: bool,
+) -> None:
+    """Assemble one form and set its constrained diagonal.
+
+    ``rows`` and ``diag`` come from :func:`_matrix_diag_data`, which
+    decides whether ghost rows are written and with what share.
+    """
+    _cpp.fem.petsc.assemble_matrix(
+        A,
+        a._cpp_object,  # type: ignore[arg-type]
+        constants,
+        coeffs,
+        dof_markers,
+        unrolled,
+    )
+    V0, V1 = a.function_spaces
+    if V0._cpp_object is V1._cpp_object:
+        # Adding to zeroed rows sets the diagonal without a flush.
+        dolfinx.la.petsc.set_diagonal(A, rows, diag, PETSc.InsertMode.ADD)  # type: ignore[arg-type]
+
+
+def _assemble_matrix_blocked(
+    A: PETSc.Mat,
+    a: Sequence[Sequence[Form | None]],
+    bc_data: _MatrixBCData,
+    diag_data: _MatrixDiagData,
+    constants: Sequence[Sequence[npt.NDArray | None]],
+    coeffs: Sequence[Sequence[dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]]],
+    index_sets: tuple[Sequence, Sequence] | None,
+) -> PETSc.Mat:
+    """Assemble a form array block by block; do not zero or finalise ``A``.
+
+    ``index_sets`` is ``None`` for a nest matrix, whose blocks are
+    sub-matrices in their own right, and otherwise addresses the blocks
+    of ``A`` as local sub-matrices, which are indexed by scalar rather
+    than by block.
+    """
+    if index_sets is None:
+
+        @contextlib.contextmanager
+        def sub_matrix(i, j):
+            yield A.getNestSubMatrix(i, j)
+
+        unrolled = False
+    else:
+        is0, is1 = index_sets
+
+        @contextlib.contextmanager
+        def sub_matrix(i, j):
+            Asub = A.getLocalSubMatrix(is0[i], is1[j])
+            try:
+                yield Asub
+            finally:
+                A.restoreLocalSubMatrix(is0[i], is1[j], Asub)
+
+        unrolled = True
+
+    for i, (a_row, const_row, coeff_row) in enumerate(zip(a, constants, coeffs, strict=True)):
+        for j, (a_block, const, coeff) in enumerate(zip(a_row, const_row, coeff_row, strict=True)):
+            if a_block is not None:
+                assert const is not None
+                with sub_matrix(i, j) as Asub:
+                    _assemble_matrix_single(
+                        Asub,
+                        a_block,
+                        (bc_data.row_markers[i], bc_data.column_markers[j]),
+                        diag_data.rows[i],
+                        diag_data.values[i],
+                        const,
+                        coeff,
+                        unrolled=unrolled,
+                    )
+            elif i == j and bc_data.row_markers[i].size > 0:
+                raise ValueError(
+                    f"Diagonal sub-block ({i}, {j}) cannot be 'None'"
+                    " and have DirichletBC applied. Consider assembling a zero block."
+                )
     return A
 
 
-# -- Modifiers for Dirichlet conditions -----------------------------------
+def _assemble_matrix_petsc(
+    A: PETSc.Mat,
+    a: Form | Sequence[Sequence[Form | None]],
+    bc_data: _MatrixBCData,
+    diag_data: _MatrixDiagData,
+    constants: npt.NDArray | Sequence[Sequence[npt.NDArray | None]],
+    coeffs: (
+        dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]
+        | Sequence[Sequence[dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]]]
+    ),
+) -> PETSc.Mat:
+    """Assemble form(s) with cached BC data; do not zero or finalise ``A``.
+
+    ``bc_data`` supplies the row and column markers from
+    :func:`_matrix_bc_data`, and ``diag_data`` the constrained rows and
+    the value on each from :func:`_matrix_diag_data`. Both are fixed
+    for the lifetime of the boundary conditions. Constants and
+    coefficients are supplied afresh by the caller.
+    """
+    _check_nest_forms(A, a)
+    if A.getType() == PETSc.Mat.Type.NEST:
+        assert isinstance(a, Sequence)  # _check_nest_forms has ruled out a single form
+        if isinstance(coeffs, dict):
+            raise ValueError(
+                "Must provide a sequence of sequences of coefficients when assembling a nest matrix"
+            )
+        return _assemble_matrix_blocked(
+            A,
+            a,
+            bc_data,
+            diag_data,
+            constants,  # type: ignore[arg-type]
+            coeffs,  # type: ignore[arg-type]
+            None,
+        )
+    elif isinstance(a, Sequence):
+        return _assemble_matrix_blocked(
+            A,
+            a,
+            bc_data,
+            diag_data,
+            constants,  # type: ignore[arg-type]
+            coeffs,  # type: ignore[arg-type]
+            _block_index_sets(bc_data),
+        )
+    else:
+        _assemble_matrix_single(
+            A,
+            a,
+            (bc_data.row_markers[0], bc_data.column_markers[0]),
+            diag_data.rows[0],
+            diag_data.values[0],
+            constants,  # type: ignore[arg-type]
+            coeffs,  # type: ignore[arg-type]
+            unrolled=False,
+        )
+        return A
 
 
 def apply_lifting(
-    b: PETSc.Vec,  # type: ignore[name-defined]
-    a: Sequence[Form] | Sequence[Sequence[Form]],
+    b: PETSc.Vec,
+    a: Sequence[Form | None] | Sequence[Sequence[Form | None]],
     bcs: Sequence[DirichletBC] | Sequence[Sequence[DirichletBC]] | None,
-    x0: Sequence[PETSc.Vec] | None = None,  # type: ignore[name-defined]
+    x0: Sequence[PETSc.Vec] | None = None,
     alpha: float = 1,
     constants: Sequence[npt.NDArray] | Sequence[Sequence[npt.NDArray]] | None = None,
     coeffs: (
-        dict[tuple[IntegralType, int], npt.NDArray]
-        | Sequence[Sequence[dict[tuple[IntegralType, int], npt.NDArray]]]
+        dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]
+        | Sequence[Sequence[dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]]]
         | None
     ) = None,
 ) -> None:
@@ -579,61 +1055,198 @@ def apply_lifting(
         Boundary condition values are *not* set in ``b`` by this
         function. Use :func:`dolfinx.fem.DirichletBC.set` to set values
         in ``b``.
+
+    Note:
+        Convenience function for callers that have boundary conditions.
+        It rebuilds the constrained dof markers and values on every
+        call, and should not be called internally by the library.
     """
-    if b.getType() == PETSc.Vec.Type.NEST:  # type: ignore[attr-defined]
+    _apply_lifting_petsc(
+        b,
+        a,
+        _lifting_bc_markers(a, bcs),  # type: ignore[arg-type]
+        _lifting_bc_values(a, bcs),  # type: ignore[arg-type]
+        x0,
+        alpha,
+        constants,
+        coeffs,  # type: ignore[arg-type]
+    )
+
+
+def _lifting_spaces(
+    a: Sequence[Form | None] | Sequence[Sequence[Form | None]],
+) -> list[_FunctionSpace | None]:
+    """Trial space of each column of ``a``, ``None`` where it has no form.
+
+    ``a`` is a 1D sequence with one form per column, or a 2D array of
+    forms whose columns share a trial space.
+    """
+    if len(a) > 0 and isinstance(a[0], Sequence):
+        return _extract_function_spaces(a, 1)  # type: ignore[arg-type,return-value]
+    return [None if form is None else form.function_spaces[1] for form in a]  # type: ignore[union-attr]
+
+
+def _lifting_bc_markers(
+    a: Sequence[Form | None] | Sequence[Sequence[Form | None]],
+    bcs: Sequence[Sequence[DirichletBC]] | None,
+) -> list[npt.NDArray[np.int8]]:
+    """Constrained dof markers for lifting, per column of ``a``.
+
+    The ``bc_markers1`` argument of
+    :func:`_apply_lifting_petsc`, with ``bcs[j]`` the
+    conditions on column ``j`` (``None`` for none at all). Markers are
+    fixed for the lifetime of ``bcs``, so a repeated caller should
+    build them once and pair them with fresh values from
+    :func:`_lifting_bc_values`.
+    """
+    spaces = _lifting_spaces(a)
+    return _bc_lifting_markers(spaces, [[] for _ in spaces] if bcs is None else bcs)
+
+
+def _lifting_bc_values(
+    a: Sequence[Form | None] | Sequence[Sequence[Form | None]],
+    bcs: Sequence[Sequence[DirichletBC]] | None,
+) -> list[npt.NDArray]:
+    """Boundary condition values for lifting, per column of ``a``.
+
+    The ``bc_values1`` argument of
+    :func:`_apply_lifting_petsc`, as ``PETSc.ScalarType``.
+    Values are read from ``bcs`` on every call and must not be cached,
+    since the function or constant behind a condition may have changed.
+    """
+    spaces = _lifting_spaces(a)
+    return _bc_lifting_values(
+        spaces, [[] for _ in spaces] if bcs is None else bcs, PETSc.ScalarType
+    )
+
+
+def _apply_lifting_petsc(
+    b: PETSc.Vec,
+    a: Sequence[Form | None] | Sequence[Sequence[Form | None]],
+    bc_markers1: Sequence[npt.NDArray[np.int8]],
+    bc_values1: Sequence[npt.NDArray],
+    x0: Sequence[PETSc.Vec] | None = None,
+    alpha: float = 1,
+    constants: Sequence[npt.NDArray] | Sequence[Sequence[npt.NDArray]] | None = None,
+    coeffs: (
+        dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]
+        | Sequence[Sequence[dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]]]
+        | None
+    ) = None,
+) -> None:
+    """Lifting (see :func:`apply_lifting`), given constrained dofs.
+
+    ``bc_markers1[j]`` and ``bc_values1[j]`` are the constrained dof
+    markers and boundary condition values on the trial space of column
+    ``j``, from :func:`_lifting_bc_markers` and
+    :func:`_lifting_bc_values`.
+    """
+    if b.getType() == PETSc.Vec.Type.NEST:
         x0 = [] if x0 is None else x0.getNestSubVecs()  # type: ignore[attr-defined]
-        constants = [pack_constants(forms) for forms in a] if constants is None else constants  # type: ignore[assignment]
-        coeffs = [pack_coefficients(forms) for forms in a] if coeffs is None else coeffs  # type: ignore[misc]
-        for b_sub, a_sub, const, coeff in zip(b.getNestSubVecs(), a, constants, coeffs):  # type: ignore[arg-type]
-            const_ = list(
-                map(lambda x: np.array([], dtype=PETSc.ScalarType) if x is None else x, const)  # type: ignore[attr-defined, call-overload]
+        if constants is None:
+            constants = [pack_constants(forms) for forms in a]  # type: ignore
+        if coeffs is None:
+            coeffs = [pack_coefficients(forms) for forms in a]  # type: ignore
+        assert coeffs is not None
+        assert constants is not None
+        constants_ = typing.cast(Sequence[Sequence[npt.NDArray | None]], constants)
+        coeffs_ = typing.cast(
+            Sequence[Sequence[dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]]], coeffs
+        )
+        for b_sub, a_sub, const, coeff in zip(
+            b.getNestSubVecs(),
+            a,
+            constants_,
+            coeffs_,
+            strict=True,
+        ):
+            const_ = [np.array([], dtype=PETSc.ScalarType) if x is None else x for x in const]
+            _apply_lifting_petsc(
+                b_sub,
+                a_sub,  # type: ignore[arg-type]
+                bc_markers1,
+                bc_values1,
+                x0,  # type: ignore[arg-type]
+                alpha,
+                const_,
+                coeff,  # type: ignore[arg-type]
             )
-            apply_lifting(b_sub, a_sub, bcs, x0, alpha, const_, coeff)  # type: ignore[arg-type]
     else:
         with contextlib.ExitStack() as stack:
             if b.getAttr("_blocks") is not None:
                 if x0 is not None:
                     offset0, offset1 = x0.getAttr("_blocks")  # type: ignore[attr-defined]
                     xl = stack.enter_context(x0.localForm())  # type: ignore[attr-defined]
+                    xl_r = xl.array_r
                     xlocal = [
-                        np.concatenate((xl[off0:off1], xl[offg0:offg1]))
+                        np.concatenate((xl_r[off0:off1], xl_r[offg0:offg1]))
                         for (off0, off1, offg0, offg1) in zip(
-                            offset0, offset0[1:], offset1, offset1[1:]
+                            offset0[:-1], offset0[1:], offset1[:-1], offset1[1:], strict=True
                         )
                     ]
                 else:
                     xlocal = None
 
-                offset0, offset1 = b.getAttr("_blocks")
+                offset0, offset1 = b.getAttr("_blocks")  # type: ignore
                 with b.localForm() as b_l:
                     for i, (a_, off0, off1, offg0, offg1) in enumerate(
-                        zip(a, offset0, offset0[1:], offset1, offset1[1:])
+                        zip(a, offset0[:-1], offset0[1:], offset1[:-1], offset1[1:], strict=True)
                     ):
-                        const = pack_constants(a_) if constants is None else constants[i]  # type: ignore[arg-type]
-                        coeff = pack_coefficients(a_) if coeffs is None else coeffs[i]  # type: ignore[arg-type, assignment, index]
+                        const = (
+                            pack_constants(a_)
+                            if constants is None
+                            else typing.cast(Sequence[npt.NDArray | None], constants[i])
+                        )
+                        assert const is not None
+                        coeff = (
+                            pack_coefficients(a_)
+                            if coeffs is None
+                            else typing.cast(
+                                Sequence[dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]],
+                                coeffs,
+                            )[i]
+                        )
                         const_ = [
-                            np.empty(0, dtype=PETSc.ScalarType) if val is None else val  # type: ignore[attr-defined]
+                            np.empty(0, dtype=PETSc.ScalarType) if val is None else val
                             for val in const
                         ]
-                        bx_ = np.concatenate((b_l[off0:off1], b_l[offg0:offg1]))
-                        _apply_lifting(bx_, a_, bcs, xlocal, float(alpha), const_, coeff)  # type: ignore[arg-type]
+                        b_l_r = b_l.array_r
+                        bx_ = np.concatenate((b_l_r[off0:off1], b_l_r[offg0:offg1]))
+                        _apply_lifting_markers(
+                            bx_,
+                            a_,  # type: ignore[arg-type]
+                            bc_markers1,
+                            bc_values1,
+                            xlocal,
+                            float(alpha),
+                            const_,
+                            coeff,  # type: ignore[arg-type]
+                        )
                         size = off1 - off0
                         b_l.array_w[off0:off1] = bx_[:size]
                         b_l.array_w[offg0:offg1] = bx_[size:]
             else:
-                x0 = [] if x0 is None else x0
+                if x0 is None:
+                    x0 = []
                 x0 = [stack.enter_context(x.localForm()) for x in x0]
                 x0_r = [x.array_r for x in x0]
                 b_local = stack.enter_context(b.localForm())
-                _apply_lifting(b_local.array_w, a, bcs, x0_r, alpha, constants, coeffs)  # type: ignore[arg-type]
-
-    return b
+                _apply_lifting_markers(
+                    b_local.array_w,
+                    a,  # type: ignore[arg-type]
+                    bc_markers1,
+                    bc_values1,
+                    x0_r,
+                    alpha,
+                    constants,  # type: ignore[arg-type]
+                    coeffs,  # type: ignore[arg-type]
+                )
 
 
 def set_bc(
-    b: PETSc.Vec,  # type: ignore[name-defined]
+    b: PETSc.Vec,
     bcs: Sequence[DirichletBC] | Sequence[Sequence[DirichletBC]],
-    x0: PETSc.Vec | None = None,  # type: ignore[name-defined]
+    x0: PETSc.Vec | None = None,
     alpha: float = 1,
 ) -> None:
     """Set constraint (Dirchlet boundary condition) values in an vector.
@@ -662,28 +1275,84 @@ def set_bc(
         return
 
     if not isinstance(bcs[0], Sequence):
-        x0 = x0.array_r if x0 is not None else None
+        x0 = x0.array_r if x0 is not None else None  # type: ignore
         for bc in bcs:
-            bc.set(b.array_w, x0, alpha)  # type: ignore[union-attr]
-    elif b.getType() == PETSc.Vec.Type.NEST:  # type: ignore[attr-defined]
+            bc.set(b.array_w, x0, alpha)  # type: ignore
+    elif b.getType() == PETSc.Vec.Type.NEST:
         _b = b.getNestSubVecs()
-        x0 = len(_b) * [None] if x0 is None else x0.getNestSubVecs()
-        for b_sub, bc, x_sub in zip(_b, bcs, x0):  # type: ignore[assignment, arg-type]
-            set_bc(b_sub, bc, x_sub, alpha)  # type: ignore[arg-type]
+        x0 = len(_b) * [None] if x0 is None else x0.getNestSubVecs()  # type: ignore
+        for b_sub, bc_block, x_sub in zip(_b, bcs, x0, strict=True):  # type: ignore[call-overload]
+            if not isinstance(bc_block, Sequence):
+                raise ValueError("Expected a sequence of DirichletBC for a nested vector.")
+            set_bc(b_sub, bc_block, x_sub, alpha)
     else:  # block vector
-        offset0, _ = b.getAttr("_blocks")
+        offset0, _ = b.getAttr("_blocks")  # type: ignore
         b_array = b.getArray(readonly=False)
         x_array = x0.getArray(readonly=True) if x0 is not None else None
-        for bcs, off0, off1 in zip(bcs, offset0, offset0[1:]):  # type: ignore[assignment]
+        for bcs_block, off0, off1 in zip(bcs, offset0[:-1], offset0[1:], strict=True):
             x0_sub = x_array[off0:off1] if x0 is not None else None  # type: ignore[index]
-            for bc in bcs:
-                bc.set(b_array[off0:off1], x0_sub, alpha)  # type: ignore[arg-type, union-attr]
+            for bc in bcs_block:  # type: ignore[attr-defined]
+                bc.set(b_array[off0:off1], x0_sub, alpha)
 
 
 # -- High-level interface for KSP ---------------------------------------
 
 
-class LinearProblem:
+_U = typing.TypeVar("_U", bound=_Function | Sequence[_Function])
+
+
+# -- DMShell helpers ------------------------------------------------------
+
+
+def _dm_create_field_decomposition(
+    u: _Function | Sequence[_Function],
+    form: Form | Sequence[Form],
+    _dm: PETSc.DM,
+):
+    """Index sets for the fields of a problem, and their names.
+
+    Preconditioners such as PCBDDC and PCFIELDSPLIT use these to split
+    the problem into fields.
+
+    Args:
+        u: Function(s) tied to the solution vector.
+        form: Form of the residual or of the right-hand side. It can be
+            a sequence of forms.
+        _dm: The DM instance.
+
+    Returns:
+        Field names, index sets in global numbering, and sub-DMs. No
+        sub-DMs are provided, so ``None`` is returned for them.
+    """
+    forms = form if isinstance(form, Sequence) else [form]
+    spaces = _extract_function_spaces(forms)
+    ises = _cpp.la.petsc.create_global_index_sets(
+        [
+            (V.dofmaps[0].index_map._cpp_object, V.dofmaps[0].index_map_bs)  # type: ignore[union-attr]
+            for V in spaces
+        ]
+    )
+    if isinstance(u, Sequence):
+        # These become PETSc option prefixes, so an unnamed Function
+        # (the default name is "f") contributes only its index, giving
+        # the conventional "fieldsplit_0_" rather than "fieldsplit_f_0_"
+        names = [f"{v.name + '_' if v.name != 'f' else ''}{i}" for i, v in enumerate(u)]
+    else:
+        names = [f"dolfinx_field_{i}" for i in range(len(forms))]
+    return names, ises, None
+
+
+def _dm_create_matrix(J: PETSc.Mat, _dm: PETSc.DM):
+    """Duplicate the matrix layout.
+
+    Args:
+        J: Matrix to duplicate.
+        _dm: The DM instance.
+    """
+    return J.duplicate()
+
+
+class LinearProblem(typing.Generic[_U]):
     """High-level class for solving linears problem using a PETSc KSP.
 
     Solves problems of the form
@@ -698,16 +1367,48 @@ class LinearProblem:
         ``.destroy()`` on returned PETSc objects.
     """  # noqa: D301
 
+    @overload
+    def __init__(
+        self: LinearProblem[_Function],
+        a: ufl.Form,
+        L: ufl.Form | ufl.ZeroBaseForm,
+        *,
+        petsc_options_prefix: str,
+        bcs: Sequence[DirichletBC] | None = None,
+        u: _Function | None = None,
+        P: ufl.Form | None = None,
+        kind: str | None = None,
+        petsc_options: dict | None = None,
+        form_compiler_options: dict | None = None,
+        jit_options: dict | None = None,
+        entity_maps: Sequence[_EntityMap] | None = None,
+    ) -> None: ...
+    @overload
+    def __init__(
+        self: LinearProblem[Sequence[_Function]],
+        a: Sequence[Sequence[ufl.Form | ufl.ZeroBaseForm | None]],
+        L: Sequence[ufl.Form | ufl.ZeroBaseForm],
+        *,
+        petsc_options_prefix: str,
+        bcs: Sequence[DirichletBC] | None = None,
+        u: Sequence[_Function] | None = None,
+        P: Sequence[Sequence[ufl.Form | ufl.ZeroBaseForm | None]] | None = None,
+        kind: str | Sequence[Sequence[str | None]] | None = None,
+        petsc_options: dict | None = None,
+        form_compiler_options: dict | None = None,
+        jit_options: dict | None = None,
+        entity_maps: Sequence[_EntityMap] | None = None,
+    ) -> None: ...
     def __init__(
         self,
-        a: ufl.Form | Sequence[Sequence[ufl.Form]],
-        L: ufl.Form | Sequence[ufl.Form],
+        a: ufl.Form | Sequence[Sequence[ufl.Form | ufl.ZeroBaseForm | None]],
+        L: ufl.Form | ufl.ZeroBaseForm | Sequence[ufl.Form | ufl.ZeroBaseForm],
         *,
         petsc_options_prefix: str,
         bcs: Sequence[DirichletBC] | None = None,
         u: _Function | Sequence[_Function] | None = None,
-        P: ufl.Form | Sequence[Sequence[ufl.Form]] | None = None,
-        kind: str | Sequence[Sequence[str]] | None = None,
+        P: ufl.Form | Sequence[Sequence[ufl.Form | ufl.ZeroBaseForm | None]] | None = None,
+        kind: str | Sequence[Sequence[str | None]] | None = None,
         petsc_options: dict | None = None,
         form_compiler_options: dict | None = None,
         jit_options: dict | None = None,
@@ -757,7 +1458,8 @@ class LinearProblem:
                  the variational problem and the preconditioner matrix.
             u: Solution function. It is created if not provided.
             P: Bilinear UFL form or a sequence of sequence of bilinear
-                forms, used as a preconditioner.
+                forms, used as a preconditioner. Must be over the same
+                function spaces as ``a``.
             kind: The PETSc matrix and vector kind. Common choices
                 are ``mpi`` and ``nest``. See
                 :func:`dolfinx.fem.petsc.create_matrix` and
@@ -789,37 +1491,36 @@ class LinearProblem:
         """
         self._a = _create_form(
             a,
-            dtype=PETSc.ScalarType,  # type: ignore[attr-defined]
+            dtype=PETSc.ScalarType,
             form_compiler_options=form_compiler_options,
             jit_options=jit_options,
             entity_maps=entity_maps,
         )
         self._L = _create_form(
             L,
-            dtype=PETSc.ScalarType,  # type: ignore[attr-defined]
+            dtype=PETSc.ScalarType,
             form_compiler_options=form_compiler_options,
             jit_options=jit_options,
             entity_maps=entity_maps,
         )
         self._A = create_matrix(self._a, kind=kind)
         self._preconditioner = _create_form(
-            P,  # type: ignore[arg-type]
-            dtype=PETSc.ScalarType,  # type: ignore[attr-defined]
+            P,
+            dtype=PETSc.ScalarType,
             form_compiler_options=form_compiler_options,
             jit_options=jit_options,
             entity_maps=entity_maps,
         )
+        _check_preconditioner_spaces(self._a, self._preconditioner)
         self._P_mat = (
             create_matrix(self._preconditioner, kind=kind)
             if self._preconditioner is not None
             else None
         )
 
-        # For nest matrices kind can be a nested list.
-        kind = "nest" if self.A.getType() == PETSc.Mat.Type.NEST else kind  # type: ignore[attr-defined]
-        assert kind is None or isinstance(kind, str)
-        self._b = create_vector(_extract_function_spaces(self.L), kind=kind)  # type: ignore
-        self._x = create_vector(_extract_function_spaces(self.L), kind=kind)  # type: ignore
+        kind = _vector_kind(self.A, kind, self.L)
+        self._b = _create_vector_from_form(self.L, kind=kind)
+        self._x = _create_vector_from_form(self.L, kind=kind)
 
         self._u: _Function | Sequence[_Function]
         if u is None:
@@ -832,10 +1533,12 @@ class LinearProblem:
         else:
             self._u = u
 
-        self.bcs = [] if bcs is None else bcs
+        self.bcs = bcs
 
-        self._solver = PETSc.KSP().create(self.A.comm)  # type: ignore[attr-defined]
+        self._solver = PETSc.KSP().create(self.A.comm)
         self.solver.setOperators(self.A, self.P_mat)
+
+        self.solver.getPC().setDM(_field_dm(self.A, self._u, self.L))
 
         if petsc_options_prefix == "":
             raise ValueError("PETSc options prefix cannot be empty.")
@@ -850,17 +1553,17 @@ class LinearProblem:
 
         # Set options on KSP only
         if petsc_options is not None:
-            opts = PETSc.Options()  # type: ignore[attr-defined]
+            opts = PETSc.Options()
             opts.prefixPush(self.solver.getOptionsPrefix())
 
             for k, v in petsc_options.items():
-                opts[k] = v
+                opts[k] = v  # type: ignore
 
             self.solver.setFromOptions()
 
             # Tidy up global options
             for k in petsc_options.keys():
-                del opts[k]
+                del opts[k]  # type: ignore
 
             opts.prefixPop()
 
@@ -871,19 +1574,19 @@ class LinearProblem:
             fieldsplit_IS = tuple(
                 [
                     (f"{u.name + '_' if u.name != 'f' else ''}{i}", IS)
-                    for i, (u, IS) in enumerate(zip(self.u, nest_IS[0]))
+                    for i, (u, IS) in enumerate(zip(self.u, nest_IS[0], strict=True))
                 ]
             )
             self.solver.getPC().setFieldSplitIS(*fieldsplit_IS)
 
-    def __del__(self):
+    def __del__(self) -> None:
         """Destroy internally held PETSc objects."""
-        for obj in filter(
-            lambda obj: obj is not None, (self._solver, self._A, self._b, self._x, self._P_mat)
-        ):
-            obj.destroy()
+        # __init__ may have raised before all attributes were set
+        for name in ("_solver", "_A", "_b", "_x", "_P_mat"):
+            if (obj := getattr(self, name, None)) is not None:
+                obj.destroy()
 
-    def solve(self) -> _Function | Sequence[_Function]:
+    def solve(self) -> _U:
         """Solve the problem.
 
         This method updates the solution ``u`` function(s) stored in the
@@ -900,81 +1603,135 @@ class LinearProblem:
         """
         # Assemble lhs
         self.A.zeroEntries()
-        assemble_matrix(self.A, self.a, bcs=self.bcs)  # type: ignore[arg-type, misc]
+        _assemble_matrix_petsc(
+            self.A,
+            self.a,
+            self._a_bc_data,
+            self._a_diag_data,
+            pack_constants(self.a),
+            pack_coefficients(self.a),
+        )
         self.A.assemble()
 
         # Assemble preconditioner
-        if self.P_mat is not None:
+        if self.preconditioner is not None:
+            assert self.P_mat is not None
             self.P_mat.zeroEntries()
-            assemble_matrix(self.P_mat, self.preconditioner, bcs=self.bcs)  # type: ignore[arg-type, misc]
+            # Built from the same 'kind' as A and forced onto the same
+            # spaces, so the preconditioner constrains the same dofs and
+            # writes the same diagonal
+            _assemble_matrix_petsc(
+                self.P_mat,
+                self.preconditioner,
+                self._a_bc_data,
+                self._a_diag_data,
+                pack_constants(self.preconditioner),
+                pack_coefficients(self.preconditioner),
+            )
             self.P_mat.assemble()
 
         # Assemble rhs
         dolfinx.la.petsc._zero_vector(self.b)
-        assemble_vector(self.b, self.L)  # type: ignore[arg-type]
+        _assemble_vector_petsc(self.b, self.L)
 
         # Apply boundary conditions to the rhs
-        if self.bcs is not None:
-            if isinstance(self.u, Sequence):  # block or nest
-                bcs1 = _bcs_by_block(_extract_function_spaces(self.a, 1), self.bcs)  # type: ignore[arg-type]
-                apply_lifting(self.b, self.a, bcs=bcs1)  # type: ignore[arg-type]
-                dolfinx.la.petsc._ghost_update(
-                    self.b,
-                    PETSc.InsertMode.ADD,  # type: ignore[attr-defined]
-                    PETSc.ScatterMode.REVERSE,  # type: ignore[attr-defined]
-                )
-                bcs0 = _bcs_by_block(_extract_function_spaces(self.L), self.bcs)  # type: ignore[arg-type]
-                dolfinx.fem.petsc.set_bc(self.b, bcs0)
-            else:  # single form
-                apply_lifting(self.b, [self.a], bcs=[self.bcs])  # type: ignore[arg-type]
-                dolfinx.la.petsc._ghost_update(
-                    self.b,
-                    PETSc.InsertMode.ADD,  # type: ignore[attr-defined]
-                    PETSc.ScatterMode.REVERSE,  # type: ignore[attr-defined]
-                )
-                for bc in self.bcs:
-                    bc.set(self.b.array_w)
+        a, L = self.a, self.L
+        block = isinstance(self.u, Sequence)  # block or nest
+        if block and not (isinstance(a, Sequence) and isinstance(L, Sequence)):
+            raise ValueError("Expected a sequence of forms for a block/nest problem.")
+        elif not block and isinstance(a, Sequence):
+            raise ValueError("Expected a single form for a non-block/nest problem.")
+        _apply_lifting_petsc(
+            self.b,
+            a if block else [a],  # type: ignore[arg-type]
+            self._a_bc_data.column_markers,
+            _bc_lifting_values(self._a_bc_data.column_spaces, self._bcs1, PETSc.ScalarType),
+        )
+        dolfinx.la.petsc._ghost_update(
+            self.b,
+            PETSc.InsertMode.ADD,  # type: ignore[arg-type]
+            PETSc.ScatterMode.REVERSE,  # type: ignore[arg-type]
+        )
+        if block:
+            assert self._bcs0 is not None
+            set_bc(self.b, self._bcs0)
         else:
-            dolfinx.la.petsc._ghost_update(self.b, PETSc.InsertMode.ADD, PETSc.ScatterMode.REVERSE)  # type: ignore[attr-defined]
-
+            for bc in self.bcs:
+                bc.set(self.b.array_w)
         # Solve linear system and update ghost values in the solution
         self.solver.solve(self.b, self.x)
-        dolfinx.la.petsc._ghost_update(self.x, PETSc.InsertMode.INSERT, PETSc.ScatterMode.FORWARD)  # type: ignore[attr-defined]
-        dolfinx.fem.petsc.assign(self.x, self.u)
+        dolfinx.la.petsc._ghost_update(self.x, PETSc.InsertMode.INSERT, PETSc.ScatterMode.FORWARD)  # type: ignore[arg-type]
+        dolfinx.fem.petsc.assign(self.x, self.u)  # type: ignore
         return self.u
+
+    @property
+    def bcs(self) -> tuple[DirichletBC, ...]:
+        """Dirichlet boundary conditions applied to the problem.
+
+        Assigning rebuilds the cached dof markers, diagonal rows and
+        per-block grouping that :meth:`solve` reuses. These follow from
+        the dofs a condition constrains, which are fixed once it is
+        built, and the sequence is copied, so the cache cannot go
+        stale. Condition *values* are re-read on every solve.
+        """
+        return self._bcs
+
+    @bcs.setter
+    def bcs(self, bcs: Sequence[DirichletBC] | None) -> None:
+        self._bcs = tuple(bcs) if bcs is not None else ()
+        self._a_bc_data = _matrix_bc_data(self.a, self._bcs)
+        # Resolving the diagonal is collective for a MATIS operator, so
+        # it is done here rather than on every solve
+        self._a_diag_data = _matrix_diag_data(
+            self._a_bc_data, 1, _diag_on_ghost_rows(self.A, self.a)
+        )
+        # Which block each condition belongs to follows from the spaces,
+        # so group once here and re-read only the values in solve().
+        L = self.L
+        if isinstance(self.u, Sequence):  # block or nest
+            self._bcs1 = _bcs_by_block(self._a_bc_data.column_spaces, self._bcs)
+            # A single form here is rejected by solve(), which reads these.
+            self._bcs0 = (
+                _bcs_by_block(_extract_function_spaces(L), self._bcs)
+                if isinstance(L, Sequence)
+                else None
+            )
+        else:  # single form, one column holding every condition
+            self._bcs1 = [list(self._bcs)]
+            self._bcs0 = None
 
     @property
     def L(self) -> Form | Sequence[Form]:
         """The compiled linear form representing the left-hand side."""
-        return self._L
+        return typing.cast(Form | Sequence[Form], self._L)
 
     @property
-    def a(self) -> Form | Sequence[Form]:
+    def a(self) -> Form | Sequence[Sequence[Form]]:
         """The compiled bilinear form representing the right-hand side."""
-        return self._a
+        return typing.cast(Form | Sequence[Sequence[Form]], self._a)
 
     @property
-    def preconditioner(self) -> Form | Sequence[Form]:
+    def preconditioner(self) -> Form | Sequence[Sequence[Form | None]] | None:
         """The compiled bilinear form representing the preconditioner."""
         return self._preconditioner
 
     @property
-    def A(self) -> PETSc.Mat:  # type: ignore[name-defined]
+    def A(self) -> PETSc.Mat:
         """Left-hand side matrix."""
         return self._A
 
     @property
-    def P_mat(self) -> PETSc.Mat:  # type: ignore[name-defined]
+    def P_mat(self) -> PETSc.Mat | None:
         """Preconditioner matrix."""
         return self._P_mat
 
     @property
-    def b(self) -> PETSc.Vec:  # type: ignore[name-defined]
+    def b(self) -> PETSc.Vec:
         """Right-hand side vector."""
         return self._b
 
     @property
-    def x(self) -> PETSc.Vec:  # type: ignore[name-defined]
+    def x(self) -> PETSc.Vec:
         """Solution vector.
 
         Note:
@@ -984,37 +1741,36 @@ class LinearProblem:
         return self._x
 
     @property
-    def solver(self) -> PETSc.KSP:  # type: ignore[name-defined]
+    def solver(self) -> PETSc.KSP:
         """The PETSc KSP solver."""
         return self._solver
 
     @property
-    def u(self) -> _Function | Sequence[_Function]:
+    def u(self) -> _U:
         """Solution function(s).
 
         Note:
             The function(s) do not share memory with the solution
             vector ``x``.
         """
-        return self._u
+        return self._u  # type: ignore[return-value]
 
 
 # -- High-level interface for SNES ---------------------------------------
 
 
 def assemble_residual(
-    _snes: PETSc.SNES,  # type: ignore[name-defined]
-    x: PETSc.Vec,  # type: ignore[name-defined]
-    b: PETSc.Vec,  # type: ignore[name-defined]
+    _snes: PETSc.SNES,
+    x: PETSc.Vec,
+    b: PETSc.Vec,
     u: _Function | Sequence[_Function],
     residual: Form | Sequence[Form],
     jacobian: Form | Sequence[Sequence[Form]],
     bcs: Sequence[DirichletBC],
     _blocks: tuple[tuple[int, int, int], ...] | None = None,
-):
+) -> None:
     """Assemble the residual at ``x`` into the vector ``b``.
 
-    A function conforming to the interface expected by ``SNES.setFunction``
     A function conforming to the interface expected by ``SNES.setFunction``
     by setting all arguments except `snes`, `x` and `b` through the `kargs`
     keyword argument.
@@ -1025,6 +1781,12 @@ def assemble_residual(
         cntx = {"u": u, "residual": residual, "jacobian": jacobian,
             "bcs": bcs}
         snes.setFunction(assemble_residual, b, kargs=cntx)
+
+    Note:
+        The ``b`` passed in is not always the vector given to
+        ``SNES.setFunction``: a line search, for instance, evaluates the
+        residual in a work vector duplicated from it. Always assemble into
+        the ``b`` this function receives, not a vector cached elsewhere.
 
     Args:
         _snes: The solver instance.
@@ -1038,59 +1800,153 @@ def assemble_residual(
         bcs: List of Dirichlet boundary conditions to lift the residual.
         _blocks: If block assembly is requested this should contain the
             ownership layout for each block.
-            See :func:`dolfinx.la.create_vector` for more details on the
-            format of this argument.
+            See :func:`dolfinx.fem.petsc.create_vector` for more details
+            on the format of this argument.
+
+    Note:
+        The lifting markers are rebuilt from ``bcs`` on every call.
+        :class:`NonlinearProblem` builds them once and reuses them,
+        which it can do because the dofs a condition constrains are
+        fixed when it is built.
+    """
+    _assemble_residual(_snes, x, b, u, residual, jacobian, bcs, _blocks, None)
+
+
+def _assemble_residual(
+    _snes: PETSc.SNES,
+    x: PETSc.Vec,
+    b: PETSc.Vec,
+    u: _Function | Sequence[_Function],
+    residual: Form | Sequence[Form],
+    jacobian: Form | Sequence[Sequence[Form]],
+    bcs: Sequence[DirichletBC],
+    _blocks: tuple[tuple[int, int, int], ...] | None,
+    lifting_markers: Sequence[npt.NDArray[np.int8]] | None,
+) -> None:
+    """Assemble the residual with cached lifting markers.
+
+    As :func:`assemble_residual`, with ``lifting_markers`` from
+    :func:`_lifting_bc_markers`, or ``None`` to build them from
+    ``bcs`` here. They must match ``bcs``, which is why the public
+    function does not take them. Values are read afresh from ``bcs``.
     """
     # Update input vector before assigning
-    dolfinx.la.petsc._ghost_update(x, PETSc.InsertMode.INSERT, PETSc.ScatterMode.FORWARD)  # type: ignore[attr-defined]
+    dolfinx.la.petsc._ghost_update(x, PETSc.InsertMode.INSERT, PETSc.ScatterMode.FORWARD)  # type: ignore[arg-type]
 
     # Assign the input vector to the unknowns
-    assign(x, u)
+    assign(x, u)  # type: ignore
 
     # Assign block data if block assembly is requested
-    if isinstance(residual, Sequence) and b.getType() != PETSc.Vec.Type.NEST:  # type: ignore[attr-defined]
-        assert _blocks is not None, "Block data must be provided for block assembly."
-        b.setAttr("_blocks", _blocks)  # type: ignore[attr-defined]
-        x.setAttr("_blocks", _blocks)  # type: ignore[attr-defined]
+    if isinstance(residual, Sequence) and b.getType() != PETSc.Vec.Type.NEST:
+        if _blocks is None:
+            raise ValueError("Block data must be provided for block assembly.")
+        b.setAttr("_blocks", _blocks)
+        x.setAttr("_blocks", _blocks)
 
     # Assemble the residual
     dolfinx.la.petsc._zero_vector(b)
-    assemble_vector(b, residual)  # type: ignore[arg-type]
+    _assemble_vector_petsc(b, residual)
 
     # Lift vector
     if isinstance(jacobian, Sequence):
         # Nest and blocked lifting
-        bcs1 = _bcs_by_block(_extract_function_spaces(jacobian, 1), bcs)  # type: ignore[arg-type]
-        apply_lifting(b, jacobian, bcs=bcs1, x0=x, alpha=-1.0)
-        dolfinx.la.petsc._ghost_update(b, PETSc.InsertMode.ADD, PETSc.ScatterMode.REVERSE)  # type: ignore[attr-defined]
-        bcs0 = _bcs_by_block(_extract_function_spaces(residual), bcs)  # type: ignore[arg-type]
+        if not isinstance(residual, Sequence):
+            raise ValueError("Expected a sequence of forms for a block/nest residual.")
+        bcs1 = _bcs_by_block(_extract_function_spaces(jacobian, 1), bcs)
+        markers = (
+            _lifting_bc_markers(jacobian, bcs1) if lifting_markers is None else lifting_markers
+        )
+        _apply_lifting_petsc(
+            b,
+            jacobian,
+            markers,
+            _lifting_bc_values(jacobian, bcs1),  # type: ignore[arg-type]
+            x0=x,  # type: ignore[arg-type]
+            alpha=-1.0,
+        )
+        dolfinx.la.petsc._ghost_update(b, PETSc.InsertMode.ADD, PETSc.ScatterMode.REVERSE)  # type: ignore[arg-type]
+        bcs0 = _bcs_by_block(_extract_function_spaces(residual), bcs)
         set_bc(b, bcs0, x0=x, alpha=-1.0)
     else:
         # Single form lifting
-        apply_lifting(b, [jacobian], bcs=[bcs], x0=[x], alpha=-1.0)
-        dolfinx.la.petsc._ghost_update(b, PETSc.InsertMode.ADD, PETSc.ScatterMode.REVERSE)  # type: ignore[attr-defined]
+        markers = (
+            _lifting_bc_markers([jacobian], [bcs]) if lifting_markers is None else lifting_markers
+        )
+        _apply_lifting_petsc(
+            b,
+            [jacobian],
+            markers,
+            _lifting_bc_values([jacobian], [bcs]),
+            x0=[x],
+            alpha=-1.0,
+        )
+        dolfinx.la.petsc._ghost_update(b, PETSc.InsertMode.ADD, PETSc.ScatterMode.REVERSE)  # type: ignore[arg-type]
         set_bc(b, bcs, x0=x, alpha=-1.0)
-    dolfinx.la.petsc._ghost_update(b, PETSc.InsertMode.INSERT, PETSc.ScatterMode.FORWARD)  # type: ignore[attr-defined]
+    dolfinx.la.petsc._ghost_update(b, PETSc.InsertMode.INSERT, PETSc.ScatterMode.FORWARD)  # type: ignore[arg-type]
+
+
+def _check_preconditioner_spaces(
+    a: Form | Sequence[Sequence[Form | None]],
+    preconditioner: Form | Sequence[Sequence[Form | None]] | None,
+) -> None:
+    """Check that the preconditioner is over the operator's spaces.
+
+    The preconditioner is assembled with the operator's constrained dof
+    markers, so the two must be over the same function space objects,
+    block for block. Equivalent spaces built separately are rejected.
+
+    Args:
+        a: Form(s) of the operator, i.e. the left-hand side of a linear
+            problem or the Jacobian of a nonlinear one.
+        preconditioner: Form(s) of the preconditioner, or ``None``.
+
+    Raises:
+        ValueError: If the shapes or the spaces differ.
+    """
+    if preconditioner is None:
+        return
+    message = (
+        "Preconditioner form must be over the same function space objects as the "
+        "operator it preconditions, not separately built equivalents."
+    )
+    if isinstance(a, Sequence):
+        if not isinstance(preconditioner, Sequence):
+            raise ValueError(message)
+        spaces = [
+            (_extract_function_spaces(a, i), _extract_function_spaces(preconditioner, i))
+            for i in range(2)
+        ]
+    else:
+        if isinstance(preconditioner, Sequence):
+            raise ValueError(message)
+        spaces = [(a.function_spaces, preconditioner.function_spaces)]
+    for A_spaces, P_spaces in spaces:
+        if len(A_spaces) != len(P_spaces):
+            raise ValueError(message)
+        for VA, VP in zip(A_spaces, P_spaces, strict=True):
+            if VA is None or VP is None:
+                if VA is not VP:
+                    raise ValueError(message)
+            elif VA._cpp_object is not VP._cpp_object:
+                raise ValueError(message)
 
 
 def assemble_jacobian(
-    _snes: PETSc.SNES,  # type: ignore[name-defined]
-    x: PETSc.Vec,  # type: ignore[name-defined]
-    J: PETSc.Mat,  # type: ignore[name-defined]
-    P_mat: PETSc.Mat,  # type: ignore[name-defined]
+    _snes: PETSc.SNES,
+    x: PETSc.Vec,
+    J: PETSc.Mat,
+    P_mat: PETSc.Mat,
     u: Sequence[_Function] | _Function,
     jacobian: Form | Sequence[Sequence[Form]],
     preconditioner: Form | Sequence[Sequence[Form]] | None,
     bcs: Sequence[DirichletBC],
-):
+) -> None:
     """Assemble the Jacobian and preconditioner matrices.
 
     A function conforming to the interface expected by
-    ``SNES.setJacobian`` can be created by fixing the first four
-    A function conforming to the interface expected by
-    ``SNES.setJacobian`` can be created by setting all
-    arguments except `_snes`, `x`, `J` and `P_mat`
-    through the `kargs` argument e.g.:
+    ``SNES.setJacobian`` can be created by setting all arguments
+    except `_snes`, `x`, `J` and `P_mat` through the `kargs` argument
+    e.g.:
 
     Example::
 
@@ -1098,6 +1954,11 @@ def assemble_jacobian(
         cntx = {"u": u, "jacobian": jacobian,
             "preconditioner": preconditioner, "bcs": bcs}
         snes.setJacobian(assemble_jacobian, A, P_mat, kargs=cntx)
+
+    Note:
+        The ``J`` and ``P_mat`` passed in are not always the matrices given
+        to ``SNES.setJacobian``. Always assemble into the matrices this
+        function receives, not ones cached elsewhere.
 
     Args:
         _snes: The solver instance.
@@ -1107,26 +1968,48 @@ def assemble_jacobian(
         u: Function tied to the solution vector within the residual and
             Jacobian.
         jacobian: Compiled form of the Jacobian.
-        preconditioner: Compiled form of the preconditioner.
-        bcs: List of Dirichlet boundary conditions to apply to the Jacobian
-            and preconditioner matrices.
+        preconditioner: Compiled form of the preconditioner, over the
+            function spaces of ``jacobian``.
+        bcs: Dirichlet boundary conditions to apply to the Jacobian and
+            preconditioner matrices.
     """
-    # Copy existing soultion into the function used in the residual and
+    _check_preconditioner_spaces(jacobian, preconditioner)
+    bc_data = _matrix_bc_data(jacobian, bcs)
+    diag_data = _matrix_diag_data(bc_data, 1.0, _diag_on_ghost_rows(J, jacobian))
+
+    # Copy existing solution into the function used in the residual and
     # Jacobian
-    dolfinx.la.petsc._ghost_update(x, PETSc.InsertMode.INSERT, PETSc.ScatterMode.FORWARD)  # type: ignore[attr-defined]
-    assign(x, u)
+    dolfinx.la.petsc._ghost_update(x, PETSc.InsertMode.INSERT, PETSc.ScatterMode.FORWARD)  # type: ignore[arg-type]
+    assign(x, u)  # type: ignore
 
     # Assemble Jacobian
     J.zeroEntries()
-    assemble_matrix(J, jacobian, bcs, diag=1.0)  # type: ignore[arg-type, misc]
+    _assemble_matrix_petsc(
+        J,
+        jacobian,
+        bc_data,
+        diag_data,
+        pack_constants(jacobian),
+        pack_coefficients(jacobian),
+    )
     J.assemble()
     if preconditioner is not None:
+        # Assembled with the same markers, rows and values, which
+        # requires it to be over the spaces of the Jacobian and into a
+        # matrix of the same type
         P_mat.zeroEntries()
-        assemble_matrix(P_mat, preconditioner, bcs, diag=1.0)  # type: ignore[arg-type, misc]
+        _assemble_matrix_petsc(
+            P_mat,
+            preconditioner,
+            bc_data,
+            diag_data,
+            pack_constants(preconditioner),
+            pack_coefficients(preconditioner),
+        )
         P_mat.assemble()
 
 
-class NonlinearProblem:
+class NonlinearProblem(typing.Generic[_U]):
     """High-level class for solving nonlinear problems with PETSc SNES.
 
     Solves problems of the form
@@ -1135,16 +2018,46 @@ class NonlinearProblem:
     SNES as the non-linear solver.
 
     Note:
-        The deprecated version of this class for use with
-        :class:`dolfinx.nls.petsc.NewtonSolver` has been renamed
-        :class:`dolfinx.fem.petsc.NewtonSolverNonlinearProblem`.
-
-    Note:
         This high-level class automatically handles PETSc memory
         management. The user does not need to manually call
         ``.destroy()`` on returned PETSc objects.
     """  # noqa: D301
 
+    _P_mat: PETSc.Mat | None
+    _preconditioner: Form | Sequence[Sequence[Form | None]] | None
+
+    @overload
+    def __init__(
+        self: NonlinearProblem[_Function],
+        F: ufl.form.Form,
+        u: _Function,
+        *,
+        petsc_options_prefix: str,
+        bcs: Sequence[DirichletBC] | None = None,
+        J: ufl.form.Form | None = None,
+        P: ufl.form.Form | None = None,
+        kind: str | None = None,
+        petsc_options: dict | None = None,
+        form_compiler_options: dict | None = None,
+        jit_options: dict | None = None,
+        entity_maps: Sequence[_EntityMap] | None = None,
+    ) -> None: ...
+    @overload
+    def __init__(
+        self: NonlinearProblem[Sequence[_Function]],
+        F: Sequence[ufl.form.Form],
+        u: Sequence[_Function],
+        *,
+        petsc_options_prefix: str,
+        bcs: Sequence[DirichletBC] | None = None,
+        J: Sequence[Sequence[ufl.form.Form]] | None = None,
+        P: Sequence[Sequence[ufl.form.Form]] | None = None,
+        kind: str | Sequence[Sequence[str | None]] | None = None,
+        petsc_options: dict | None = None,
+        form_compiler_options: dict | None = None,
+        jit_options: dict | None = None,
+        entity_maps: Sequence[_EntityMap] | None = None,
+    ) -> None: ...
     def __init__(
         self,
         F: ufl.form.Form | Sequence[ufl.form.Form],
@@ -1154,7 +2067,7 @@ class NonlinearProblem:
         bcs: Sequence[DirichletBC] | None = None,
         J: ufl.form.Form | Sequence[Sequence[ufl.form.Form]] | None = None,
         P: ufl.form.Form | Sequence[Sequence[ufl.form.Form]] | None = None,
-        kind: str | Sequence[Sequence[str]] | None = None,
+        kind: str | Sequence[Sequence[str | None]] | None = None,
         petsc_options: dict | None = None,
         form_compiler_options: dict | None = None,
         jit_options: dict | None = None,
@@ -1187,11 +2100,13 @@ class NonlinearProblem:
         Args:
             F: UFL form(s) representing the residual :math:`F_i`.
             u: Function(s) used to define the residual and Jacobian.
-            bcs: Dirichlet boundary conditions.
+            bcs: Dirichlet boundary conditions, copied into an immutable
+                tuple. Assign to :attr:`bcs` to change the conditions.
             J: UFL form(s) representing the Jacobian
                 :math:`J_{ij} = dF_i/du_j`. If not passed, derived
                 automatically.
-            P: UFL form(s) representing the preconditioner.
+            P: UFL form(s) representing the preconditioner, over the
+                same function spaces as the Jacobian.
             kind: The PETSc matrix and vector kind. Common choices
                 are ``mpi`` and ``nest``. See
                 :func:`dolfinx.fem.petsc.create_matrix` and
@@ -1231,10 +2146,10 @@ class NonlinearProblem:
         )
 
         if J is None:
-            J = derivative_block(F, u)  # type: ignore
+            J = typing.cast(typing.Any, derivative_block)(F, u)
 
         self._J = _create_form(
-            J,  # type: ignore
+            J,
             form_compiler_options=form_compiler_options,
             jit_options=jit_options,
             entity_maps=entity_maps,
@@ -1250,9 +2165,8 @@ class NonlinearProblem:
         else:
             self._preconditioner = None
 
+        _check_preconditioner_spaces(self.J, self.preconditioner)
         self._u = u
-        # Set default values if not supplied
-        bcs = [] if bcs is None else bcs
 
         # Create PETSc structures for the residual, Jacobian and solution
         # vector
@@ -1263,28 +2177,17 @@ class NonlinearProblem:
         else:
             self._P_mat = None
 
-        # Determine the vector kind based on the matrix type
-        kind = "nest" if self._A.getType() == PETSc.Mat.Type.NEST else kind  # type: ignore[attr-defined]
-        assert kind is None or isinstance(kind, str)
-        self._b = create_vector(_extract_function_spaces(self.F), kind=kind)  # type: ignore
-        self._x = create_vector(_extract_function_spaces(self.F), kind=kind)  # type: ignore
+        kind = _vector_kind(self._A, kind, self.F)
+        self._b = _create_vector_from_form(self.F, kind=kind)
+        self._x = _create_vector_from_form(self.F, kind=kind)
 
         # Create the SNES solver and attach the corresponding Jacobian and
         # residual computation functions
-        self._snes = PETSc.SNES().create(self.A.comm)  # type: ignore[attr-defined]
-        jacobian_ctx = {
-            "u": self.u,
-            "jacobian": self.J,
-            "preconditioner": self.preconditioner,
-            "bcs": bcs,
-        }
-        self.solver.setJacobian(assemble_jacobian, self.A, self.P_mat, kargs=jacobian_ctx)
-        # Get potential attributes from the residual to pass to the
-        # residual assembly function, e.g. block layout for block assembly.
-        function_ctx = {"u": self.u, "residual": self.F, "jacobian": self.J, "bcs": bcs}
-        if (_blocks := self.b.getAttr("_blocks")) is not None:
-            function_ctx["_blocks"] = _blocks
-        self.solver.setFunction(assemble_residual, self.b, kargs=function_ctx)
+        self._snes = PETSc.SNES().create(self.A.comm)
+
+        self.solver.getKSP().getPC().setDM(_field_dm(self.A, self._u, self.F))
+
+        self.bcs = bcs
 
         if petsc_options_prefix == "":
             raise ValueError("PETSc options prefix cannot be empty.")
@@ -1298,33 +2201,80 @@ class NonlinearProblem:
 
         # Set options for SNES only
         if petsc_options is not None:
-            opts = PETSc.Options()  # type: ignore[attr-defined]
+            opts = PETSc.Options()
             opts.prefixPush(self.solver.getOptionsPrefix())
 
             for k, v in petsc_options.items():
-                opts[k] = v
+                opts[k] = v  # type: ignore
 
             self.solver.setFromOptions()
 
             # Tidy up global options
             for k in petsc_options.keys():
-                del opts[k]
+                del opts[k]  # type: ignore
 
             opts.prefixPop()
 
-        if self.P_mat is not None and kind == "nest":
-            # Transfer nest IS on self.P_mat to PC of main KSP. This allows
-            # fieldsplit preconditioning to be applied, if desired.
-            nest_IS = self.P_mat.getNestISs()
+        if kind == "nest":
+            # Transfer nest IS on self._A to PC of main KSP. This allows
+            # fieldsplit solvers to be used, if desired.
+            nest_IS = self._A.getNestISs()
             fieldsplit_IS = tuple(
                 [
                     (f"{u.name + '_' if u.name != 'f' else ''}{i}", IS)
-                    for i, (u, IS) in enumerate(zip(self.u, nest_IS[0]))
+                    for i, (u, IS) in enumerate(zip(self.u, nest_IS[0], strict=True))
                 ]
             )
             self.solver.getKSP().getPC().setFieldSplitIS(*fieldsplit_IS)
 
-    def solve(self) -> _Function | Sequence[_Function]:
+    @property
+    def bcs(self) -> tuple[DirichletBC, ...]:
+        """Dirichlet boundary conditions applied to the problem.
+
+        Assigning rebuilds the cached lifting markers and re-registers
+        both SNES callbacks, so the residual reuses the markers rather
+        than rebuilding them each Newton step. The markers follow from
+        the dofs a condition constrains, which are fixed once it is
+        built, and the sequence is copied, so the cache cannot go
+        stale. Condition *values* are re-read on every step.
+        """
+        return self._bcs
+
+    @bcs.setter
+    def bcs(self, bcs: Sequence[DirichletBC] | None) -> None:
+        conditions = tuple(bcs) if bcs is not None else ()
+        jacobian_ctx = {
+            "u": self.u,
+            "jacobian": self.J,
+            "preconditioner": self.preconditioner,
+            "bcs": conditions,
+        }
+        self.solver.setJacobian(assemble_jacobian, self.A, self.P_mat, kargs=jacobian_ctx)  # type: ignore[arg-type]
+        # Get potential attributes from the residual to pass to the
+        # residual assembly function, e.g. block layout for block assembly.
+        bc_data = _matrix_bc_data(self.J, conditions)
+        function_ctx = {
+            "u": self.u,
+            "residual": self.F,
+            "jacobian": self.J,
+            "bcs": conditions,
+            "lifting_markers": bc_data.column_markers,
+            "_blocks": self.b.getAttr("_blocks"),
+        }
+        self.solver.setFunction(_assemble_residual, self.b, kargs=function_ctx)  # type: ignore[arg-type]
+
+        self._bcs = conditions
+
+    def set_update(self, update: typing.Callable[[int], None]) -> None:
+        """Set a function called before each nonlinear iteration.
+
+        Args:
+            update: Function called with the index of the iteration that
+                is about to be taken.
+        """
+        self.solver.setUpdate(lambda _snes, step: update(step))
+
+    def solve(self) -> _U:
         """Solve the problem.
 
         This method updates the solution ``u`` function(s) stored in the
@@ -1345,52 +2295,52 @@ class NonlinearProblem:
 
         # Solve problem
         self.solver.solve(None, self.x)
-        dolfinx.la.petsc._ghost_update(self.x, PETSc.InsertMode.INSERT, PETSc.ScatterMode.FORWARD)  # type: ignore[attr-defined]
+        dolfinx.la.petsc._ghost_update(self.x, PETSc.InsertMode.INSERT, PETSc.ScatterMode.FORWARD)  # type: ignore[arg-type]
 
         # Copy solution back to function
-        assign(self.x, self.u)
+        assign(self.x, self.u)  # type: ignore
 
         return self.u
 
-    def __del__(self):
+    def __del__(self) -> None:
         """Destroy PETSc objects created internally."""
-        for obj in filter(
-            lambda obj: obj is not None, (self._snes, self._A, self._b, self._x, self._P_mat)
-        ):
-            obj.destroy()
+        # __init__ may have raised before all attributes were set
+        for name in ("_snes", "_A", "_b", "_x", "_P_mat"):
+            if (obj := getattr(self, name, None)) is not None:
+                obj.destroy()
 
     @property
     def F(self) -> Form | Sequence[Form]:
         """The compiled residual."""
-        return self._F
+        return typing.cast(Form | Sequence[Form], self._F)
 
     @property
     def J(self) -> Form | Sequence[Sequence[Form]]:
         """The compiled Jacobian."""
-        return self._J
+        return typing.cast(Form | Sequence[Sequence[Form]], self._J)
 
     @property
-    def preconditioner(self) -> Form | Sequence[Sequence[Form]] | None:
+    def preconditioner(self) -> Form | Sequence[Sequence[Form | None]] | None:
         """The compiled preconditioner."""
         return self._preconditioner
 
     @property
-    def A(self) -> PETSc.Mat:  # type: ignore[name-defined]
+    def A(self) -> PETSc.Mat:
         """Jacobian matrix."""
         return self._A
 
     @property
-    def P_mat(self) -> PETSc.Mat | None:  # type: ignore[name-defined]
+    def P_mat(self) -> PETSc.Mat | None:
         """Preconditioner matrix."""
         return self._P_mat
 
     @property
-    def b(self) -> PETSc.Vec:  # type: ignore[name-defined]
+    def b(self) -> PETSc.Vec:
         """Residual vector."""
         return self._b
 
     @property
-    def x(self) -> PETSc.Vec:  # type: ignore[name-defined]
+    def x(self) -> PETSc.Vec:
         """Solution vector.
 
         Note:
@@ -1400,149 +2350,25 @@ class NonlinearProblem:
         return self._x
 
     @property
-    def solver(self) -> PETSc.SNES:  # type: ignore[name-defined]
+    def solver(self) -> PETSc.SNES:
         """The SNES solver."""
         return self._snes
 
     @property
-    def u(self) -> _Function | Sequence[_Function]:
+    def u(self) -> _U:
         """Solution function(s).
 
         Note:
             The function(s) do not share memory with the solution
             vector ``x``.
         """
-        return self._u
-
-
-# -- Deprecated non-linear problem class for NewtonSolver -----------------
-
-
-class NewtonSolverNonlinearProblem:
-    """Nonlinear problem solver.
-
-    Uses :class:`dolfinx.nls.petsc.NewtonSolver`.
-
-    Solves problems of the form :math:`F(u, v) = 0 \\ \\forall v \\in V`
-    using PETSc as the linear algebra backend.
-
-    Note:
-        This class is deprecated in favour of
-        :class:`dolfinx.fem.petsc.NonlinearProblem`, a high level
-        interface to SNES.
-
-    Note:
-        This class was previously called
-        ``dolfinx.fem.petsc.NonlinearProblem``.
-    """  # noqa: D301
-
-    def __init__(
-        self,
-        F: ufl.form.Form,
-        u: _Function,
-        bcs: Sequence[DirichletBC] | None = None,
-        J: ufl.form.Form = None,
-        form_compiler_options: dict | None = None,
-        jit_options: dict | None = None,
-    ):
-        """Initialize solver for a Newton solver.
-
-        Args:
-            F: The PDE residual F(u, v).
-            u: The unknown.
-            bcs: List of Dirichlet boundary conditions.
-            J: UFL representation of the Jacobian (optional)
-            form_compiler_options: Options used in FFCx
-                compilation of this form. Run ``ffcx --help`` at the
-                command line to see all available options.
-            jit_options: Options used in CFFI JIT compilation of C
-                code generated by FFCx. See ``python/dolfinx/jit.py``
-                for all available options. Takes priority over all other
-                option values.
-
-        Example::
-
-            problem = NonlinearProblem(F, u, [bc0, bc1])
-        """
-        warnings.warn(
-            (
-                "dolfinx.nls.petsc.NewtonSolver is deprecated. "
-                + "Use dolfinx.fem.petsc.NonlinearProblem, "
-                + "a high level interface to PETSc SNES, instead."
-            ),
-            DeprecationWarning,
-        )
-
-        self._L = _create_form(
-            F, form_compiler_options=form_compiler_options, jit_options=jit_options
-        )
-
-        # Create the Jacobian matrix, dF/du
-        if J is None:
-            V = u.function_space
-            du = ufl.TrialFunction(V)
-            J = ufl.derivative(F, u, du)
-
-        self._a = _create_form(
-            J, form_compiler_options=form_compiler_options, jit_options=jit_options
-        )
-        self.bcs = bcs
-
-    @property
-    def L(self) -> Form:
-        """The compiled linear form (the residual form)."""
-        return self._L
-
-    @property
-    def a(self) -> Form:
-        """The compiled bilinear form (the Jacobian form)."""
-        return self._a
-
-    def form(self, x: PETSc.Vec) -> None:  # type: ignore[name-defined]
-        """Function called before the residual or Jacobian is computed.
-
-        This is usually used to update ghost values.
-
-        Args:
-           x: The vector containing the latest solution.
-        """
-        x.ghostUpdate(addv=PETSc.InsertMode.INSERT, mode=PETSc.ScatterMode.FORWARD)  # type: ignore[attr-defined]
-
-    def F(self, x: PETSc.Vec, b: PETSc.Vec) -> None:  # type: ignore[name-defined]
-        """Assemble the residual F into the vector b.
-
-        Args:
-            x: The vector containing the latest solution
-            b: Vector to assemble the residual into
-        """
-        # Reset the residual vector
-        dolfinx.la.petsc._zero_vector(b)
-        assemble_vector(b, self._L)
-
-        # Apply boundary condition
-        if self.bcs is not None:
-            apply_lifting(b, [self._a], bcs=[self.bcs], x0=[x], alpha=-1.0)
-            b.ghostUpdate(addv=PETSc.InsertMode.ADD, mode=PETSc.ScatterMode.REVERSE)  # type: ignore[attr-defined]
-            set_bc(b, self.bcs, x, -1.0)
-        else:
-            b.ghostUpdate(addv=PETSc.InsertMode.ADD, mode=PETSc.ScatterMode.REVERSE)  # type: ignore[attr-defined]
-
-    def J(self, x: PETSc.Vec, A: PETSc.Mat) -> None:  # type: ignore[name-defined]
-        """Assemble the Jacobian matrix.
-
-        Args:
-            x: Vector containing the latest solution
-            A: Matrix to assembler into.
-        """
-        A.zeroEntries()
-        assemble_matrix(A, self._a, self.bcs)  # type: ignore[arg-type]
-        A.assemble()
+        return self._u  # type: ignore[return-value]
 
 
 # -- Additional free helper functions (interpolations, assignments etc.) --
 
 
-def discrete_curl(space0: _FunctionSpace, space1: _FunctionSpace) -> PETSc.Mat:  # type: ignore[name-defined]
+def discrete_curl(space0: _FunctionSpace, space1: _FunctionSpace) -> PETSc.Mat:
     """Assemble a discrete curl operator.
 
     Args:
@@ -1552,10 +2378,10 @@ def discrete_curl(space0: _FunctionSpace, space1: _FunctionSpace) -> PETSc.Mat: 
     Returns:
         Discrete curl operator.
     """
-    return _discrete_curl(space0._cpp_object, space1._cpp_object)
+    return _discrete_curl(space0._cpp_object, space1._cpp_object)  # type: ignore[arg-type]
 
 
-def discrete_gradient(space0: _FunctionSpace, space1: _FunctionSpace) -> PETSc.Mat:  # type: ignore[name-defined]
+def discrete_gradient(space0: _FunctionSpace, space1: _FunctionSpace) -> PETSc.Mat:
     """Assemble a discrete gradient operator.
 
     The discrete gradient operator interpolates the gradient of a H1
@@ -1570,10 +2396,10 @@ def discrete_gradient(space0: _FunctionSpace, space1: _FunctionSpace) -> PETSc.M
     Returns:
         Discrete gradient operator.
     """
-    return _discrete_gradient(space0._cpp_object, space1._cpp_object)
+    return _discrete_gradient(space0._cpp_object, space1._cpp_object)  # type: ignore[arg-type]
 
 
-def interpolation_matrix(V0: _FunctionSpace, V1: _FunctionSpace) -> PETSc.Mat:  # type: ignore[name-defined]
+def interpolation_matrix(V0: _FunctionSpace, V1: _FunctionSpace) -> PETSc.Mat:
     """Create an interpolation operator between finite element spaces.
 
     Consider is the vector of degrees-of-freedom  :math:`u_{i}`
@@ -1595,11 +2421,11 @@ def interpolation_matrix(V0: _FunctionSpace, V1: _FunctionSpace) -> PETSc.Mat:  
         The returned matrix is not finalised, i.e. ghost values are not
         accumulated.
     """  # noqa: D301
-    return _interpolation_matrix(V0._cpp_object, V1._cpp_object)
+    return _interpolation_matrix(V0._cpp_object, V1._cpp_object)  # type: ignore[arg-type]
 
 
 @functools.singledispatch
-def assign(u: _Function | Sequence[_Function], x: PETSc.Vec):  # type: ignore[name-defined]
+def _assign(u: object, x: object) -> None:
     """Assign :class:`Function` degrees-of-freedom to a vector.
 
     Assigns degree-of-freedom values in ``u``, which is possibly a
@@ -1612,23 +2438,28 @@ def assign(u: _Function | Sequence[_Function], x: PETSc.Vec):  # type: ignore[na
         u: ``Function`` (s) to assign degree-of-freedom value from.
         x: Vector to assign degree-of-freedom values in ``u`` to.
     """
-    if x.getType() == PETSc.Vec.Type().NEST:  # type: ignore[attr-defined]
-        dolfinx.la.petsc.assign([v.x.array for v in u], x)
+    if not isinstance(x, PETSc.Vec):
+        raise TypeError("Second argument must be a PETSc vector.")
+    functions = typing.cast(_Function | Sequence[_Function], u)
+    if x.getType() == PETSc.Vec.Type().NEST:
+        if not isinstance(functions, Sequence):
+            raise ValueError("A sequence of functions is required for a nested PETSc vector.")
+        dolfinx.la.petsc.assign([v.x.array for v in functions], x)
     else:
-        if isinstance(u, Sequence):
+        if isinstance(functions, Sequence):
             data0, data1 = [], []
-            for v in u:
+            for v in functions:
                 bs = v.function_space.dofmap.bs
                 n = v.function_space.dofmap.index_map.size_local
                 data0.append(v.x.array[: bs * n])
                 data1.append(v.x.array[bs * n :])
             dolfinx.la.petsc.assign(data0 + data1, x)
         else:
-            dolfinx.la.petsc.assign(u.x.array, x)
+            dolfinx.la.petsc.assign(functions.x.array, x)
 
 
-@assign.register
-def _(x: PETSc.Vec, u: _Function | Sequence[_Function]):  # type: ignore[name-defined]
+@_assign.register
+def _(x: PETSc.Vec, u: _Function | Sequence[_Function]) -> None:  # type: ignore[misc]
     """Assign vector entries to :class:`Function` degrees-of-freedom.
 
     Assigns values in ``x`` to the degrees-of-freedom of ``u``, which is
@@ -1641,8 +2472,8 @@ def _(x: PETSc.Vec, u: _Function | Sequence[_Function]):  # type: ignore[name-de
         x: Vector with values to assign values from.
         u: ``Function`` (s) to assign degree-of-freedom values to.
     """
-    if x.getType() == PETSc.Vec.Type().NEST:  # type: ignore[attr-defined]
-        dolfinx.la.petsc.assign(x, [v.x.array for v in u])
+    if x.getType() == PETSc.Vec.Type().NEST:
+        dolfinx.la.petsc.assign(x, [v.x.array for v in u])  # type: ignore
     else:
         if isinstance(u, Sequence):
             data0, data1 = [], []
@@ -1651,42 +2482,30 @@ def _(x: PETSc.Vec, u: _Function | Sequence[_Function]):  # type: ignore[name-de
                 n = v.function_space.dofmap.index_map.size_local
                 data0.append(v.x.array[: bs * n])
                 data1.append(v.x.array[bs * n :])
-            dolfinx.la.petsc.assign(x, data0 + data1)
+            dolfinx.la.petsc.assign(x, data0 + data1)  # type: ignore
         else:
-            dolfinx.la.petsc.assign(x, u.x.array)
+            dolfinx.la.petsc.assign(x, u.x.array)  # type: ignore[bad-argument-type]
 
 
-def get_petsc_lib() -> pathlib.Path:
-    """Find the full path of the PETSc shared library.
+@overload
+def assign(u: _Function | Sequence[_Function], x: PETSc.Vec) -> None: ...
 
-    Returns:
-        Full path to the PETSc shared library.
 
-    Raises:
-        RuntimeError: If PETSc library cannot be found for if more than
-            one library is found.
-    """
-    import petsc4py as _petsc4py
+@overload
+def assign(u: PETSc.Vec, x: _Function | Sequence[_Function]) -> None: ...
 
-    petsc_dir = _petsc4py.get_config()["PETSC_DIR"]
-    petsc_arch = _petsc4py.lib.getPathArchPETSc()[1]
-    candidate_paths = [
-        os.path.join(petsc_dir, petsc_arch, "lib", "libpetsc.so"),
-        os.path.join(petsc_dir, petsc_arch, "lib", "libpetsc.dylib"),
-    ]
-    exists_paths = []
-    for candidate_path in candidate_paths:
-        if os.path.exists(candidate_path):
-            exists_paths.append(candidate_path)
 
-    if len(exists_paths) == 0:
-        raise RuntimeError(
-            f"Could not find a PETSc shared library. Candidate paths: {candidate_paths}"
-        )
-    elif len(exists_paths) > 1:
-        raise RuntimeError(f"More than one PETSc shared library found. Paths: {exists_paths}")
+def assign(
+    u: _Function | Sequence[_Function] | PETSc.Vec,
+    x: PETSc.Vec | _Function | Sequence[_Function],
+) -> None:
+    """Assign between function degrees-of-freedom and a PETSc vector."""
+    _assign(u, x)
 
-    return pathlib.Path(exists_paths[0])
+
+# Symbols resolve through petsc4py's extension module, which links the
+# PETSc library
+_PETSC_LIB = PETSc.__file__
 
 
 class numba_utils:
@@ -1707,48 +2526,46 @@ class numba_utils:
             def set_vals(A: int,
                          m: int, rows: npt.NDArray[PETSc.IntType],
                          n: int, cols: npt.NDArray[PETSc.IntType],
-                         data: npt.NDArray[PETSc.ScalarTYpe], mode: int):
+                         data: npt.NDArray[PETSc.ScalarType], mode: int):
                 MatSetValuesLocal(A, m, rows.ctypes, n, cols.ctypes,
                                   data.ctypes, mode)
     """
 
     try:
-        import petsc4py.PETSc as _PETSc
-
-        import llvmlite as _llvmlite
+        import llvmlite.binding as _llvmlite_binding
         import numba as _numba
+        import numba.core.types as _numba_types
+        import numba.core.typing as _numba_typing
 
-        _llvmlite.binding.load_library_permanently(str(get_petsc_lib()))
+        _llvmlite_binding.load_library_permanently(_PETSC_LIB)
 
-        _int = _numba.from_dtype(_PETSc.IntType)  # type: ignore
-        _scalar = _numba.from_dtype(_PETSc.ScalarType)  # type: ignore
-        _real = _numba.from_dtype(_PETSc.RealType)  # type: ignore
-        _int_ptr = _numba.core.types.CPointer(_int)
-        _scalar_ptr = _numba.core.types.CPointer(_scalar)
-        _MatSetValues_sig = _numba.core.typing.signature(
-            _numba.core.types.intc,
-            _numba.core.types.uintp,
+        _int = _numba.from_dtype(PETSc.IntType)
+        _scalar = _numba.from_dtype(PETSc.ScalarType)
+        _int_ptr = _numba_types.CPointer(_int)
+        _scalar_ptr = _numba_types.CPointer(_scalar)
+        _MatSetValues_sig = _numba_typing.signature(
+            _numba_types.intc,
+            _numba_types.uintp,
             _int,
             _int_ptr,
             _int,
             _int_ptr,
             _scalar_ptr,
-            _numba.core.types.intc,
+            _numba_types.intc,
         )
-        MatSetValuesLocal = _numba.core.types.ExternalFunction(
-            "MatSetValuesLocal", _MatSetValues_sig
-        )
+        MatSetValuesLocal = _numba_types.ExternalFunction("MatSetValuesLocal", _MatSetValues_sig)
         """See PETSc `MatSetValuesLocal
         <https://petsc.org/release/manualpages/Mat/MatSetValuesLocal>`_
         documentation."""
 
-        MatSetValuesBlockedLocal = _numba.core.types.ExternalFunction(
+        MatSetValuesBlockedLocal = _numba_types.ExternalFunction(
             "MatSetValuesBlockedLocal", _MatSetValues_sig
         )
         """See PETSc `MatSetValuesBlockedLocal
         <https://petsc.org/release/manualpages/Mat/MatSetValuesBlockedLocal>`_
         documentation."""
     except ImportError:
+        # numba/llvmlite not installed; numba bindings unavailable
         pass
 
 
@@ -1766,49 +2583,37 @@ class ctypes_utils:
             def set_vals(A: int,
                          m: int, rows: npt.NDArray[PETSc.IntType],
                          n: int, cols: npt.NDArray[PETSc.IntType],
-                         data: npt.NDArray[PETSc.ScalarTYpe], mode: int):
+                         data: npt.NDArray[PETSc.ScalarType], mode: int):
                 MatSetValuesLocal(A, m, rows.ctypes, n, cols.ctypes,
                                   data.ctypes, mode)
     """
 
-    try:
-        import petsc4py.PETSc as _PETSc
+    _lib_ctypes = _ctypes.cdll.LoadLibrary(_PETSC_LIB)
 
-        _lib_ctypes = _ctypes.cdll.LoadLibrary(str(get_petsc_lib()))
+    # Note: ctypes does not have complex types, hence we use void* for
+    # scalar data
+    _int = np.ctypeslib.as_ctypes_type(PETSc.IntType)
+    _MatSetValues_argtypes = [
+        _ctypes.c_void_p,
+        _int,
+        _ctypes.POINTER(_int),
+        _int,
+        _ctypes.POINTER(_int),
+        _ctypes.c_void_p,
+        _ctypes.c_int,
+    ]
 
-        # Note: ctypes does not have complex types, hence we use void* for
-        # scalar data
-        _int = np.ctypeslib.as_ctypes_type(_PETSc.IntType)  # type: ignore
+    MatSetValuesLocal = _lib_ctypes.MatSetValuesLocal
+    """See PETSc `MatSetValuesLocal
+    <https://petsc.org/release/manualpages/Mat/MatSetValuesLocal>`_
+    documentation."""
+    MatSetValuesLocal.argtypes = _MatSetValues_argtypes
 
-        MatSetValuesLocal = _lib_ctypes.MatSetValuesLocal
-        """See PETSc `MatSetValuesLocal
-        <https://petsc.org/release/manualpages/Mat/MatSetValuesLocal>`_
-        documentation."""
-        MatSetValuesLocal.argtypes = [
-            _ctypes.c_void_p,
-            _int,
-            _ctypes.POINTER(_int),
-            _int,
-            _ctypes.POINTER(_int),
-            _ctypes.c_void_p,
-            _ctypes.c_int,
-        ]
-
-        MatSetValuesBlockedLocal = _lib_ctypes.MatSetValuesBlockedLocal
-        """See PETSc `MatSetValuesBlockedLocal
-        <https://petsc.org/release/manualpages/Mat/MatSetValuesBlockedLocal>`_
-        documentation."""
-        MatSetValuesBlockedLocal.argtypes = [
-            _ctypes.c_void_p,
-            _int,
-            _ctypes.POINTER(_int),
-            _int,
-            _ctypes.POINTER(_int),
-            _ctypes.c_void_p,
-            _ctypes.c_int,
-        ]
-    except ImportError:
-        pass
+    MatSetValuesBlockedLocal = _lib_ctypes.MatSetValuesBlockedLocal
+    """See PETSc `MatSetValuesBlockedLocal
+    <https://petsc.org/release/manualpages/Mat/MatSetValuesBlockedLocal>`_
+    documentation."""
+    MatSetValuesBlockedLocal.argtypes = _MatSetValues_argtypes
 
 
 class cffi_utils:
@@ -1836,7 +2641,7 @@ class cffi_utils:
                          data: npt.NDArray[PETSc.ScalarType], mode: int):
                 MatSetValuesLocal(A, m, ffi.from_buffer(rows), n,
                                   ffi.from_buffer(cols),
-                                  ffi.from_buffer(rows(data), mode)
+                                  ffi.from_buffer(data), mode)
     """
 
     import cffi as _cffi
@@ -1852,19 +2657,16 @@ class cffi_utils:
         _cffi_support.register_type(_ffi.typeof("double _Complex"), _numba.types.complex128)
 
     except KeyError:
+        # complex types already registered with numba/cffi
         pass
     except ImportError:
-        from dolfinx.log import LogLevel, log
-
         log(
             LogLevel.DEBUG,
             "Could not import numba, so cffi/numba complex types were not registered.",
         )
 
     try:
-        from petsc4py import PETSc as _PETSc
-
-        _lib_cffi = _ffi.dlopen(str(get_petsc_lib()))
+        _lib_cffi = _ffi.dlopen(_PETSC_LIB)
 
         _CTYPES = {
             np.int32: "int32_t",
@@ -1876,34 +2678,26 @@ class cffi_utils:
             np.longlong: "long long",
         }
 
-        _c_int_t = _CTYPES[_PETSc.IntType]  # type: ignore
-        _c_scalar_t = _CTYPES[_PETSc.ScalarType]  # type: ignore
+        _c_int_t = _CTYPES[PETSc.IntType]  # type: ignore
+        _c_scalar_t = _CTYPES[PETSc.ScalarType]  # type: ignore
+        _MatSetValues_params = (
+            f"(void* mat, {_c_int_t} nrow, const {_c_int_t}* irow, {_c_int_t} ncol,"
+            f" const {_c_int_t}* icol, const {_c_scalar_t}* y, int addv)"
+        )
         _ffi.cdef(
-            f"""
-                int MatSetValuesLocal(void* mat, {_c_int_t} nrow, const {_c_int_t}* irow,
-                                    {_c_int_t} ncol, const {_c_int_t}* icol,
-                                    const {_c_scalar_t}* y, int addv);
-                int MatSetValuesBlockedLocal(void* mat, {_c_int_t} nrow, const {_c_int_t}* irow,
-                                    {_c_int_t} ncol, const {_c_int_t}* icol,
-                                    const {_c_scalar_t}* y, int addv);
-                                    """
+            f"int MatSetValuesLocal{_MatSetValues_params};\n"
+            f"int MatSetValuesBlockedLocal{_MatSetValues_params};"
         )
 
-        MatSetValuesLocal = _lib_cffi.MatSetValuesLocal  # type: ignore[attr-defined]
+        MatSetValuesLocal = _lib_cffi.MatSetValuesLocal
         """See PETSc `MatSetValuesLocal
         <https://petsc.org/release/manualpages/Mat/MatSetValuesLocal>`_
         documentation."""
 
-        MatSetValuesBlockedLocal = _lib_cffi.MatSetValuesBlockedLocal  # type: ignore[attr-defined]
+        MatSetValuesBlockedLocal = _lib_cffi.MatSetValuesBlockedLocal
         """See PETSc `MatSetValuesBlockedLocal
         <https://petsc.org/release/manualpages/Mat/MatSetValuesBlockedLocal>`_
         documentation."""
     except KeyError:
+        # PETSc scalar/index type has no corresponding C type in _CTYPES
         pass
-    except ImportError:
-        from dolfinx.log import LogLevel, log
-
-        log(
-            LogLevel.DEBUG,
-            "Could not import petsc4py, so cffi/PETSc ABI mode interface was not created.",
-        )

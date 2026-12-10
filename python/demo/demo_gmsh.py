@@ -18,16 +18,21 @@
 # * {download}`Jupyter notebook <./demo_gmsh.ipynb>`
 # ```
 
-# This demo shows how to create meshes using the Gmsh Python interface.
+# This demo illustrates how to:
+# - Create meshes using the Gmsh Python interface
+# - Tag subentities of a mesh (peaks, ridges, facets and cells) with
+#   physical groups
+# - Read a mesh created with Gmsh, and its tags, into DOLFINx using
+#   {py:func}`model_to_mesh <dolfinx.io.gmsh.model_to_mesh>`
 #
 # The Gmsh module is required for this demo.
 
 # +
 from mpi4py import MPI
 
-import gmsh  # type: ignore
+import gmsh
 
-from dolfinx.io import XDMFFile
+from dolfinx import has_hdf5, io
 from dolfinx.io import gmsh as gmshio
 
 # -
@@ -41,7 +46,7 @@ from dolfinx.io import gmsh as gmshio
 def gmsh_sphere(model: gmsh.model, name: str) -> gmsh.model:
     """Create a Gmsh model of a sphere.
 
-    Tags sub entitites for all co-dimensions (peaks, ridges, facets and
+    Tags sub entities for all co-dimensions (peaks, ridges, facets and
     cells).
 
     Args:
@@ -158,12 +163,15 @@ def gmsh_ring(model: gmsh.model, name: str) -> gmsh.model:
 #
 # The following function creates a DOLFINx mesh from a Gmsh model, and
 # cell and facets tags. The mesh and the tags are written to an XDMF file
-# for visualisation, e.g. using ParaView.
+# for visualisation, e.g. using ParaView. XDMF output requires DOLFINx
+# to be built with HDF5.
 
 # +
 
 
-def create_mesh(comm: MPI.Comm, model: gmsh.model, name: str, filename: str, mode: str):
+def create_mesh(  # type: ignore[no-any-unimported]
+    comm: MPI.Comm, model: gmsh.model, name: str, filename: str, mode: str
+):
     """Create a DOLFINx from a Gmsh model and output to file.
 
     Args:
@@ -183,7 +191,9 @@ def create_mesh(comm: MPI.Comm, model: gmsh.model, name: str, filename: str, mod
         mesh_data.ridge_tags.name = f"{name}_ridges"
     if mesh_data.peak_tags is not None:
         mesh_data.peak_tags.name = f"{name}_peaks"
-    with XDMFFile(mesh_data.mesh.comm, filename, mode) as file:
+    if not has_hdf5:
+        return
+    with io.XDMFFile(mesh_data.mesh.comm, filename, mode) as file:
         mesh_data.mesh.topology.create_connectivity(2, 3)
         mesh_data.mesh.topology.create_connectivity(1, 3)
         mesh_data.mesh.topology.create_connectivity(0, 3)

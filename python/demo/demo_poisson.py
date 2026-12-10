@@ -73,12 +73,12 @@
 from pathlib import Path
 
 from mpi4py import MPI
-from petsc4py.PETSc import ScalarType  # type: ignore
+from petsc4py.PETSc import ScalarType
 
 import numpy as np
 
 import ufl
-from dolfinx import fem, io, mesh, plot
+from dolfinx import fem, has_hdf5, io, mesh, plot
 from dolfinx.fem.petsc import LinearProblem
 
 # -
@@ -134,7 +134,7 @@ dofs = fem.locate_dofs_topological(V=V, entity_dim=fdim, entities=facets)
 # {py:class}`DirichletBC <dolfinx.fem.DirichletBC>` class that
 # represents the boundary condition:
 
-bc = fem.dirichletbc(value=ScalarType(0), dofs=dofs, V=V)
+bc = fem.dirichletbc(value=ScalarType(0), dofs=dofs, V=V)  # type: ignore[operator]
 
 # Next, the variational problem is defined:
 
@@ -169,14 +169,17 @@ assert isinstance(uh, fem.Function)
 
 # The solution can be written to a {py:class}`XDMFFile
 # <dolfinx.io.XDMFFile>` file visualization with [ParaView](https://www.paraview.org/)
-# or [VisIt](https://visit-dav.github.io/visit-website/):
+# or [VisIt](https://visit-dav.github.io/visit-website/). XDMF output
+# requires DOLFINx to be built with HDF5, which `dolfinx.has_hdf5`
+# reports:
 
 # +
 out_folder = Path("out_poisson")
 out_folder.mkdir(parents=True, exist_ok=True)
-with io.XDMFFile(msh.comm, out_folder / "poisson.xdmf", "w") as file:
-    file.write_mesh(msh)
-    file.write_function(uh)
+if has_hdf5:
+    with io.XDMFFile(msh.comm, out_folder / "poisson.xdmf", "w") as file:
+        file.write_mesh(msh)
+        file.write_function(uh)
 # -
 
 # and displayed using [pyvista](https://docs.pyvista.org/).
@@ -185,8 +188,8 @@ with io.XDMFFile(msh.comm, out_folder / "poisson.xdmf", "w") as file:
 try:
     import pyvista
 
-    cells, types, x = plot.vtk_mesh(V)
-    grid = pyvista.UnstructuredGrid(cells, types, x)
+    cells, types, points = plot.vtk_mesh(V)
+    grid = pyvista.UnstructuredGrid(cells, types, points)
     grid.point_data["u"] = uh.x.array.real
     grid.set_active_scalars("u")
     plotter = pyvista.Plotter()

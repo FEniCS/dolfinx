@@ -1,4 +1,4 @@
-// Copyright (C) 2003-2024 Anders Logg, Garth N. Wells and Massimiliano Leoni
+// Copyright (C) 2003-2026 Anders Logg, Garth N. Wells and Massimiliano Leoni
 //
 // This file is part of DOLFINx (https://www.fenicsproject.org)
 //
@@ -9,7 +9,6 @@
 #include "DofMap.h"
 #include "FiniteElement.h"
 #include "FunctionSpace.h"
-#include "assembler.h"
 #include "interpolate.h"
 #include <algorithm>
 #include <basix/mdspan.hpp>
@@ -24,15 +23,13 @@
 #include <memory>
 #include <numeric>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace dolfinx::fem
 {
-template <dolfinx::scalar T, std::floating_point U>
-class Expression;
-
 /// This class represents a function \f$ u_h \f$ in a finite
 /// element function space \f$ V_h \f$, given by
 ///
@@ -54,15 +51,19 @@ public:
 
   /// @brief Create function on given function space.
   /// @param[in] V The function space
-  explicit Function(std::shared_ptr<const FunctionSpace<geometry_type>> V)
-      : _function_space(V), _x(std::make_shared<la::Vector<value_type>>(
-                                V->dofmaps().front()->index_map,
-                                V->dofmaps().front()->index_map_bs()))
+  /// @param[in] name The function name.
+  explicit Function(std::shared_ptr<const FunctionSpace<geometry_type>> V,
+                    std::string name = "u")
+      : name(std::move(name)), _function_space(V),
+        _x(std::make_shared<la::Vector<value_type>>(
+            V->dofmaps().front()->index_map,
+            V->dofmaps().front()->index_map_bs()))
   {
     if (!V->component().empty())
     {
-      throw std::runtime_error("Cannot create Function from subspace. Consider "
-                               "collapsing the function space");
+      throw std::invalid_argument(
+          "Cannot create Function from subspace. Consider "
+          "collapsing the function space");
     }
   }
 
@@ -74,9 +75,10 @@ public:
   ///
   /// @param[in] V The function space.
   /// @param[in] x The vector.
+  /// @param[in] name The function name.
   Function(std::shared_ptr<const FunctionSpace<geometry_type>> V,
-           std::shared_ptr<la::Vector<value_type>> x)
-      : _function_space(V), _x(x)
+           std::shared_ptr<la::Vector<value_type>> x, std::string name = "u")
+      : name(std::move(name)), _function_space(V), _x(x)
   {
     // NOTE: We do not check for a subspace since this constructor is
     // used for creating subfunctions
@@ -159,6 +161,10 @@ public:
   ///
   /// @param[in] f Expression function to be interpolated.
   /// @param[in] cells Cells to interpolate on.
+  ///
+  /// @note For a symmetric rank-2 tensor space, `f` may return either
+  /// all `d * d` components or only the `d * (d + 1) / 2` components
+  /// the element stores; see fem::interpolate.
   void interpolate(
       const std::function<
           std::pair<std::vector<value_type>, std::vector<std::size_t>>(
@@ -175,32 +181,41 @@ public:
             cells);
     md::mdspan<const geometry_type,
                md::extents<std::size_t, 3, md::dynamic_extent>>
-        _x(x.data(), 3, x.size() / 3);
+        x_view(x.data(), 3, x.size() / 3);
 
-    const auto [fx, fshape] = f(_x);
+    const auto [fx, fshape] = f(x_view);
     assert(fshape.size() <= 2);
-    if (int vs = _function_space->element()->value_size();
+    if (std::size_t vs = _function_space->element()->value_size();
         vs == 1 and fshape.size() == 1)
     {
       // Check for scalar-valued functions
       if (fshape.front() != x.size() / 3)
-        throw std::runtime_error("Data returned by callable has wrong length");
+      {
+        throw std::invalid_argument(
+            "Data returned by callable has wrong length");
+      }
     }
     else
     {
       // Check for vector/tensor value
       if (fshape.size() != 2)
-        throw std::runtime_error("Expected 2D array of data");
+        throw std::invalid_argument("Expected 2D array of data");
 
-      if (fshape[0] != vs)
+      // A symmetric rank-2 tensor space also accepts only the
+      // components it stores
+      if (fshape[0] != vs
+          and !(_function_space->symmetric()
+                and fshape[0]
+                        == static_cast<std::size_t>(
+                            _function_space->element()->block_size())))
       {
-        throw std::runtime_error(
+        throw std::invalid_argument(
             "Data returned by callable has wrong shape(0) size");
       }
 
       if (fshape[1] != x.size() / 3)
       {
-        throw std::runtime_error(
+        throw std::invalid_argument(
             "Data returned by callable has wrong shape(1) size");
       }
     }
@@ -281,144 +296,6 @@ public:
     fem::interpolate(*this, u);
   }
 
-  /// @brief Interpolate an Expression over a subset of cells.
-  ///
-  /// @param[in] e0 Expression to be interpolated. The Expression must
-  /// have been created using the reference coordinates created by
-  /// FiniteElement::interpolation_points for the element associated
-  /// with `this`.
-  /// @param[in] cells0 Cells in the mesh associated with `e0` to
-  /// interpolate from if `e0` has Function coefficients. If no mesh can
-  /// be associated with `e0` then the mesh associated with `this` is used.
-  /// @param[in] cells1 Cell indices associated with the mesh of `this`
-  /// that will be interpolated to. If `cells0[i]` is the index of a
-  /// cell in the mesh associated with `u0`, then `cells1[i]` is the
-  /// index of the *same* cell but in the mesh associated with `this`.
-  ///
-  /// @pre `cells0` `cells1` must have the same length.
-  void interpolate(const Expression<value_type, geometry_type>& e0,
-                   mesh::CellRange auto&& cells0, mesh::CellRange auto&& cells1)
-  {
-    // Extract mesh
-    const mesh::Mesh<geometry_type>* mesh0 = nullptr;
-    for (auto& c : e0.coefficients())
-    {
-      assert(c);
-      assert(c->function_space());
-      assert(c->function_space()->mesh());
-      if (auto mesh = c->function_space()->mesh().get(); !mesh0)
-        mesh0 = mesh;
-      else if (mesh != mesh0)
-      {
-        throw std::runtime_error(
-            "Expression coefficient Functions have different meshes.");
-      }
-    }
-
-    // If Expression has no Function coefficients take mesh from `this`.
-    assert(_function_space);
-    assert(_function_space->mesh());
-    if (!mesh0)
-      mesh0 = _function_space->mesh().get();
-
-    if (cells0.size() != cells1.size())
-      throw std::runtime_error("Cell lists have different lengths.");
-
-    // Check that Function and Expression spaces are compatible
-    assert(_function_space->element());
-    std::size_t value_size = e0.value_size();
-    if (e0.argument_space())
-      throw std::runtime_error("Cannot interpolate Expression with Argument.");
-
-    if (value_size != (std::size_t)_function_space->element()->value_size())
-    {
-      throw std::runtime_error(
-          "Function value size not equal to Expression value size.");
-    }
-
-    // Compatibility check
-    {
-      auto [X0, shape0] = e0.X();
-      auto [X1, shape1] = _function_space->element()->interpolation_points();
-      if (shape0 != shape1)
-      {
-        throw std::runtime_error(
-            "Function element interpolation points has different shape to "
-            "Expression interpolation points");
-      }
-
-      for (std::size_t i = 0; i < X0.size(); ++i)
-      {
-        if (std::abs(X0[i] - X1[i]) > 1.0e-10)
-        {
-          throw std::runtime_error("Function element interpolation points not "
-                                   "equal to Expression interpolation points");
-        }
-      }
-    }
-
-    // Array to hold evaluated Expression
-    std::size_t num_cells = cells0.size();
-    std::size_t num_points = e0.X().second[0];
-    std::vector<value_type> fdata(num_cells * num_points * value_size);
-    md::mdspan<const value_type, md::dextents<std::size_t, 3>> f(
-        fdata.data(), num_cells, num_points, value_size);
-
-    // Evaluate Expression at points
-    std::vector<std::int32_t> _cells0(cells0.begin(), cells0.end());
-    tabulate_expression(std::span(fdata), e0, *mesh0,
-                        md::mdspan(_cells0.data(), _cells0.size()));
-
-    // Reshape evaluated data to fit interpolate.
-    // Expression returns matrix of shape (num_cells, num_points *
-    // value_size), i.e. xyzxyz ordering of dof values per cell per
-    // point. The interpolation uses xxyyzz input, ordered for all
-    // points of each cell, i.e. (value_size, num_cells*num_points).
-    std::vector<value_type> fdata1(num_cells * num_points * value_size);
-    md::mdspan<value_type, md::dextents<std::size_t, 3>> f1(
-        fdata1.data(), value_size, num_cells, num_points);
-    for (std::size_t i = 0; i < f.extent(0); ++i)
-      for (std::size_t j = 0; j < f.extent(1); ++j)
-        for (std::size_t k = 0; k < f.extent(2); ++k)
-          f1(k, i, j) = f(i, j, k);
-
-    // Interpolate values into appropriate space
-    fem::interpolate(*this,
-                     std::span<const value_type>(fdata1.data(), fdata1.size()),
-                     {value_size, num_cells * num_points}, cells1);
-  }
-
-  /// @brief Interpolate an Expression over a subset of cells.
-  ///
-  /// @param[in] e0 Expression to be interpolated. The Expression must
-  /// have been created using the reference coordinates created by
-  /// FiniteElement::interpolation_points for the element associated
-  /// with `this`.
-  /// @param[in] cells Cells in the mesh associated with `e0` to
-  /// interpolate from if `e0` has Function coefficients. If no mesh can
-  /// be associated with `e0` then the mesh associated with `this` is used.
-  void interpolate(const Expression<value_type, geometry_type>& e0,
-                   mesh::CellRange auto&& cells)
-  {
-    interpolate(e0, cells, cells);
-  }
-
-  /// @brief Interpolate an Expression on all cells.
-  ///
-  /// @param[in] e Expression to be interpolated.
-  /// @pre If a mesh is associated with Function coefficients of `e`, it
-  /// must be the same as the mesh::Mesh associated with `this`.
-  void interpolate(const Expression<value_type, geometry_type>& e)
-  {
-    assert(_function_space);
-    assert(_function_space->mesh());
-    int tdim = _function_space->mesh()->topology()->dim();
-    auto map = _function_space->mesh()->topology()->index_map(tdim);
-    assert(map);
-    interpolate(
-        e, std::ranges::iota_view(0, map->size_local() + map->num_ghosts()));
-  }
-
   /// @brief Interpolate a Function defined on a different mesh.
   ///
   /// @param[in] u Function to be interpolated.
@@ -469,13 +346,13 @@ public:
 
     if (xshape[0] != cells.size())
     {
-      throw std::runtime_error(
+      throw std::invalid_argument(
           "Number of points and number of cells must be equal.");
     }
 
     if (xshape[0] != ushape[0])
     {
-      throw std::runtime_error(
+      throw std::invalid_argument(
           "Length of array for Function values must be the "
           "same as the number of points.");
     }
@@ -502,8 +379,10 @@ public:
     assert(element);
     const int bs_element = element->block_size();
     const std::size_t reference_value_size = element->reference_value_size();
-    const std::size_t value_size
-        = _function_space->element()->reference_value_size();
+    // Size of the push-forward output for one block. On a manifold a
+    // Piola-mapped element has gdim physical components and only tdim
+    // reference ones.
+    const std::size_t value_size = element->physical_base_value_size();
     const std::size_t space_dimension = element->space_dimension() / bs_element;
 
     // If the space has sub elements, concatenate the evaluations on the
@@ -511,8 +390,8 @@ public:
     const int num_sub_elements = element->num_sub_elements();
     if (num_sub_elements > 1 and num_sub_elements != bs_element)
     {
-      throw std::runtime_error("Function::eval is not supported for mixed "
-                               "elements. Extract subspaces.");
+      throw std::invalid_argument("Function::eval is not supported for mixed "
+                                  "elements. Extract subspaces.");
     }
 
     // Create work vector for expansion coefficients
@@ -526,7 +405,7 @@ public:
     std::span<const std::uint32_t> cell_info;
     if (element->needs_dof_transformations())
     {
-      mesh->topology_mutable()->create_entity_permutations();
+      mesh->topology_mutable()->create_cell_permutations();
       cell_info = std::span(mesh->topology()->get_cell_permutation_info());
     }
 
@@ -571,6 +450,10 @@ public:
     std::vector<geometry_type> detJ(xshape[0]);
     std::vector<geometry_type> det_scratch(2 * gdim * tdim);
 
+    // Scratch space for pull-back of point coordinates for non-affine cells
+    std::vector<geometry_type> pull_back_scratch(
+        cmap.is_affine() ? 0 : cmap.pull_back_working_size(gdim));
+
     // Prepare geometry data in each cell
     for (auto cell_it = cells.begin(); cell_it != cells.end(); ++cell_it)
     {
@@ -588,7 +471,7 @@ public:
           coord_dofs(i, j) = x_g[pos + j];
       }
 
-      std::size_t p = std::distance(cells.begin(), cell_it);
+      std::size_t p = std::ranges::distance(cells.begin(), cell_it);
       for (std::size_t j = 0; j < gdim; ++j)
         xp(0, j) = x[p * xshape[1] + j];
 
@@ -616,7 +499,8 @@ public:
       else
       {
         // Pull-back physical point xp to reference coordinate Xp
-        cmap.pull_back_nonaffine(Xp, xp, coord_dofs, tol, maxit);
+        cmap.pull_back_nonaffine(Xp, xp, coord_dofs, pull_back_scratch, tol,
+                                 maxit);
         cmap.tabulate(1, std::span(Xpb.data(), tdim), {1, tdim}, phi_b);
         CoordinateElement<geometry_type>::compute_jacobian(dphi, coord_dofs,
                                                            _J);
@@ -658,10 +542,9 @@ public:
 
     // Size of tensor for symmetric elements, unused in non-symmetric
     // case, but placed outside the loop for pre-computation.
-    int matrix_size;
+    int matrix_size = 0;
     if (element->symmetric())
     {
-      matrix_size = 0;
       while (matrix_size * matrix_size < (int)ushape[1])
         ++matrix_size;
     }
@@ -674,12 +557,15 @@ public:
 
       // Permute the reference basis function values to account for the
       // cell's orientation
-      std::size_t p = std::distance(cells.begin(), cell_it);
-      apply_dof_transformation(
-          std::span(basis_derivatives_reference_values_b.data()
-                        + p * num_basis_values,
-                    num_basis_values),
-          cell_info, *cell_it, reference_value_size);
+      std::size_t p = std::ranges::distance(cells.begin(), cell_it);
+      if (apply_dof_transformation)
+      {
+        apply_dof_transformation(
+            std::span(basis_derivatives_reference_values_b.data()
+                          + p * num_basis_values,
+                      num_basis_values),
+            cell_info, *cell_it, reference_value_size);
+      }
 
       {
         auto _U = md::submdspan(basis_derivatives_reference_values, 0, p,
@@ -743,7 +629,7 @@ public:
   }
 
   /// Name
-  std::string name = "u";
+  std::string name;
 
 private:
   // Function space

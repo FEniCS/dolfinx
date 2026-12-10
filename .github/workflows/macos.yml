@@ -7,13 +7,19 @@ on:
   push:
     branches:
       - main
-      - release
     tags:
       - "v*"
   merge_group:
     branches:
       - main
   workflow_dispatch:
+
+# Cancel superseded runs: a new commit on a pull request makes the
+# previous run's result irrelevant. Pushes to 'main' and tags are
+# left to finish, since they populate caches and publish artefacts.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
 
@@ -23,19 +29,20 @@ jobs:
     env:
       PETSC_ARCH: arch-darwin-c-opt
       PETSC_DIR: ${{ github.workspace }}/petsc
-      PETSC_VERSION: 3.25.1
+      PETSC_VERSION: 3.26.1
+      SUPERLU_DIST_VERSION: 9.3.2
       PYTEST_ADDOPTS: "-W error"
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Load environment variables
         run: |
           cat .github/workflows/fenicsx-refs.env >> $GITHUB_ENV
-          echo DYLD_LIBRARY_PATH=/usr/local/lib >> $GITHUB_ENV
+          echo "DYLD_LIBRARY_PATH=/usr/local/lib:${PETSC_DIR}/${PETSC_ARCH}/lib:${DYLD_LIBRARY_PATH}" >> $GITHUB_ENV
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         id: cp3
         with:
           python-version: "3.14"
@@ -52,12 +59,12 @@ jobs:
 
       - name: Restore cache PETSc and petsc4py
         id: cache-petsc-restore
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           path: |
             ${{ env.PETSC_DIR }}
             ~/Library/Python/
-          key: ${{ runner.os }}-petsc-${{ env.PETSC_VERSION }}-${{ steps.cp3.outputs.python-version }}
+          key: ${{ runner.os }}-petsc-${{ env.PETSC_VERSION }}-superlu-${{ env.SUPERLU_DIST_VERSION }}-${{ steps.cp3.outputs.python-version }}
 
       - name: Install minimal PETSc and petsc4py
         if: steps.cache-petsc-restore.outputs.cache-hit != 'true'
@@ -69,6 +76,7 @@ jobs:
           ./configure \
             --with-64-bit-indices=no \
             --with-debugging=no \
+            --with-strict-petscerrorcode \
             --with-fortran-bindings=no \
             --with-scalar-type=real \
             --with-shared-libraries \
@@ -79,14 +87,15 @@ jobs:
             --download-mumps \
             --download-mumps-avoid-mpi-in-place \
             --download-parmetis \
-            --download-superlu_dist
+            --download-superlu_dist="https://github.com/xiaoyeli/superlu_dist/archive/refs/tags/v${SUPERLU_DIST_VERSION}.tar.gz" \
+            --download-superlu_dist-cmake-arguments="-DTPL_ENABLE_LAPACKLIB=ON -Denable_python=OFF"
           make all
           cd src/binding/petsc4py
           arch -arm64 pip -v install --user --no-build-isolation .
 
       - name: Save cache PETSc and petsc4py
         id: cache-petsc-save
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@v6
         with:
           path: |
             ${{ env.PETSC_DIR }}
@@ -105,6 +114,8 @@ jobs:
           cmake -B build -S . -Werror=dev --warn-uninitialized -G Ninja \
             -DCMAKE_BUILD_TYPE=Developer \
             -DBUILD_TESTING=true \
+            -DDOLFINX_BUILD_DEMOS=true \
+            -DDOLFINX_ENABLE_HDF5=true \
             -DDOLFINX_ENABLE_SCOTCH=true \
             -DDOLFINX_ENABLE_PARMETIS=true \
             -DDOLFINX_ENABLE_KAHIP=true \
@@ -123,13 +134,18 @@ jobs:
           ctest -V --output-on-failure -R unittests_np_1
           ctest -V --output-on-failure -R unittests_np_3
 
+      - name: Run demos (C++)
+        working-directory: cpp/build
+        run: |
+          ctest --output-on-failure -R "demo_.*_np_1"
+          ctest --output-on-failure -R "demo_.*_np_2"
+
       - name: Build and install DOLFINx Python interface
         working-directory: python
         run: |
           pip install pyamg
-          pip install scikit-build-core
-          python -m scikit_build_core.build requires | python -c "import sys, json; print(' '.join(json.load(sys.stdin)))" | xargs pip install
-          pip install --check-build-dependencies --no-build-isolation --config-settings=cmake.build-type="Developer" './[test]'
+          pip install --group pyproject.toml:build
+          pip install --group pyproject.toml:test --check-build-dependencies --no-build-isolation --config-settings=cmake.build-type="Developer" '.'
 
       - name: Basic test
         run: |

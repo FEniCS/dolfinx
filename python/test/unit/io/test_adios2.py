@@ -1,4 +1,5 @@
 # Copyright (C) 2021-2026 Jørgen S. Dokken and Paul T. Kühner
+# Copyright (C) 2026 Garth N. Wells
 #
 # This file is part of DOLFINX (https://www.fenicsproject.org)
 #
@@ -65,7 +66,7 @@ class TestVTX:
 
     @pytest.mark.parametrize("dim", [2, 3])
     @pytest.mark.parametrize("simplex", [True, False])
-    def test_vtx_mesh(self, tempdir, dim, simplex):
+    def test_vtx_mesh(self, tempdir, dim, simplex) -> None:
         """Test saving mesh with VTXWriter."""
         from dolfinx.io import VTXWriter
 
@@ -78,7 +79,7 @@ class TestVTX:
 
     @pytest.mark.parametrize("dim", [2, 3])
     @pytest.mark.parametrize("simplex", [True, False])
-    def test_vtx_functions_fail(self, tempdir, dim, simplex):
+    def test_vtx_functions_fail(self, tempdir, dim, simplex) -> None:
         """Test for error when elements differ."""
         from dolfinx.io import VTXWriter
 
@@ -87,12 +88,12 @@ class TestVTX:
         v = Function(functionspace(mesh, ("Lagrange", 2, (gdim,))))
         w = Function(functionspace(mesh, ("Lagrange", 1)))
         filename = Path(tempdir, "v.bp")
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ValueError):
             VTXWriter(mesh.comm, filename, [v, w])
 
     @pytest.mark.parametrize("dim", [2, 3])
     @pytest.mark.parametrize("simplex", [True, False])
-    def test_vtx_names_fail(self, tempdir, dim, simplex):
+    def test_vtx_names_fail(self, tempdir, dim, simplex) -> None:
         """Test for error when elements differ."""
         from dolfinx.io import VTXWriter
 
@@ -101,11 +102,11 @@ class TestVTX:
         v = Function(functionspace(mesh, ("Lagrange", 1, (gdim,))), name="f")
         w = Function(functionspace(mesh, ("Lagrange", 1)), name="f")
         filename = Path(tempdir, "v.bp")
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ValueError):
             VTXWriter(mesh.comm, filename, [v, w])
 
     @pytest.mark.parametrize("simplex", [True, False])
-    def test_vtx_different_meshes_function(self, tempdir, simplex):
+    def test_vtx_different_meshes_function(self, tempdir, simplex) -> None:
         """Test for error when functions do not share a mesh."""
         from dolfinx.io import VTXWriter
 
@@ -114,13 +115,13 @@ class TestVTX:
         mesh2 = generate_mesh(2, simplex)
         w = Function(functionspace(mesh2, ("Lagrange", 1)))
         filename = Path(tempdir, "v.bp")
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ValueError):
             VTXWriter(mesh.comm, filename, [v, w])
 
     @pytest.mark.parametrize("dtype", [np.float32, np.float64, np.complex64, np.complex128])
     @pytest.mark.parametrize("dim", [2, 3])
     @pytest.mark.parametrize("simplex", [True, False])
-    def test_vtx_functions(self, tempdir, dtype, dim, simplex):
+    def test_vtx_functions(self, tempdir, dtype, dim, simplex) -> None:
         """Test saving high order Lagrange functions."""
         from dolfinx.io import VTXWriter
 
@@ -161,7 +162,7 @@ class TestVTX:
 
         f.close()
 
-    def test_save_vtkx_cell_point(self, tempdir):
+    def test_save_vtkx_cell_point(self, tempdir) -> None:
         """Test writing point-wise data."""
         from dolfinx.io import VTXWriter
 
@@ -169,16 +170,15 @@ class TestVTX:
         P = element("Discontinuous Lagrange", mesh.basix_cell(), 0, dtype=default_real_type)
 
         V = functionspace(mesh, P)
-        u = Function(V)
+        u = Function(V, name="A")
         u.interpolate(lambda x: 0.5 * x[0])
-        u.name = "A"
 
         filename = Path(tempdir, "v.bp")
         f = VTXWriter(mesh.comm, filename, [u])
         f.write(0)
         f.close()
 
-    def test_empty_rank_mesh(self, tempdir):
+    def test_empty_rank_mesh(self, tempdir) -> None:
         """Test VTXWriter on mesh where some ranks have no cells."""
         from dolfinx.io import VTXWriter
 
@@ -188,10 +188,10 @@ class TestVTX:
             element("Lagrange", cell_type.name, 1, shape=(2,), dtype=default_real_type)
         )
 
-        def partitioner(comm, nparts, local_graph, num_ghost_nodes):
+        def partitioner(comm, nparts, dual_graph, cell_weights, edge_weights, ghosting):
             """Leave cells on the current rank."""
             dest = np.full(len(cells), comm.rank, dtype=np.int32)
-            return adjacencylist(dest)._cpp_object
+            return adjacencylist(dest)
 
         if comm.rank == 0:
             cells = np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int64)
@@ -212,16 +212,15 @@ class TestVTX:
     @pytest.mark.parametrize("dim", [2, 3])
     @pytest.mark.parametrize("simplex", [True, False])
     @pytest.mark.parametrize("reuse", [True, False])
-    def test_vtx_reuse_mesh(self, tempdir, dim, simplex, reuse):
+    def test_vtx_reuse_mesh(self, tempdir, dim, simplex, reuse) -> None:
         """Test reusage of mesh by VTXWriter."""
         from dolfinx.io import VTXMeshPolicy, VTXWriter
 
         adios2 = import_adios2()
 
         mesh = generate_mesh(dim, simplex)
-        v = Function(functionspace(mesh, ("Lagrange", 1)))
+        v = Function(functionspace(mesh, ("Lagrange", 1)), name="v")
         filename = Path(tempdir, "v.bp")
-        v.name = "v"
         policy = VTXMeshPolicy.reuse if reuse else VTXMeshPolicy.update
 
         # Save three steps
@@ -233,7 +232,7 @@ class TestVTX:
         writer.write(2)
         writer.close()
 
-        reuse_variables = ["NumberOfEntities", "NumberOfNodes", "connectivity", "geometry", "types"]
+        reuse_variables = ["NumberOfCells", "NumberOfNodes", "connectivity", "geometry", "types"]
         target_all = 3  # For all other variables the step count is number of writes
         target_mesh = 1 if reuse else 3
         # For mesh variables the step count is 1 if reuse else number of writes
@@ -249,23 +248,25 @@ class TestVTX:
                 assert int(var["AvailableStepsCount"]) == target_all
         adios_file.close()
 
-    def test_dg_0_data(self, tempdir):
+    @pytest.mark.parametrize("dim", [2, 3])
+    @pytest.mark.parametrize("simplex", [True, False])
+    @pytest.mark.parametrize("dg0_first", [False, True])
+    def test_dg_0_data(self, tempdir, dim, simplex, dg0_first) -> None:
         """Test that we can mix DG-0 and other Lagrange functions."""
         from dolfinx.io import VTXWriter
 
         adios2 = import_adios2()
-        mesh = generate_mesh(2, False)
-        v = Function(functionspace(mesh, ("Lagrange", 2, (2,))))
-        filename = Path(tempdir, "v.bp")
-        v.name = "v"
+        mesh = generate_mesh(dim, simplex)
+        V = functionspace(mesh, ("Lagrange", 2, (2,)))
+        v = Function(V, name="v")
+        filename = Path(tempdir, f"v_{dim}_{simplex}_{dg0_first}.bp")
         v.interpolate(lambda x: (x[0], -x[1]))
 
-        q = Function(functionspace(mesh, ("DG", 0, (2,))))
-        q.name = "q"
+        q = Function(functionspace(mesh, ("DG", 0, (2,))), name="q")
         q.x.array[:] = np.arange(q.x.array.size, dtype=q.x.array.dtype)
 
         # Save three steps
-        writer = VTXWriter(mesh.comm, filename, [v, q])
+        writer = VTXWriter(mesh.comm, filename, [q, v] if dg0_first else [v, q])
         writer.write(0)
         v.interpolate(lambda x: (0.5 * x[0], x[1]))
         writer.write(1)
@@ -293,3 +294,15 @@ class TestVTX:
 
             cell_arrays = get_data_array_names(xml_cell_data)
             assert "q" in cell_arrays or ("q_imag" in cell_arrays and "q_real" in cell_arrays)
+
+            # Mesh is built from the Lagrange space (not DG0)
+            rank = mesh.comm.rank
+            imap = mesh.topology.index_map(mesh.topology.dim)
+            num_cells = imap.size_local + imap.num_ghosts
+            nodes_per_cell = V.dofmap.cell_dofs(0).size
+            connectivity = bpFile.read("connectivity", block_id=rank, step_selection=[0, 1])
+            assert connectivity.shape == (num_cells, nodes_per_cell + 1)
+            assert np.all(connectivity[:, 0] == nodes_per_cell)
+            geometry = bpFile.read("geometry", block_id=rank, step_selection=[0, 1])
+            num_nodes = V.dofmap.index_map.size_local + V.dofmap.index_map.num_ghosts
+            assert geometry.shape == (num_nodes, 3)

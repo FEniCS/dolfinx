@@ -1,15 +1,16 @@
-// Copyright (C) 2012-2020 Chris N. Richardson, Garth N. Wells and Michal Habera
+// Copyright (C) 2012-2026 Chris N. Richardson, Garth N. Wells and Michal Habera
 //
 // This file is part of DOLFINx (https://www.fenicsproject.org)
 //
 // SPDX-License-Identifier:    LGPL-3.0-or-later
+
+#ifdef HAS_HDF5
 
 #include "XDMFFile.h"
 #include "cells.h"
 #include "xdmf_function.h"
 #include "xdmf_mesh.h"
 #include "xdmf_utils.h"
-#include <H5Fpublic.h>
 #include <boost/lexical_cast.hpp>
 #include <dolfinx/common/log.h>
 #include <dolfinx/fem/Function.h>
@@ -20,14 +21,17 @@
 #include <dolfinx/mesh/MeshTags.h>
 #include <dolfinx/mesh/utils.h>
 #include <filesystem>
+#include <format>
 #include <pugixml.hpp>
+#include <stdexcept>
+#include <utility>
 
 using namespace dolfinx;
 using namespace dolfinx::io;
 
 //-----------------------------------------------------------------------------
 XDMFFile::XDMFFile(MPI_Comm comm, const std::filesystem::path& filename,
-                   const std::string& file_mode, Encoding encoding)
+                   std::string_view file_mode, Encoding encoding)
     : _comm(comm), _filename(filename), _file_mode(file_mode),
       _xml_doc(new pugi::xml_document), _encoding(encoding)
 {
@@ -35,24 +39,19 @@ XDMFFile::XDMFFile(MPI_Comm comm, const std::filesystem::path& filename,
   // we will have _hdf5_file and _xml_doc both pointing to a valid and
   // opened file handles.
 
+  // An ASCII file leaves _h5_id invalid, so no HDF5 file is closed on
+  // destruction
   if (_encoding == Encoding::HDF5)
   {
-    // See https://www.hdfgroup.org/hdf5-quest.html#gzero on zero for
-    // _hdf5_file_id(0)
-
     // Open HDF5 file
     const std::filesystem::path hdf5_filename
         = xdmf_utils::get_hdf5_filename(_filename);
-    const bool mpi_io = dolfinx::MPI::size(_comm.comm()) > 1 ? true : false;
-    _h5_id
-        = io::hdf5::open_file(_comm.comm(), hdf5_filename, file_mode, mpi_io);
+    const bool mpi_io = dolfinx::MPI::size(_comm.comm()) > 1;
+    _h5_id = io::hdf5::Handle(
+        io::hdf5::open_file(_comm.comm(), hdf5_filename, file_mode, mpi_io),
+        H5Fclose);
     assert(_h5_id > 0);
-    spdlog::info("Opened HDF5 file with id \"{}\"", _h5_id);
-  }
-  else
-  {
-    // HDF handle be -1 to avoid closing a HDF file on destruction
-    _h5_id = -1;
+    logger().info("Opened HDF5 file with id \"{}\"", hid_t(_h5_id));
   }
 
   if (_file_mode == "r")
@@ -72,7 +71,7 @@ XDMFFile::XDMFFile(MPI_Comm comm, const std::filesystem::path& filename,
   {
     if (_encoding == Encoding::ASCII and dolfinx::MPI::size(_comm.comm()) > 1)
     {
-      throw std::runtime_error(
+      throw std::invalid_argument(
           "ASCII encoding is not supported for writing files in parallel.");
     }
 
@@ -94,8 +93,9 @@ XDMFFile::XDMFFile(MPI_Comm comm, const std::filesystem::path& filename,
   {
     if (_encoding == Encoding::ASCII and dolfinx::MPI::size(_comm.comm()) > 1)
     {
-      throw std::runtime_error("ASCII encoding is not supported for appending "
-                               "to files in parallel.");
+      throw std::invalid_argument(
+          "ASCII encoding is not supported for appending "
+          "to files in parallel.");
     }
 
     if (std::filesystem::exists(_filename))
@@ -131,21 +131,26 @@ XDMFFile::XDMFFile(MPI_Comm comm, const std::filesystem::path& filename,
   }
 }
 //-----------------------------------------------------------------------------
-XDMFFile::~XDMFFile() { close(); }
+XDMFFile::XDMFFile(XDMFFile&& file) noexcept = default;
+//-----------------------------------------------------------------------------
+XDMFFile::~XDMFFile() = default;
+//-----------------------------------------------------------------------------
+XDMFFile& XDMFFile::operator=(XDMFFile&& file) noexcept = default;
 //-----------------------------------------------------------------------------
 void XDMFFile::close()
 {
-  if (_h5_id > 0)
-    io::hdf5::close_file(_h5_id);
-  _h5_id = -1;
+  // Closes before giving up ownership, so that a failure leaves the
+  // identifier with the handle rather than leaking it
+  _h5_id.close();
 }
 //-----------------------------------------------------------------------------
 template <std::floating_point U>
-void XDMFFile::write_mesh(const mesh::Mesh<U>& mesh, const std::string& xpath)
+void XDMFFile::write_mesh(const mesh::Mesh<U>& mesh, std::string_view xpath)
 {
-  pugi::xml_node node = _xml_doc->select_node(xpath.c_str()).node();
+  pugi::xml_node node
+      = _xml_doc->select_node(std::string(xpath).c_str()).node();
   if (!node)
-    throw std::runtime_error("XML node '" + xpath + "' not found.");
+    throw std::out_of_range(std::format("XML node '{}' not found.", xpath));
 
   // Add the mesh Grid to the domain
   xdmf_mesh::add_mesh(_comm.comm(), node, _h5_id, mesh, mesh.name);
@@ -155,26 +160,25 @@ void XDMFFile::write_mesh(const mesh::Mesh<U>& mesh, const std::string& xpath)
     _xml_doc->save_file(_filename.c_str(), "  ");
 }
 /// @cond
-template void XDMFFile::write_mesh(const mesh::Mesh<double>&,
-                                   const std::string&);
-template void XDMFFile::write_mesh(const mesh::Mesh<float>&,
-                                   const std::string&);
+template void XDMFFile::write_mesh(const mesh::Mesh<double>&, std::string_view);
+template void XDMFFile::write_mesh(const mesh::Mesh<float>&, std::string_view);
 /// @endcond
 //-----------------------------------------------------------------------------
 void XDMFFile::write_geometry(const mesh::Geometry<double>& geometry,
-                              const std::string& name, const std::string& xpath)
+                              std::string_view name, std::string_view xpath)
 {
-  pugi::xml_node node = _xml_doc->select_node(xpath.c_str()).node();
+  pugi::xml_node node
+      = _xml_doc->select_node(std::string(xpath).c_str()).node();
   if (!node)
-    throw std::runtime_error("XML node '" + xpath + "' not found.");
+    throw std::out_of_range(std::format("XML node '{}' not found.", xpath));
 
   // Prepare a Grid for Geometry only
   pugi::xml_node grid_node = node.append_child("Grid");
   assert(grid_node);
-  grid_node.append_attribute("Name") = name.c_str();
+  grid_node.append_attribute("Name") = std::string(name).c_str();
   grid_node.append_attribute("GridType") = "Uniform";
 
-  const std::string path_prefix = "/Geometry/" + name;
+  const std::string path_prefix = std::format("/Geometry/{}", name);
   xdmf_mesh::add_geometry_data(_comm.comm(), grid_node, _h5_id, path_prefix,
                                geometry);
 
@@ -183,67 +187,78 @@ void XDMFFile::write_geometry(const mesh::Geometry<double>& geometry,
     _xml_doc->save_file(_filename.c_str(), "  ");
 }
 //-----------------------------------------------------------------------------
-mesh::Mesh<double>
-XDMFFile::read_mesh(const fem::CoordinateElement<double>& element,
-                    mesh::GhostMode mode, const std::string& name,
-                    const std::string& xpath,
-                    std::optional<std::int32_t> max_facet_to_cell_links) const
+mesh::Mesh<double> XDMFFile::read_mesh(
+    const fem::CoordinateElement<double>& element, mesh::GhostMode mode,
+    std::string_view name, std::string_view xpath,
+    std::optional<std::int32_t> max_facet_to_cell_links, int num_threads) const
 {
   // Read mesh data
   auto [cells, cshape] = XDMFFile::read_topology_data(name, xpath);
   auto [x, xshape] = XDMFFile::read_geometry_data(name, xpath);
 
   // Create mesh
+  // TODO: figure out how to include cell weight data with XDMFFile
   const std::vector<double>& _x = std::get<std::vector<double>>(x);
   mesh::Mesh<double> mesh = mesh::create_mesh(
-      _comm.comm(), cells, element, _x, xshape, mode, max_facet_to_cell_links);
+      _comm.comm(), _comm.comm(), cells, {element}, _comm.comm(), _x, xshape,
+      dolfinx::graph::Partitioner{}, mode, max_facet_to_cell_links,
+      num_threads);
+
   mesh.name = name;
   return mesh;
 }
 //-----------------------------------------------------------------------------
 std::pair<std::vector<std::int64_t>, std::array<std::size_t, 2>>
-XDMFFile::read_topology_data(const std::string& name,
-                             const std::string& xpath) const
+XDMFFile::read_topology_data(std::string_view name,
+                             std::string_view xpath) const
 {
-  pugi::xml_node node = _xml_doc->select_node(xpath.c_str()).node();
+  pugi::xml_node node
+      = _xml_doc->select_node(std::string(xpath).c_str()).node();
   if (!node)
-    throw std::runtime_error("XML node '" + xpath + "' not found.");
+    throw std::out_of_range(std::format("XML node '{}' not found.", xpath));
 
   pugi::xml_node grid_node
-      = node.select_node(("Grid[@Name='" + name + "']").c_str()).node();
+      = node.select_node(std::format("Grid[@Name='{}']", name).c_str()).node();
   if (!grid_node)
-    throw std::runtime_error("<Grid> with name '" + name + "' not found.");
+  {
+    throw std::out_of_range(
+        std::format("<Grid> with name '{}' not found.", name));
+  }
 
-  spdlog::info("Read topology data \"{}\" at {}", name, xpath);
+  logger().info("Read topology data \"{}\" at {}", name, xpath);
   return xdmf_mesh::read_topology_data(_comm.comm(), _h5_id, grid_node);
 }
 //-----------------------------------------------------------------------------
 std::pair<std::variant<std::vector<float>, std::vector<double>>,
           std::array<std::size_t, 2>>
-XDMFFile::read_geometry_data(const std::string& name,
-                             const std::string& xpath) const
+XDMFFile::read_geometry_data(std::string_view name,
+                             std::string_view xpath) const
 {
-  pugi::xml_node node = _xml_doc->select_node(xpath.c_str()).node();
+  pugi::xml_node node
+      = _xml_doc->select_node(std::string(xpath).c_str()).node();
   if (!node)
-    throw std::runtime_error("XML node '" + xpath + "' not found.");
+    throw std::out_of_range(std::format("XML node '{}' not found.", xpath));
 
   pugi::xml_node grid_node
-      = node.select_node(("Grid[@Name='" + name + "']").c_str()).node();
+      = node.select_node(std::format("Grid[@Name='{}']", name).c_str()).node();
   if (!grid_node)
-    throw std::runtime_error("<Grid> with name '" + name + "' not found.");
+  {
+    throw std::out_of_range(
+        std::format("<Grid> with name '{}' not found.", name));
+  }
 
-  spdlog::info("Read geometry data \"{}\" at {}", name, xpath);
+  logger().info("Read geometry data \"{}\" at {}", name, xpath);
   return xdmf_mesh::read_geometry_data(_comm.comm(), _h5_id, grid_node);
 }
 //-----------------------------------------------------------------------------
 template <dolfinx::scalar T, std::floating_point U>
 void XDMFFile::write_function(const fem::Function<T, U>& u, double t,
-                              std::string mesh_xpath)
+                              std::string_view mesh_xpath)
 {
   assert(_xml_doc);
 
-  std::string timegrid_xpath
-      = "/Xdmf/Domain/Grid[@GridType='Collection'][@Name='" + u.name + "']";
+  std::string timegrid_xpath = std::format(
+      "/Xdmf/Domain/Grid[@GridType='Collection'][@Name='{}']", u.name);
   pugi::xml_node timegrid_node
       = _xml_doc->select_node(timegrid_xpath.c_str()).node();
 
@@ -263,15 +278,16 @@ void XDMFFile::write_function(const fem::Function<T, U>& u, double t,
   grid_node.append_attribute("Name") = u.name.c_str();
   grid_node.append_attribute("GridType") = "Uniform";
 
-  pugi::xml_node mesh_node = _xml_doc->select_node(mesh_xpath.c_str()).node();
+  pugi::xml_node mesh_node
+      = _xml_doc->select_node(std::string(mesh_xpath).c_str()).node();
   if (!mesh_node)
   {
-    spdlog::warn("No mesh found at '{}'. Write mesh before function!",
-                 mesh_xpath);
+    logger().warn("No mesh found at '{}'. Write mesh before function!",
+                  mesh_xpath);
   }
 
-  const std::string ref_path
-      = "xpointer(" + mesh_xpath + "/*[self::Topology or self::Geometry])";
+  const std::string ref_path = std::format(
+      "xpointer({}/*[self::Topology or self::Geometry])", mesh_xpath);
 
   pugi::xml_node topo_geo_ref = grid_node.append_child("xi:include");
   topo_geo_ref.append_attribute("xpointer") = ref_path.c_str();
@@ -293,38 +309,39 @@ void XDMFFile::write_function(const fem::Function<T, U>& u, double t,
 // Instantiation for different types
 /// @cond
 template void XDMFFile::write_function(const fem::Function<float, float>&,
-                                       double, std::string);
+                                       double, std::string_view);
 template void XDMFFile::write_function(const fem::Function<double, double>&,
-                                       double, std::string);
+                                       double, std::string_view);
 template void
 XDMFFile::write_function(const fem::Function<std::complex<float>, float>&,
-                         double, std::string);
+                         double, std::string_view);
 template void
 XDMFFile::write_function(const fem::Function<std::complex<double>, double>&,
-                         double, std::string);
+                         double, std::string_view);
 /// @endcond
 //-----------------------------------------------------------------------------
 template <std::floating_point T>
 void XDMFFile::write_meshtags(const mesh::MeshTags<std::int32_t>& meshtags,
                               const mesh::Geometry<T>& x,
-                              const std::string& geometry_xpath,
-                              const std::string& xpath)
+                              std::string_view geometry_xpath,
+                              std::string_view xpath)
 {
-  pugi::xml_node node = _xml_doc->select_node(xpath.c_str()).node();
+  pugi::xml_node node
+      = _xml_doc->select_node(std::string(xpath).c_str()).node();
   if (!node)
-    throw std::runtime_error("XML node '" + xpath + "' not found.");
+    throw std::out_of_range(std::format("XML node '{}' not found.", xpath));
 
   pugi::xml_node grid_node = node.append_child("Grid");
   assert(grid_node);
-  grid_node.append_attribute("Name") = meshtags.name.c_str();
+  grid_node.append_attribute("Name") = meshtags.name().c_str();
   grid_node.append_attribute("GridType") = "Uniform";
 
-  const std::string geo_ref_path = "xpointer(" + geometry_xpath + ")";
+  const std::string geo_ref_path = std::format("xpointer({})", geometry_xpath);
   pugi::xml_node geo_ref_node = grid_node.append_child("xi:include");
   geo_ref_node.append_attribute("xpointer") = geo_ref_path.c_str();
   assert(geo_ref_node);
   xdmf_mesh::add_meshtags(_comm.comm(), meshtags, x, grid_node, _h5_id,
-                          meshtags.name);
+                          meshtags.name());
 
   // Save XML file (on process 0 only)
   if (MPI::rank(_comm.comm()) == 0)
@@ -335,25 +352,29 @@ void XDMFFile::write_meshtags(const mesh::MeshTags<std::int32_t>& meshtags,
 /// @cond
 template void XDMFFile::write_meshtags(const mesh::MeshTags<std::int32_t>&,
                                        const mesh::Geometry<float>& x,
-                                       const std::string&, const std::string&);
+                                       std::string_view, std::string_view);
 template void XDMFFile::write_meshtags(const mesh::MeshTags<std::int32_t>&,
                                        const mesh::Geometry<double>& x,
-                                       const std::string&, const std::string&);
+                                       std::string_view, std::string_view);
 /// @endcond
 //-----------------------------------------------------------------------------
 mesh::MeshTags<std::int32_t>
-XDMFFile::read_meshtags(const mesh::Mesh<double>& mesh, const std::string& name,
-                        std::optional<std::string> attribute_name,
-                        const std::string& xpath)
+XDMFFile::read_meshtags(const mesh::Mesh<double>& mesh, std::string_view name,
+                        std::optional<std::string_view> attribute_name,
+                        std::string_view xpath) const
 {
-  spdlog::info("XDMF read meshtags ({})", name);
-  pugi::xml_node node = _xml_doc->select_node(xpath.c_str()).node();
+  logger().info("XDMF read meshtags ({})", name);
+  pugi::xml_node node
+      = _xml_doc->select_node(std::string(xpath).c_str()).node();
   if (!node)
-    throw std::runtime_error("XML node '" + xpath + "' not found.");
+    throw std::out_of_range(std::format("XML node '{}' not found.", xpath));
   pugi::xml_node grid_node
-      = node.select_node(("Grid[@Name='" + name + "']").c_str()).node();
+      = node.select_node(std::format("Grid[@Name='{}']", name).c_str()).node();
   if (!grid_node)
-    throw std::runtime_error("<Grid> with name '" + name + "' not found.");
+  {
+    throw std::out_of_range(
+        std::format("<Grid> with name '{}' not found.", name));
+  }
 
   const auto [entities, eshape] = read_topology_data(name, xpath);
 
@@ -367,8 +388,8 @@ XDMFFile::read_meshtags(const mesh::Mesh<double>& mesh, const std::string& name,
         { return n.attribute("Name").value() == attr_name; });
     if (!attribute_node)
     {
-      throw std::runtime_error("Attribute with name '" + *attribute_name
-                               + "' not found.");
+      throw std::out_of_range(
+          std::format("Attribute with name '{}' not found.", *attribute_name));
     }
     else
       values_data_node = attribute_node.child("DataItem");
@@ -394,7 +415,7 @@ XDMFFile::read_meshtags(const mesh::Mesh<double>& mesh, const std::string& name,
           mesh.geometry().dofmaps().front(), mesh::cell_dim(cell_type),
           entities_span, values);
 
-  spdlog::info("XDMF create meshtags");
+  logger().info("XDMF create meshtags");
   std::size_t num_vertices_per_entity = mesh::cell_num_entities(
       mesh::cell_entity_type(mesh.topology()->cell_type(),
                              mesh::cell_dim(cell_type), 0),
@@ -404,22 +425,27 @@ XDMFFile::read_meshtags(const mesh::Mesh<double>& mesh, const std::string& name,
                                       num_vertices_per_entity);
   mesh::MeshTags meshtags = mesh::create_meshtags(
       mesh.topology(), mesh::cell_dim(cell_type), entities_adj,
-      std::span<const std::int32_t>(entities_values.second));
-  meshtags.name = name;
+      std::span<const std::int32_t>(entities_values.second), std::string(name));
 
   return meshtags;
 }
 //-----------------------------------------------------------------------------
 std::pair<mesh::CellType, int>
-XDMFFile::read_cell_type(const std::string& grid_name, const std::string& xpath)
+XDMFFile::read_cell_type(std::string_view grid_name,
+                         std::string_view xpath) const
 {
-  pugi::xml_node node = _xml_doc->select_node(xpath.c_str()).node();
+  pugi::xml_node node
+      = _xml_doc->select_node(std::string(xpath).c_str()).node();
   if (!node)
-    throw std::runtime_error("XML node '" + xpath + "' not found.");
+    throw std::out_of_range(std::format("XML node '{}' not found.", xpath));
   pugi::xml_node grid_node
-      = node.select_node(("Grid[@Name='" + grid_name + "']").c_str()).node();
+      = node.select_node(std::format("Grid[@Name='{}']", grid_name).c_str())
+            .node();
   if (!grid_node)
-    throw std::runtime_error("<Grid> with name '" + grid_name + "' not found.");
+  {
+    throw std::out_of_range(
+        std::format("<Grid> with name '{}' not found.", grid_name));
+  }
 
   // Get topology node
   pugi::xml_node topology_node = grid_node.child("Topology");
@@ -435,35 +461,39 @@ XDMFFile::read_cell_type(const std::string& grid_name, const std::string& xpath)
   return {cell_type, cell_type_str.second};
 }
 //-----------------------------------------------------------------------------
-void XDMFFile::write_information(const std::string& name,
-                                 const std::string& value,
-                                 const std::string& xpath)
+void XDMFFile::write_information(std::string_view name, std::string_view value,
+                                 std::string_view xpath)
 {
-  pugi::xml_node node = _xml_doc->select_node(xpath.c_str()).node();
+  pugi::xml_node node
+      = _xml_doc->select_node(std::string(xpath).c_str()).node();
   if (!node)
-    throw std::runtime_error("XML node '" + xpath + "' not found.");
+    throw std::out_of_range(std::format("XML node '{}' not found.", xpath));
 
   pugi::xml_node info_node = node.append_child("Information");
   assert(info_node);
-  info_node.append_attribute("Name") = name.c_str();
-  info_node.append_attribute("Value") = value.c_str();
+  info_node.append_attribute("Name") = std::string(name).c_str();
+  info_node.append_attribute("Value") = std::string(value).c_str();
 
   // Save XML file (on process 0 only)
   if (MPI::rank(_comm.comm()) == 0)
     _xml_doc->save_file(_filename.c_str(), "  ");
 }
 //-----------------------------------------------------------------------------
-std::string XDMFFile::read_information(const std::string& name,
-                                       const std::string& xpath)
+std::string XDMFFile::read_information(std::string_view name,
+                                       std::string_view xpath) const
 {
-  pugi::xml_node node = _xml_doc->select_node(xpath.c_str()).node();
+  pugi::xml_node node
+      = _xml_doc->select_node(std::string(xpath).c_str()).node();
   if (!node)
-    throw std::runtime_error("XML node '" + xpath + "' not found.");
+    throw std::out_of_range(std::format("XML node '{}' not found.", xpath));
   pugi::xml_node info_node
-      = node.select_node(("Information[@Name='" + name + "']").c_str()).node();
+      = node.select_node(std::format("Information[@Name='{}']", name).c_str())
+            .node();
   if (!info_node)
-    throw std::runtime_error("<Information> with name '" + name
-                             + "' not found.");
+  {
+    throw std::out_of_range(
+        std::format("<Information> with name '{}' not found.", name));
+  }
 
   // Read data and trim any leading/trailing whitespace
   std::string value_str = info_node.attribute("Value").as_string();
@@ -473,8 +503,11 @@ std::string XDMFFile::read_information(const std::string& name,
 void XDMFFile::flush()
 {
   // _xml_doc already flushed after every write
-  H5Fflush(_h5_id, H5F_SCOPE_GLOBAL);
+  if (_h5_id > 0)
+    io::hdf5::flush_file(_h5_id);
 }
 //-----------------------------------------------------------------------------
 MPI_Comm XDMFFile::comm() const { return _comm.comm(); }
 //-----------------------------------------------------------------------------
+
+#endif

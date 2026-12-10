@@ -1,4 +1,4 @@
-// Copyright (C) 2021-2023 Jørgen S. Dokken and Garth N. Wells
+// Copyright (C) 2021-2026 Jørgen S. Dokken, Garth N. Wells and Paul T. Kühner
 //
 // This file is part of DOLFINX (https://www.fenicsproject.org)
 //
@@ -16,9 +16,11 @@
 #include <complex>
 #include <concepts>
 #include <dolfinx/common/IndexMap.h>
+#include <dolfinx/common/log.h>
 #include <dolfinx/fem/DofMap.h>
 #include <dolfinx/fem/FiniteElement.h>
 #include <dolfinx/fem/Function.h>
+#include <dolfinx/fem/FunctionSpace.h>
 #include <dolfinx/mesh/Geometry.h>
 #include <dolfinx/mesh/Mesh.h>
 #include <filesystem>
@@ -65,20 +67,20 @@ protected:
   ADIOS2Writer(MPI_Comm comm, const std::filesystem::path& filename,
                std::string tag, std::string engine);
 
+  // Copy constructor (deleted)
+  ADIOS2Writer(const ADIOS2Writer&) = delete;
+
   /// @brief Move constructor
   ADIOS2Writer(ADIOS2Writer&& writer) = default;
-
-  /// @brief Copy constructor
-  ADIOS2Writer(const ADIOS2Writer&) = delete;
 
   /// @brief Destructor
   ~ADIOS2Writer();
 
+  // Copy assignment (deleted)
+  ADIOS2Writer& operator=(const ADIOS2Writer&) = delete;
+
   /// @brief Move assignment
   ADIOS2Writer& operator=(ADIOS2Writer&& writer) = default;
-
-  // Copy assignment
-  ADIOS2Writer& operator=(const ADIOS2Writer&) = delete;
 
 public:
   /// @brief  Close the file
@@ -147,7 +149,7 @@ extract_common_mesh(const typename adios2_writer::U<T>& u)
         {
           if (mesh != u->function_space()->mesh())
           {
-            throw std::runtime_error(
+            throw std::invalid_argument(
                 "ADIOS2Writer only supports functions sharing the same mesh");
           }
         },
@@ -164,8 +166,8 @@ namespace impl_vtx
 {
 /// Create VTK xml scheme to be interpreted by the VTX reader
 /// https://adios2.readthedocs.io/en/latest/ecosystem/visualization.html#saving-the-vtk-xml-data-model
-std::stringstream create_vtk_schema(const std::vector<std::string>& point_data,
-                                    const std::vector<std::string>& cell_data);
+std::string create_vtk_schema(const std::vector<std::string>& point_data,
+                              const std::vector<std::string>& cell_data);
 
 /// Extract name of functions and split into real and imaginary component
 template <std::floating_point T>
@@ -206,7 +208,7 @@ extract_function_names(const typename adios2_writer::U<T>& u)
     std::ranges::sort(sorted);
     if (std::ranges::unique(sorted).begin() != sorted.end())
     {
-      throw std::runtime_error(
+      throw std::invalid_argument(
           "Function names in VTX output need to be unique.");
     }
   }
@@ -260,7 +262,7 @@ void vtx_write_data(adios2::IO& io, adios2::Engine& engine,
 
     adios2::Variable output = impl_adios2::define_variable<T>(
         io, u.name, {}, {}, {num_dofs, num_comp});
-    spdlog::debug("Output data size={}", data.size());
+    logger().debug("Output data size={}", data.size());
     engine.Put(output, data.data(), adios2::Mode::Sync);
   }
   else
@@ -304,7 +306,7 @@ void vtx_write_mesh(adios2::IO& io, adios2::Engine& engine,
   std::uint32_t num_vertices = x_map->size_local() + x_map->num_ghosts();
   adios2::Variable local_geometry = impl_adios2::define_variable<T>(
       io, "geometry", {}, {}, {num_vertices, 3});
-  spdlog::debug("Put local_geometry: {}x3", num_vertices);
+  logger().debug("Put local_geometry: {}x3", num_vertices);
   engine.Put(local_geometry, geometry.x().data());
 
   // Put number of nodes. The mesh data is written with local indices,
@@ -317,16 +319,15 @@ void vtx_write_mesh(adios2::IO& io, adios2::Engine& engine,
       geometry.dofmaps().front(), topology->cell_type());
 
   // Add cell metadata
-  int tdim = topology->dim();
   adios2::Variable cell_var = impl_adios2::define_variable<std::uint32_t>(
       io, "NumberOfCells", {adios2::LocalValueDim});
   engine.Put<std::uint32_t>(cell_var, shape[0]);
-  spdlog::debug("Put local_cells: {}", shape[0]);
+  logger().debug("Put local_cells: {}", shape[0]);
 
   adios2::Variable celltype_var
       = impl_adios2::define_variable<std::uint32_t>(io, "types");
   engine.Put<std::uint32_t>(
-      celltype_var, cells::get_vtk_cell_type(topology->cell_type(), tdim));
+      celltype_var, cells::get_vtk_cell_type(topology->cell_type(), shape[1]));
 
   // Pack mesh 'nodes'. Output is written as [N0, v0_0,...., v0_N0, N1,
   // v1_0,...., v1_N1,....], where N is the number of cell nodes and v0,
@@ -342,19 +343,19 @@ void vtx_write_mesh(adios2::IO& io, adios2::Engine& engine,
   // Put topology (nodes)
   adios2::Variable local_topology = impl_adios2::define_variable<std::int64_t>(
       io, "connectivity", {}, {}, {shape[0], shape[1] + 1});
-  spdlog::debug("Put local_topology: {}x{}", shape[0], shape[1] + 1);
+  logger().debug("Put local_topology: {}x{}", shape[0], shape[1] + 1);
 
   engine.Put(local_topology, cells.data());
 
   // Vertex global ids and ghost markers
   adios2::Variable orig_id = impl_adios2::define_variable<std::int64_t>(
-      io, "vtkOriginalPointIds", {}, {}, {num_vertices});
+      io, "vtkOriginalPointIds", {}, {}, {num_vertices, 1});
   engine.Put(orig_id, geometry.input_global_indices().data());
 
   std::vector<std::uint8_t> x_ghost(num_vertices, 0);
   std::fill(std::next(x_ghost.begin(), x_map->size_local()), x_ghost.end(), 1);
   adios2::Variable ghost = impl_adios2::define_variable<std::uint8_t>(
-      io, "vtkGhostType", {}, {}, {x_ghost.size()});
+      io, "vtkGhostType", {}, {}, {x_ghost.size(), 1});
   engine.Put(ghost, x_ghost.data());
   engine.PerformPuts();
 }
@@ -375,13 +376,12 @@ vtx_write_mesh_from_space(adios2::IO& io, adios2::Engine& engine,
   assert(mesh);
   auto topology = mesh->topology();
   assert(topology);
-  int tdim = topology->dim();
 
   // Get a VTK mesh with points at the 'nodes'
   auto [x, xshape, x_id, x_ghost, vtk, vtkshape] = io::vtk_mesh_from_space(V);
 
-  spdlog::debug("x={}, xshape={}x{}, x_id={}, x_ghost={}", x.size(), xshape[0],
-                xshape[1], x_id.size(), x_ghost.size());
+  logger().debug("x={}, xshape={}x{}, x_id={}, x_ghost={}", x.size(), xshape[0],
+                 xshape[1], x_id.size(), x_ghost.size());
 
   std::uint32_t num_dofs = xshape[0];
 
@@ -389,7 +389,7 @@ vtx_write_mesh_from_space(adios2::IO& io, adios2::Engine& engine,
   // v1_0,...., v1_N1,....], where N is the number of cell nodes and v0,
   // etc, is the node index.
 
-  spdlog::debug("Create cells: [{}x{}]", vtkshape[0], vtkshape[1]);
+  logger().debug("Create cells: [{}x{}]", vtkshape[0], vtkshape[1]);
 
   // Create vector, setting all entries to nodes per cell (vtk.shape(1))
   std::vector<std::int64_t> cells(vtkshape[0] * (vtkshape[1] + 1), vtkshape[1]);
@@ -413,15 +413,15 @@ vtx_write_mesh_from_space(adios2::IO& io, adios2::Engine& engine,
   adios2::Variable vertices = impl_adios2::define_variable<std::uint32_t>(
       io, "NumberOfNodes", {adios2::LocalValueDim});
   adios2::Variable elements = impl_adios2::define_variable<std::uint32_t>(
-      io, "NumberOfEntities", {adios2::LocalValueDim});
+      io, "NumberOfCells", {adios2::LocalValueDim});
 
   // Write mesh information to file
-  spdlog::debug("vertices={}, elements={}, local_geom={}, local_cells={}",
-                num_dofs, vtkshape[0], x.size(), cells.size());
+  logger().debug("vertices={}, elements={}, local_geom={}, local_cells={}",
+                 num_dofs, vtkshape[0], x.size(), cells.size());
   engine.Put<std::uint32_t>(vertices, num_dofs);
   engine.Put<std::uint32_t>(elements, vtkshape[0]);
   engine.Put<std::uint32_t>(
-      cell_type, cells::get_vtk_cell_type(topology->cell_type(), tdim));
+      cell_type, cells::get_vtk_cell_type(topology->cell_type(), vtkshape[1]));
   engine.Put(local_geometry, x.data());
   engine.Put(local_topology, cells.data());
 
@@ -470,11 +470,10 @@ public:
             std::shared_ptr<const mesh::Mesh<T>> mesh,
             std::string engine = "BPFile")
       : ADIOS2Writer(comm, filename, "VTX mesh writer", engine), _mesh(mesh),
-        _mesh_reuse_policy(VTXMeshPolicy::update),
-        _has_piecewise_constant(false)
+        _mesh_reuse_policy(VTXMeshPolicy::update)
   {
     // Define VTK scheme attribute for mesh
-    std::string vtk_scheme = impl_vtx::create_vtk_schema({}, {}).str();
+    std::string vtk_scheme = impl_vtx::create_vtk_schema({}, {});
     impl_adios2::define_attribute<std::string>(*_io, "vtk.xml", vtk_scheme);
   }
 
@@ -498,42 +497,29 @@ public:
             VTXMeshPolicy mesh_policy = VTXMeshPolicy::update)
       : ADIOS2Writer(comm, filename, "VTX function writer", engine),
         _mesh(impl_adios2::extract_common_mesh<T>(u)), _u(u),
-        _mesh_reuse_policy(mesh_policy), _has_piecewise_constant(false)
+        _mesh_reuse_policy(mesh_policy)
   {
     if (u.empty())
-      throw std::runtime_error("VTXWriter fem::Function list is empty.");
+      throw std::invalid_argument("VTXWriter fem::Function list is empty.");
 
-    // Extract space from first function
-    auto V0 = std::visit([](auto& u) { return u->function_space().get(); },
-                         u.front());
-    assert(V0);
-
-    // Replace first function space if it is a space for piecewise constants
-    bool has_V0_changed = false;
+    _V0 = std::visit([](auto& u) { return u->function_space(); }, u.front());
     for (auto& v : u)
     {
-      std::visit(
-          [&V0, &has_V0_changed](auto& u)
-          {
-            auto V = u->function_space().get();
-            assert(V);
-            if (!impl::is_cellwise(*V->element()))
-            {
-              V0 = V;
-              has_V0_changed = true;
-            }
-          },
-          v);
-      if (has_V0_changed)
+      auto V = std::visit([](auto& u) { return u->function_space(); }, v);
+      assert(V);
+      if (!impl::is_cellwise(*V->element()))
+      {
+        _V0 = std::move(V);
         break;
+      }
     }
-    auto element0 = V0->element().get();
+    auto element0 = _V0->element().get();
     assert(element0);
 
     // Check if function is mixed
     if (element0->is_mixed())
     {
-      throw std::runtime_error(
+      throw std::invalid_argument(
           "Mixed functions are not supported by VTXWriter.");
     }
 
@@ -542,7 +528,7 @@ public:
     // Check that element is Lagrange
     if (!element0->interpolation_ident())
     {
-      throw std::runtime_error(
+      throw std::invalid_argument(
           "Only (discontinuous) Lagrange functions are "
           "supported. Interpolate Functions before output.");
     }
@@ -551,20 +537,20 @@ public:
     for (auto& v : _u)
     {
       std::visit(
-          [V0, this](auto& u)
+          [this](auto& u)
           {
             auto element = u->function_space()->element();
             assert(element);
             bool is_piecewise_constant = impl::is_cellwise(*element);
-            _has_piecewise_constant
-                = _has_piecewise_constant || is_piecewise_constant;
-            if (*element != *V0->element().get() and !is_piecewise_constant)
+            if (!impl::same_base_element(*element, *_V0->element().get())
+                and !is_piecewise_constant)
             {
-              throw std::runtime_error("All functions in VTXWriter must have "
-                                       "the same element type.");
+              throw std::invalid_argument(
+                  "All functions in VTXWriter must have "
+                  "the same element type.");
             }
 #ifndef NDEBUG
-            auto dmap0 = V0->dofmap()->map();
+            auto dmap0 = _V0->dofmap()->map();
             auto dmap = u->function_space()->dofmap()->map();
             if ((dmap0.size() != dmap.size()
                  or !std::equal(dmap0.data_handle(),
@@ -572,7 +558,7 @@ public:
                                 dmap.data_handle()))
                 and !is_piecewise_constant)
             {
-              throw std::runtime_error(
+              throw std::invalid_argument(
                   "All functions must have the same dofmap for VTXWriter.");
             }
 #endif
@@ -583,7 +569,7 @@ public:
     // Define VTK scheme attribute for set of functions
     auto [names, dg0_names] = impl_vtx::extract_function_names<T>(u);
     std::string vtk_scheme;
-    vtk_scheme = impl_vtx::create_vtk_schema(names, dg0_names).str();
+    vtk_scheme = impl_vtx::create_vtk_schema(names, dg0_names);
 
     impl_adios2::define_attribute<std::string>(*_io, "vtk.xml", vtk_scheme);
   }
@@ -609,7 +595,7 @@ public:
   {
   }
 
-  // Copy constructor
+  // Copy constructor (deleted)
   VTXWriter(const VTXWriter&) = delete;
 
   /// @brief Move constructor
@@ -618,11 +604,11 @@ public:
   /// @brief Destructor
   ~VTXWriter() = default;
 
+  // Copy assignment (deleted)
+  VTXWriter& operator=(const VTXWriter&) = delete;
+
   /// @brief Move assignment
   VTXWriter& operator=(VTXWriter&&) = default;
-
-  // Copy assignment
-  VTXWriter& operator=(const VTXWriter&) = delete;
 
   /// @brief Write data with a given time stamp.
   /// @param[in] t Time stamp to associate with output.
@@ -632,53 +618,43 @@ public:
     adios2::Variable var_step
         = impl_adios2::define_variable<double>(*_io, "step");
 
-    spdlog::debug("ADIOS2: step");
+    logger().debug("ADIOS2: step");
     assert(_engine);
     _engine->BeginStep();
     _engine->template Put<double>(var_step, t);
 
-    // If we have no non-constant functions write the mesh to file
-    auto [names, dg0_names] = impl_vtx::extract_function_names<T>(_u);
-    if ((names.size() == 0) or _u.empty())
+    if (!_V0 or impl::is_cellwise(*_V0->element()))
     {
-      spdlog::debug("ADIOS2: write_mesh");
+      // Mesh-only output, or all functions cellwise constant
+      logger().debug("ADIOS2: write_mesh");
       impl_vtx::vtx_write_mesh(*_io, *_engine, *_mesh);
+    }
+    else if (_mesh_reuse_policy == VTXMeshPolicy::update
+             or !(_io->template InquireVariable<std::int64_t>("connectivity")))
+    {
+      // One mesh for all non-constant functions, which share an element
+      logger().debug("ADIOS2: write_mesh_from_space");
+      std::tie(_x_id, _x_ghost)
+          = impl_vtx::vtx_write_mesh_from_space(*_io, *_engine, *_V0);
     }
     else
     {
-      if (_mesh_reuse_policy == VTXMeshPolicy::update
-          or !(_io->template InquireVariable<std::int64_t>("connectivity")))
-      {
-        // Write a single mesh for functions as they share finite
-        // element
-        std::tie(_x_id, _x_ghost) = std::visit(
-            [&](auto& u)
-            {
-              spdlog::debug("ADIOS2: write_mesh_from_space");
-              return impl_vtx::vtx_write_mesh_from_space(*_io, *_engine,
-                                                         *u->function_space());
-            },
-            _u[0]);
-      }
-      else
-      {
-        // Node global ids
-        adios2::Variable orig_id = impl_adios2::define_variable<std::int64_t>(
-            *_io, "vtkOriginalPointIds", {}, {}, {_x_id.size()});
-        _engine->Put(orig_id, _x_id.data());
-        adios2::Variable ghost = impl_adios2::define_variable<std::uint8_t>(
-            *_io, "vtkGhostType", {}, {}, {_x_ghost.size()});
-        _engine->Put(ghost, _x_ghost.data());
-        _engine->PerformPuts();
-      }
+      // Node global ids
+      adios2::Variable orig_id = impl_adios2::define_variable<std::int64_t>(
+          *_io, "vtkOriginalPointIds", {}, {}, {_x_id.size(), 1});
+      _engine->Put(orig_id, _x_id.data());
+      adios2::Variable ghost = impl_adios2::define_variable<std::uint8_t>(
+          *_io, "vtkGhostType", {}, {}, {_x_ghost.size(), 1});
+      _engine->Put(ghost, _x_ghost.data());
+      _engine->PerformPuts();
     }
 
-    spdlog::debug("Write function data");
+    logger().debug("Write function data");
     // Write function data for each function to file
     for (auto& v : _u)
     {
-      std::visit([&](auto& u) { impl_vtx::vtx_write_data(*_io, *_engine, *u); },
-                 v);
+      std::visit([this](auto& u)
+                 { impl_vtx::vtx_write_data(*_io, *_engine, *u); }, v);
     }
 
     _engine->EndStep();
@@ -694,8 +670,8 @@ private:
   std::vector<std::int64_t> _x_id;
   std::vector<std::uint8_t> _x_ghost;
 
-  // Special handling of piecewise constant functions
-  bool _has_piecewise_constant;
+  // Reference function space for geometry
+  std::shared_ptr<const fem::FunctionSpace<T>> _V0;
 };
 
 /// Type deduction

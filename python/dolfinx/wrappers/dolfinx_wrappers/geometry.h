@@ -8,24 +8,53 @@
 
 #include "array.h"
 #include "caster_mpi.h"
+#include <algorithm>
 #include <array>
 #include <boost/multiprecision/cpp_bin_float.hpp>
+#include <cstdint>
 #include <dolfinx/geometry/BoundingBoxTree.h>
 #include <dolfinx/geometry/gjk.h>
 #include <dolfinx/geometry/utils.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <dolfinx/mesh/Mesh.h>
+#include <format>
+#include <iterator>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/optional.h>
+#include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 #include <optional>
+#include <ranges>
 #include <span>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
+#include <vector>
 
 namespace dolfinx_wrappers
 {
+namespace nb = nanobind;
+
+/// Number of points in an array assumed to hold 3D point coordinates,
+/// either as a single point (shape (3,)) or a list of points (shape
+/// (num_points, 3)). Throws if the array shape is not consistent with
+/// that assumption.
+template <typename T>
+std::size_t num_points_3d(const nb::ndarray<const T, nb::c_contig>& x,
+                          std::string_view name)
+{
+  if (x.ndim() == 1 and x.shape(0) == 3)
+    return 1;
+  else if (x.ndim() == 2 and x.shape(1) == 3)
+    return x.shape(0);
+  else
+  {
+    throw std::invalid_argument(
+        std::format("{} must have shape (3,) or (num_points, 3).", name));
+  }
+}
 
 /// Declare geometry-related objects (BoundingBoxTree, PointOwnershipData) and
 /// functions for a given scalar type
@@ -33,10 +62,10 @@ namespace dolfinx_wrappers
 /// @param type String representation of the scalar type (e.g., "float64",
 /// "float32")
 template <typename T>
-void declare_bbtree(nb::module_& m, const std::string& type)
+void declare_bbtree(nb::module_& m, std::string_view type)
 {
   // dolfinx::geometry::BoundingBoxTree
-  std::string pyclass_name = "BoundingBoxTree_" + type;
+  std::string pyclass_name = std::string("BoundingBoxTree_").append(type);
   nb::class_<dolfinx::geometry::BoundingBoxTree<T>>(m, pyclass_name.c_str())
       .def(
           "__init__",
@@ -73,8 +102,7 @@ void declare_bbtree(nb::module_& m, const std::string& type)
           "to the lower and upper corners of bounding box `ibbox`.")
       .def(
           "get_bbox",
-          [](const dolfinx::geometry::BoundingBoxTree<T>& self,
-             const std::size_t i)
+          [](const dolfinx::geometry::BoundingBoxTree<T>& self, std::size_t i)
           {
             std::array<T, 6> bbox = self.get_bbox(i);
             return nb::ndarray<T, nb::shape<2, 3>, nb::numpy>(bbox.data())
@@ -85,7 +113,7 @@ void declare_bbtree(nb::module_& m, const std::string& type)
       .def(
           "create_global_tree",
           [](const dolfinx::geometry::BoundingBoxTree<T>& self,
-             const dolfinx_wrappers::MPICommWrapper comm)
+             MPICommWrapper comm)
           { return self.create_global_tree(comm.get()); },
           nb::arg("comm"));
 
@@ -177,19 +205,19 @@ void declare_bbtree(nb::module_& m, const std::string& type)
       },
       nb::arg("mesh"), nb::arg("candidate_cells"), nb::arg("points"));
 
-  std::string gjk_name = "compute_distance_gjk_" + type;
+  std::string gjk_name = std::string("compute_distance_gjk_").append(type);
   m.def(
       gjk_name.c_str(),
       [](nb::ndarray<const T, nb::c_contig> p,
          nb::ndarray<const T, nb::c_contig> q)
       {
-        std::size_t p_s0 = p.ndim() == 1 ? 1 : p.shape(0);
-        std::size_t q_s0 = q.ndim() == 1 ? 1 : q.shape(0);
+        std::size_t p_s0 = num_points_3d(p, "p");
+        std::size_t q_s0 = num_points_3d(q, "q");
         std::span<const T> _p(p.data(), 3 * p_s0), _q(q.data(), 3 * q_s0);
         // Use double when T==float, and double_extended when T==double
-        using U = std::conditional<
+        using U = std::conditional_t<
             std::is_same_v<T, float>, double,
-            boost::multiprecision::cpp_bin_float_double_extended>::type;
+            boost::multiprecision::cpp_bin_float_double_extended>;
 
         std::array<T, 3> d
             = dolfinx::geometry::compute_distance_gjk<T, U>(_p, _q);
@@ -197,14 +225,13 @@ void declare_bbtree(nb::module_& m, const std::string& type)
       },
       nb::arg("p"), nb::arg("q"));
 
-  std::string gjks_name = "compute_distances_gjk_" + type;
+  std::string gjks_name = std::string("compute_distances_gjk_").append(type);
   m.def(
       gjks_name.c_str(),
       [](const std::vector<nb::ndarray<const T, nb::c_contig>>& bodies,
-         nb::ndarray<const T, nb::c_contig> q, size_t num_threads)
+         nb::ndarray<const T, nb::c_contig> q, int num_threads)
       {
-        // If array is 1D assume single point
-        std::size_t q_s0 = q.ndim() == 1 ? 1 : q.shape(0);
+        std::size_t q_s0 = num_points_3d(q, "q");
         std::span<const T> _q(q.data(), 3 * q_s0);
 
         std::vector<std::span<const T>> _bodies;
@@ -214,14 +241,13 @@ void declare_bbtree(nb::module_& m, const std::string& type)
             bodies, std::back_inserter(_bodies),
             [](auto& body)
             {
-              // If sub-array in 1D assume single point
-              std::size_t body_s0 = body.ndim() == 1 ? 1 : body.shape(0);
+              std::size_t body_s0 = num_points_3d(body, "body");
               return std::span<const T>(body.data(), 3 * body_s0);
             });
 
-        using U = typename std::conditional<
+        using U = std::conditional_t<
             std::is_same_v<T, float>, double,
-            boost::multiprecision::cpp_bin_float_double_extended>::type;
+            boost::multiprecision::cpp_bin_float_double_extended>;
 
         std::vector<T> distances
             = dolfinx::geometry::compute_distances_gjk<T, U>(_bodies, _q,
@@ -237,7 +263,7 @@ void declare_bbtree(nb::module_& m, const std::string& type)
          nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig> indices,
          nb::ndarray<const T, nb::c_contig> points)
       {
-        std::size_t p_s0 = points.ndim() == 1 ? 1 : points.shape(0);
+        std::size_t p_s0 = num_points_3d(points, "points");
         std::span<const T> _p(points.data(), 3 * p_s0);
         return dolfinx_wrappers::as_nbarray(
             dolfinx::geometry::squared_distance<T>(
@@ -247,29 +273,32 @@ void declare_bbtree(nb::module_& m, const std::string& type)
   m.def(
       "determine_point_ownership",
       [](const dolfinx::mesh::Mesh<T>& mesh,
-         nb::ndarray<const T, nb::c_contig> points, const T padding,
+         nb::ndarray<const T, nb::c_contig> points, T padding,
          std::optional<
              nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig>>
-             cells)
+             cells,
+         bool find_closest_cell)
       {
-        std::size_t p_s0 = points.ndim() == 1 ? 1 : points.shape(0);
+        std::size_t p_s0 = num_points_3d(points, "points");
         std::span<const T> _p(points.data(), 3 * p_s0);
         if (cells.has_value())
         {
           return dolfinx::geometry::determine_point_ownership<T>(
-              mesh, _p, padding, std::span(cells->data(), cells->size()));
+              mesh, _p, padding, std::span(cells->data(), cells->size()),
+              find_closest_cell);
         }
         else
         {
           return dolfinx::geometry::determine_point_ownership<T>(
-              mesh, _p, padding, std::nullopt);
+              mesh, _p, padding, std::nullopt, find_closest_cell);
         }
       },
       nb::arg("mesh"), nb::arg("points"), nb::arg("padding"),
-      nb::arg("cells").none(),
+      nb::arg("cells").none(), nb::arg("find_closest_cell"),
       "Compute point ownership data for mesh-points pair.");
 
-  std::string pod_pyclass_name = "PointOwnershipData_" + type;
+  std::string pod_pyclass_name
+      = std::string("PointOwnershipData_").append(type);
   nb::class_<dolfinx::geometry::PointOwnershipData<T>>(m,
                                                        pod_pyclass_name.c_str())
       .def(
@@ -301,16 +330,16 @@ void declare_bbtree(nb::module_& m, const std::string& type)
           "src_owner",
           [](const dolfinx::geometry::PointOwnershipData<T>& self)
           {
-            return nb::ndarray<const int, nb::numpy>(self.src_owner.data(),
-                                                     {self.src_owner.size()});
+            return nb::ndarray<const std::int32_t, nb::ndim<1>, nb::numpy>(
+                self.src_owner.data(), {self.src_owner.size()});
           },
           nb::rv_policy::reference_internal)
       .def_prop_ro(
           "dest_owners",
           [](const dolfinx::geometry::PointOwnershipData<T>& self)
           {
-            return nb::ndarray<const int, nb::numpy>(self.dest_owners.data(),
-                                                     {self.dest_owners.size()});
+            return nb::ndarray<const std::int32_t, nb::ndim<1>, nb::numpy>(
+                self.dest_owners.data(), {self.dest_owners.size()});
           },
           nb::rv_policy::reference_internal)
       .def_prop_ro(

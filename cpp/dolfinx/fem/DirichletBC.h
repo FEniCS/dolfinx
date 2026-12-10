@@ -1,4 +1,4 @@
-// Copyright (C) 2007-2024 Michal Habera, Anders Logg, Garth N. Wells, Jørgen
+// Copyright (C) 2007-2026 Michal Habera, Anders Logg, Garth N. Wells, Jørgen
 // S.Dokken and Paul T. Kühner
 //
 // This file is part of DOLFINx (https://www.fenicsproject.org)
@@ -14,11 +14,14 @@
 #include <algorithm>
 #include <array>
 #include <concepts>
+#include <cstdint>
 #include <dolfinx/common/types.h>
+#include <format>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -112,7 +115,7 @@ std::vector<std::int32_t> locate_dofs_geometrical(const FunctionSpace<T>& V,
     assert(V.elements(i));
     if (V.elements(i)->is_mixed())
     {
-      throw std::runtime_error(
+      throw std::invalid_argument(
           "Cannot locate dofs geometrically for mixed space. Use subspaces.");
     }
   }
@@ -169,13 +172,13 @@ std::array<std::vector<std::int32_t>, 2> locate_dofs_geometrical(
   assert(mesh);
   assert(V1.mesh());
   if (mesh != V1.mesh())
-    throw std::runtime_error("Meshes are not the same.");
+    throw std::invalid_argument("Meshes are not the same.");
   const int tdim = mesh->topology()->dim();
 
   assert(V0.element());
   assert(V1.element());
   if (*V0.element() != *V1.element())
-    throw std::runtime_error("Function spaces must have the same element.");
+    throw std::invalid_argument("Function spaces must have the same element.");
 
   // Compute dof coordinates
   const std::vector<T> dof_coordinates = V1.tabulate_dof_coordinates(true);
@@ -266,7 +269,24 @@ private:
     std::int32_t map_size = dofmap.index_map->size_local();
     std::int32_t owned_size = bs * map_size;
     auto it = std::ranges::lower_bound(dofs, owned_size);
-    return std::distance(dofs.begin(), it);
+    return std::ranges::distance(dofs.begin(), it);
+  }
+
+  // Throw if dofs are not strictly increasing, i.e. are unsorted or
+  // hold duplicates. O(dofs.size()), so compiled away in Release.
+  static void check_dofs_strictly_increasing(
+      [[maybe_unused]] std::span<const std::int32_t> dofs)
+  {
+#ifndef NDEBUG
+    auto it = std::ranges::adjacent_find(dofs, std::ranges::greater_equal());
+    if (it != dofs.end())
+    {
+      throw std::invalid_argument(std::format(
+          "DirichletBC dofs must be sorted and free of duplicates, but entry "
+          "{} ({}) does not exceed the preceding entry ({}).",
+          std::ranges::distance(dofs.begin(), it) + 1, *(it + 1), *it));
+    }
+#endif
   }
 
   /// Unroll dofs for block size.
@@ -284,18 +304,19 @@ public:
   /// @brief Create a representation of a Dirichlet boundary condition
   /// constrained by a scalar- or vector-valued constant.
   ///
-  /// @pre `dofs` must be sorted.
+  /// @pre `dofs` must be strictly increasing, i.e. sorted and free of
+  /// duplicates. Checked in Debug builds only.
   ///
   /// @param[in] g The boundary condition value (`T` or convertible to
   /// `std::span<const T>`)
   /// @param[in] dofs Degree-of-freedom block indices to be constrained.
-  /// The indices must be sorted.
+  /// The indices must be strictly increasing.
   /// @param[in] V The function space to be constrained
   /// @note Can be used only with point-evaluation elements.
   /// @note The indices in `dofs` are for *blocks*, e.g. a block index
   /// corresponds to 3 degrees-of-freedom if the dofmap associated with
   /// `g` has block size 3.
-  /// @note The size of of `g` must be equal to the block size if `V`.
+  /// @note The size of `g` must be equal to the block size if `V`.
   /// Use the Function version if this is not the case, e.g. for some
   /// mixed spaces.
   template <typename S, typename X>
@@ -304,14 +325,15 @@ public:
             && std::is_convertible_v<std::remove_cvref_t<X>,
                                      std::vector<std::int32_t>>
   DirichletBC(const S& g, X&& dofs, std::shared_ptr<const FunctionSpace<U>> V)
-      : DirichletBC(std::make_shared<Constant<T>>(g), dofs, V)
+      : DirichletBC(std::make_shared<Constant<T>>(g), std::forward<X>(dofs), V)
   {
   }
 
   /// @brief Create a representation of a Dirichlet boundary condition
   /// constrained by a fem::Constant.
   ///
-  ///@pre `dofs` must be sorted.
+  /// @pre `dofs` must be strictly increasing, i.e. sorted and free of
+  /// duplicates. Checked in Debug builds only.
   ///
   /// @param[in] g The boundary condition value.
   /// @param[in] dofs Degree-of-freedom block indices to be constrained.
@@ -320,7 +342,7 @@ public:
   /// @note The indices in `dofs` are for *blocks*, e.g. a block index
   /// corresponds to 3 degrees-of-freedom if the dofmap associated with
   /// `g` has block size 3.
-  /// @note The size of of `g` must be equal to the block size if `V`.
+  /// @note The size of `g` must be equal to the block size if `V`.
   /// Use the Function version if this is not the case, e.g. for some
   /// mixed spaces.
   template <typename X>
@@ -335,14 +357,14 @@ public:
     assert(V->elements(0));
     if (g->shape.size() != V->elements(0)->value_shape().size())
     {
-      throw std::runtime_error(
+      throw std::invalid_argument(
           "Rank mismatch between Constant and function space in DirichletBC");
     }
 
     if (g->value.size()
         != (std::size_t)_function_space->dofmaps().front()->bs())
     {
-      throw std::runtime_error(
+      throw std::invalid_argument(
           "Creating a DirichletBC using a Constant is not supported when the "
           "Constant size is not equal to the block size of the constrained "
           "(sub-)space. Use a fem::Function to create the fem::DirichletBC.");
@@ -350,13 +372,15 @@ public:
 
     if (!V->elements(0)->interpolation_ident())
     {
-      throw std::runtime_error(
+      throw std::invalid_argument(
           "Constant can be used only with point-evaluation elements");
     }
 
     // Unroll _dofs0 if dofmap block size > 1
     if (const int bs = V->dofmaps().front()->bs(); bs > 1)
       _dofs0 = unroll_dofs(_dofs0, bs);
+
+    check_dofs_strictly_increasing(_dofs0);
 
     _owned_indices0 = num_owned(*_function_space->dofmaps().front(), _dofs0);
   }
@@ -366,7 +390,8 @@ public:
   /// defines the constraint Function, i.e. share the same
   /// fem::FunctionSpace.
   ///
-  /// @pre `dofs` must be sorted.
+  /// @pre `dofs` must be strictly increasing, i.e. sorted and free of
+  /// duplicates. Checked in Debug builds only.
   ///
   /// @param[in] g The boundary condition value.
   /// @param[in] dofs Degree-of-freedom block indices to be constrained.
@@ -386,6 +411,8 @@ public:
     if (const int bs = _function_space->dofmaps().front()->bs(); bs > 1)
       _dofs0 = unroll_dofs(_dofs0, bs);
 
+    check_dofs_strictly_increasing(_dofs0);
+
     _owned_indices0 = num_owned(*_function_space->dofmaps().front(), _dofs0);
   }
 
@@ -398,7 +425,8 @@ public:
   /// element.
   ///
   /// @pre The two degree-of-freedom arrays in `V_g_dofs` must be
-  /// sorted by the indices in the first array.
+  /// sorted by the indices in the first array, which must itself be
+  /// free of duplicates. Checked in Debug builds only.
   ///
   /// @param[in] g The boundary condition value
   /// @param[in] V_g_dofs Two arrays of degree-of-freedom indices
@@ -409,17 +437,18 @@ public:
   /// dof block.
   /// @param[in] V The function (sub)space on which the boundary
   /// condition is applied
-  /// @note The indices in `dofs` are unrolled and not for blocks.
+  /// @note The indices in `V_g_dofs` are unrolled and not for blocks.
   template <typename X>
   DirichletBC(std::shared_ptr<const Function<T, U>> g, X&& V_g_dofs,
               std::shared_ptr<const FunctionSpace<U>> V)
+    requires std::same_as<std::remove_cvref_t<X>,
+                          std::array<std::vector<std::int32_t>, 2>>
       : _function_space(V), _g(g),
-        _dofs0(std::forward<typename std::remove_reference_t<X>::value_type>(
-            V_g_dofs[0])),
-        _dofs1_g(std::forward<typename std::remove_reference_t<X>::value_type>(
-            V_g_dofs[1])),
+        _dofs0(std::get<0>(std::forward<X>(V_g_dofs))),
+        _dofs1_g(std::get<1>(std::forward<X>(V_g_dofs))),
         _owned_indices0(num_owned(*_function_space->dofmap(), _dofs0))
   {
+    check_dofs_strictly_increasing(_dofs0);
   }
 
   /// Copy constructor
@@ -456,12 +485,22 @@ public:
     return _g;
   }
 
-  /// Access dof indices (local indices, unrolled), including ghosts, to
-  /// which a Dirichlet condition is applied, and the index to the first
-  /// non-owned (ghost) index. The array of indices is sorted.
-  /// @return Sorted array of dof indices (unrolled) and index to the
-  /// first entry in the dof index array that is not owned. Entries
-  /// `dofs[:pos]` are owned and entries `dofs[pos:]` are ghosts.
+  /// @brief Dof indices constrained by this condition, and the position
+  /// of the first ghost index.
+  ///
+  /// Indices are process-local and unrolled (block size expanded), into
+  /// the dofmap of function_space(). For a condition on a sub-space
+  /// they are indices in the parent space, so they apply directly to
+  /// arrays over that space.
+  ///
+  /// The array is strictly increasing, following from the `dofs`
+  /// constructor precondition that the owned/ghost split relies on.
+  /// That precondition is checked in Debug builds only.
+  ///
+  /// @return Dof indices, and the position `pos` of the first non-owned
+  /// (ghost) index. Entries `dofs[:pos]` are owned and entries
+  /// `dofs[pos:]` are ghosts.
+  /// @note The returned span is valid for the lifetime of this object.
   std::pair<std::span<const std::int32_t>, std::int32_t> dof_indices() const
   {
     return {_dofs0, _owned_indices0};
@@ -480,21 +519,24 @@ public:
   /// degrees-of-freedom, `x_bc` is the value of the boundary condition
   /// interpolated into the finite element space.
   ///
-  /// If `x` includes ghosted entries (entries available on the calling
-  /// rank but owned by another rank), ghosted entries constrained by a
-  /// Dirichlet condition will also be set.
+  /// `x` may hold only owned entries or also include ghosts (entries
+  /// available on the calling rank but owned by another rank); a
+  /// constrained degree-of-freedom beyond the end of `x` is silently
+  /// skipped, so an owned-only `x` sets only owned entries.
   ///
   /// @param[in,out] x Array to modify for Dirichlet boundary
-  /// conditions.
+  /// conditions. May include ghost entries.
   /// @param[in] x0 Optional array used in computing the value to set.
   /// If not provided it is treated as zero.
   /// @param[in] alpha Scaling to apply.
+  /// @note If `x0` is provided, it must be at least as long as `x`
+  /// (checked only in Debug builds).
   void set(std::span<T> x, std::optional<std::span<const T>> x0,
            T alpha = 1) const
   {
     // set_fn is a lambda which gets evaluated for every index in [0,
     // _dofs0.size()) and its result is assigned to x[_dofs0[i]].
-    auto apply = [&](std::invocable<std::int32_t> auto set_fn)
+    auto apply = [this, &x](std::invocable<std::int32_t> auto set_fn)
     {
       static_assert(
           std::is_same_v<std::invoke_result_t<decltype(set_fn), std::int32_t>,
@@ -585,11 +627,16 @@ public:
   /// unchanged.
   void mark_dofs(std::span<std::int8_t> markers) const
   {
-    for (std::int32_t idx : _dofs0)
+#ifndef NDEBUG
+    if (!_dofs0.empty()
+        and *std::ranges::max_element(_dofs0) >= (std::int32_t)markers.size())
     {
-      assert(idx < (std::int32_t)markers.size());
-      markers[idx] = true;
+      throw std::invalid_argument("Marker array is too short for the boundary "
+                                  "condition dofs.");
     }
+#endif
+    for (std::int32_t idx : _dofs0)
+      markers[idx] = true;
   }
 
 private:

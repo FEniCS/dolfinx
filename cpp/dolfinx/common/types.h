@@ -1,4 +1,4 @@
-// Copyright (C) 2023-2025 Garth N. Wells and Paul T. Kühner
+// Copyright (C) 2023-2026 Garth N. Wells and Paul T. Kühner
 //
 // This file is part of DOLFINx (https://www.fenicsproject.org)
 //
@@ -9,14 +9,17 @@
 #include <basix/mdspan.hpp>
 #include <complex>
 #include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <ranges>
 #include <type_traits>
 
 namespace dolfinx
 {
-/// @private This concept is used to constrain the a template type to floating
-/// point real or complex types. Note that this concept is different to
-/// std::floating_point which does not include std::complex.
-
+/// @private This concept is used to constrain the a template type to
+/// floating point real or complex types. Note that this concept is
+/// different to std::floating_point which does not include
+/// std::complex.
 template <class T>
 struct is_custom_scalar : std::false_type
 {
@@ -49,5 +52,28 @@ using scalar_value_t = typename scalar_value<T>::type;
 
 /// @private mdspan/mdarray namespace
 namespace md = MDSPAN_IMPL_STANDARD_NAMESPACE;
+
+/// @brief Concept for a rank-2 mdspan-like type: exposes a
+/// `value_type`, has static `rank() == 2`, and supports two-index access
+/// and per-dimension `extent` queries. cv- and reference-qualifiers on
+/// `T` are stripped, so it can also constrain forwarding-reference
+/// parameters.
+template <typename T>
+concept MDSpanRank2 = requires(std::remove_cvref_t<T> x, std::size_t i) {
+  typename std::remove_cvref_t<T>::value_type;
+  requires std::remove_cvref_t<T>::rank() == 2;
+  x(i, i);
+  { x.extent(i) } -> std::integral;
+};
+
+namespace common
+{
+/// @brief Concept for a contiguous list of process-local indices, e.g.
+/// the row or column indices passed to a matrix set function.
+template <class R>
+concept LocalIndexRange
+    = std::ranges::contiguous_range<R> and std::ranges::sized_range<R>
+      and std::same_as<std::ranges::range_value_t<R>, std::int32_t>;
+} // namespace common
 
 } // namespace dolfinx

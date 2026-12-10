@@ -15,14 +15,17 @@
 # * {download}`Python script <./demo_cahn-hilliard.py>`
 # * {download}`Jupyter notebook <./demo_cahn-hilliard.ipynb>`
 # ```
-# This example demonstrates the solution of the Cahn-Hilliard equation,
-# a nonlinear, time-dependent fourth-order PDE.
+# This demo solves the Cahn-Hilliard equation, a nonlinear,
+# time-dependent fourth-order PDE that is typically used to model phase
+# separation in binary mixtures.
+#
+# This demo illustrates how to use:
 #
 # - A mixed finite element method
 # - The $\theta$-method for time-dependent equations
 # - Automatic linearisation
 # - Use of the class
-#   {py:class}`NonlinearProblem<dolfinx.fem.petsc.NonlinearProblem>`
+#   {py:class}`NonlinearProblem <dolfinx.fem.petsc.NonlinearProblem>`
 # - Interpolation of functions
 # - Visualisation of a running simulation with
 #   [PyVista](https://pyvista.org/)
@@ -128,20 +131,18 @@ import numpy as np
 
 import ufl
 from basix.ufl import element, mixed_element
-from dolfinx import default_real_type, log, plot
+from dolfinx import default_real_type, has_hdf5, io, log, plot
 from dolfinx.fem import Function, functionspace
 from dolfinx.fem.petsc import NonlinearProblem
-from dolfinx.io import XDMFFile
 from dolfinx.mesh import CellType, create_unit_square
 
 try:
     import pyvista as pv
     import pyvistaqt as pvqt
-
-    have_pyvista = True
 except ModuleNotFoundError:
     print("pyvista and pyvistaqt are required to visualise the solution")
-    have_pyvista = False
+    pv = None
+    pvqt = None
 
 
 # Save all logging to file
@@ -171,10 +172,10 @@ q, v = ufl.TestFunctions(ME)
 # ```{index} split functions
 # ```
 #
-# For the test functions, {py:func}`TestFunctions<function
-# ufl.argument.TestFunctions>` (note the 's' at the end) is used to
+# For the test functions, {py:func}`TestFunctions <ufl.TestFunctions>`
+# (note the 's' at the end) is used to
 # define the scalar test functions `q` and `v`. Some mixed objects of
-# the {py:class}`Function<dolfinx.fem.function.Function>` class on `ME`
+# the {py:class}`Function <dolfinx.fem.Function>` class on `ME`
 # are defined to represent $u = (c_{n+1}, \mu_{n+1})$ and $u0 = (c_{n},
 # \mu_{n})$, and these are then split into sub-functions:
 
@@ -252,7 +253,7 @@ F = F0 + F1
 # ```
 #
 # To solve the nonlinear system of equations,
-# {py:class}`NonlinearProblem<dolfinx.fem.petsc.NonlinearProblem>` object
+# {py:class}`NonlinearProblem <dolfinx.fem.petsc.NonlinearProblem>` object
 # to solve a system of nonlinear equations.
 # For the factorisation of the underlying linearized problems, prefer
 # MUMPS, then superlu_dist, then default.
@@ -263,7 +264,7 @@ F = F0 + F1
 
 # +
 use_superlu = PETSc.IntType == np.int64  # or PETSc.ScalarType == np.complex64
-sys = PETSc.Sys()  # type: ignore
+sys = PETSc.Sys()
 if sys.hasExternalPackage("mumps") and not use_superlu:
     linear_solver = "mumps"
 elif sys.hasExternalPackage("superlu_dist"):
@@ -286,12 +287,14 @@ problem = NonlinearProblem(
 )
 # -
 
-# We prepare output files and pyvista for time-dependent visualization:
+# We prepare output files and pyvista for time-dependent visualization.
+# The XDMF output requires DOLFINx to be built with HDF5:
 
 out_folder = Path("demo_ch")
 out_folder.mkdir(parents=True, exist_ok=True)
-file = XDMFFile(MPI.COMM_WORLD, out_folder / "output.xdmf", "w")  # Output file
-file.write_mesh(msh)
+file = io.XDMFFile(MPI.COMM_WORLD, out_folder / "output.xdmf", "w") if has_hdf5 else None
+if file is not None:
+    file.write_mesh(msh)
 
 # Get the sub-space for c and the corresponding dofs in the mixed space
 # vector. This is used for visualization on the collapsed subspace with
@@ -301,7 +304,9 @@ V0, dofs = ME.sub(0).collapse()
 
 # Prepare viewer for plotting the solution during the computation
 
-if have_pyvista:
+grid = None
+p = None
+if pv is not None and pvqt is not None:
     # Create a VTK 'mesh' with 'nodes' at the function dofs
     topology, cell_types, x = plot.vtk_mesh(V0)
     grid = pv.UnstructuredGrid(topology, cell_types, x)
@@ -333,29 +338,30 @@ while t < T:
     t += dt
     _ = problem.solve()
     converged_reason = problem.solver.getConvergedReason()
-    assert converged_reason > 0
+    assert converged_reason > 0  # type: ignore[operator]
     num_iterations = problem.solver.getIterationNumber()
     print(f"Step {step}: {converged_reason=} {num_iterations=}")
     u0.x.array[:] = u.x.array
-    file.write_function(c, t)
-
-    # Flushing the output ensures that the full output is written to the
-    # disk.
-    file.flush()
+    if file is not None:
+        file.write_function(c, t)
+        # Flushing the output ensures that the full output is written to
+        # the disk.
+        file.flush()
     step += 1
 
     # Update the plot window
-    if have_pyvista:
+    if grid is not None and p is not None:
         p.add_text(f"time: {t:.2e}", font_size=12, name="timelabel")
         grid.point_data["c"] = u.x.array[dofs].real
         p.app.processEvents()
 
-file.close()
+if file is not None:
+    file.close()
 # -
 
 # Update plot
 
-if have_pyvista:
+if grid is not None and pv is not None:
     grid.point_data["c"] = u.x.array[dofs].real
-    screenshot = out_folder / "ch.png" if pv.OFF_SCREEN else None
+    screenshot = str(out_folder / "ch.png") if pv.OFF_SCREEN else None
     pv.plot(grid, show_edges=True, screenshot=screenshot)

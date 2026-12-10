@@ -1,4 +1,4 @@
-# Copyright (C) 2018-2025 Garth N. Wells, Jørgen S. Dokken and Paul T. Kühner
+# Copyright (C) 2018-2026 Garth N. Wells, Jørgen S. Dokken and Paul T. Kühner
 #
 # This file is part of DOLFINx (https://www.fenicsproject.org)
 #
@@ -15,10 +15,9 @@ import pytest
 import scipy.sparse
 
 import basix
-import dolfinx.cpp
+import dolfinx
 import ufl
 from basix.ufl import element, mixed_element
-from dolfinx import cpp as _cpp
 from dolfinx import default_real_type, default_scalar_type, fem, graph, la, mesh
 from dolfinx.fem import (
     Constant,
@@ -39,6 +38,7 @@ from dolfinx.fem import (
 from dolfinx.mesh import (
     CellType,
     GhostMode,
+    cell_num_entities,
     create_mesh,
     create_rectangle,
     create_unit_cube,
@@ -64,7 +64,7 @@ dtype_parametrize = pytest.mark.parametrize(
 
 @pytest.mark.parametrize("mode", [GhostMode.none, GhostMode.shared_facet])
 @dtype_parametrize
-def test_assemble_functional_dx(mode, dtype):
+def test_assemble_functional_dx(mode, dtype) -> None:
     xtype = dtype(0).real.dtype
     mesh = create_unit_square(MPI.COMM_WORLD, 12, 12, ghost_mode=mode, dtype=xtype)
     M = form(1.0 * dx(domain=mesh), dtype=dtype)
@@ -80,7 +80,7 @@ def test_assemble_functional_dx(mode, dtype):
 
 @pytest.mark.parametrize("mode", [GhostMode.none, GhostMode.shared_facet])
 @dtype_parametrize
-def test_assemble_functional_ds(mode, dtype):
+def test_assemble_functional_ds(mode, dtype) -> None:
     xtype = dtype(0).real.dtype
     mesh = create_unit_square(MPI.COMM_WORLD, 12, 12, ghost_mode=mode, dtype=xtype)
     M = form(1.0 * ds(domain=mesh), dtype=dtype)
@@ -90,10 +90,11 @@ def test_assemble_functional_ds(mode, dtype):
 
 
 @dtype_parametrize
-def test_assemble_derivatives(dtype):
-    """This test checks the original_coefficient_positions, which may change
-    under differentiation (some coefficients and constants are
-    eliminated).
+def test_assemble_derivatives(dtype) -> None:
+    """Test the original_coefficient_positions.
+
+    Positions  may change under differentiation (some coefficients and
+    constants are eliminated.
     """
     mesh = create_unit_square(MPI.COMM_WORLD, 12, 12, dtype=dtype(0).real.dtype)
     Q = functionspace(mesh, ("Lagrange", 1))
@@ -120,7 +121,7 @@ def test_assemble_derivatives(dtype):
 
 @pytest.mark.parametrize("mode", [GhostMode.none, GhostMode.shared_facet])
 @dtype_parametrize
-def test_basic_assembly(mode, dtype):
+def test_basic_assembly(mode, dtype) -> None:
     mesh = create_unit_square(MPI.COMM_WORLD, 12, 12, ghost_mode=mode, dtype=dtype(0).real.dtype)
     V = functionspace(mesh, ("Lagrange", 1))
     u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
@@ -179,7 +180,7 @@ def nest_matrix_norm(A):
 
 
 @pytest.mark.petsc4py
-def test_vector_single_space_as_block():
+def test_vector_single_space_as_block() -> None:
     from dolfinx.fem.petsc import create_vector as petsc_create_vector
 
     mesh = create_unit_square(MPI.COMM_WORLD, 3, 3)
@@ -194,7 +195,7 @@ class TestPETScAssemblers:
     """Test PETSc-based assemblers for matrices and vectors."""
 
     @pytest.mark.parametrize("mode", [GhostMode.none, GhostMode.shared_facet])
-    def test_basic_assembly_petsc_matrixcsr(self, mode):
+    def test_basic_assembly_petsc_matrixcsr(self, mode) -> None:
         """Test basic assembly of PETSc Mat and compare with MatrixCSR assembly."""
         from petsc4py import PETSc
 
@@ -345,9 +346,10 @@ class TestPETScAssemblers:
 
     @pytest.mark.parametrize("mode", [GhostMode.none, GhostMode.shared_facet])
     def test_matrix_assembly_block(self, mode):
-        """Test assembly of block matrices and vectors into (a) monolithic
-        blocked structures, PETSc Nest structures, and monolithic
-        structures.
+        """Test assembly of block matrices and vectors.
+
+        Tests assembly into (a) monolithic blocked structures, PETSc
+        Nest structures, and monolithic structures.
         """
         from petsc4py import PETSc
 
@@ -412,7 +414,7 @@ class TestPETScAssemblers:
 
             assert A.getType() != "nest"
 
-            with pytest.raises(RuntimeError):
+            with pytest.raises(ValueError):
                 petsc_assemble_matrix(a_block_none, bcs=[bc])
 
             return A, b
@@ -427,7 +429,7 @@ class TestPETScAssemblers:
             A.assemble()
             assert A.type == "nest"
 
-            with pytest.raises(RuntimeError):
+            with pytest.raises(ValueError):
                 petsc_assemble_matrix(a_block_none, bcs=[bc])
 
             b = petsc_assemble_vector(L_block, kind="nest")
@@ -488,9 +490,10 @@ class TestPETScAssemblers:
 
     @pytest.mark.parametrize("mode", [GhostMode.none, GhostMode.shared_facet])
     def test_matrix_assembly_block_vector(self, mode):
-        """Test assembly of block matrices and vectors into (a) monolithic
-        blocked structures, PETSc Nest structures, and monolithic
-        structures.
+        """Test assembly of block matrices and vectors.
+
+        Tests assembly into (a) monolithic blocked structures, PETSc
+        Nest structures, and monolithic structures.
         """
         from petsc4py import PETSc
 
@@ -605,9 +608,7 @@ class TestPETScAssemblers:
 
     @pytest.mark.parametrize("mode", [GhostMode.none, GhostMode.shared_facet])
     def test_assembly_solve_block(self, mode):
-        """Solve a two-field mass-matrix like problem with block matrix approaches
-        and test that solution is the same.
-        """
+        """Solve a two-field mass-matrix like problem with block matrix approaches."""
         from petsc4py import PETSc
 
         from dolfinx.fem.petsc import apply_lifting as petsc_apply_lifting
@@ -773,7 +774,7 @@ class TestPETScAssemblers:
             create_unit_cube(MPI.COMM_WORLD, 3, 7, 3, ghost_mode=GhostMode.shared_facet),
         ],
     )
-    def test_assembly_solve_taylor_hood(self, mesh):
+    def test_assembly_solve_taylor_hood(self, mesh) -> None:
         """Assemble Stokes problem with Taylor-Hood elements and solve."""
         from petsc4py import PETSc
 
@@ -855,6 +856,7 @@ class TestPETScAssemblers:
             ksp_u.setType("preonly")
             ksp_u.getPC().setType("lu")
             ksp_p.setType("preonly")
+            ksp_p.getPC().setType("lu")
 
             def monitor(ksp, its, rnorm):
                 pass
@@ -978,7 +980,7 @@ class TestPETScAssemblers:
         assert Anorm2 == pytest.approx(Anorm1, 1.0e-4)
         assert Pnorm2 == pytest.approx(Pnorm1, 1.0e-6)
 
-    def test_basic_interior_facet_assembly(self):
+    def test_basic_interior_facet_assembly(self) -> None:
         """Test basic assembly of interior facet terms."""
         from petsc4py import PETSc
 
@@ -1048,7 +1050,8 @@ class TestPETScAssemblers:
         assert isinstance(A, PETSc.Mat)
         assert A.isSymmetric(tol=1.0e-4)
         A.destroy()
-        # with boundary conditions
+
+        # With boundary conditions
         bcs = [bc(V0), bc(V1)]
         A = petsc_assemble_matrix(a, bcs=bcs)
         b = petsc_assemble_vector(L, kind=PETSc.Vec.Type.MPI)
@@ -1079,13 +1082,15 @@ class TestPETScAssemblers:
         L0 = inner(ufl.unit_vector(0, mesh.geometry.dim), ufl.avg(v0)) * dS
         L1 = inner(ufl.unit_matrix(1, 1, mesh.geometry.dim), ufl.avg(v1)) * dS
         L = form([L0, L1])
-        # without boundary conditions
+
+        # Without boundary conditions
         A = petsc_assemble_matrix(a)
         A.assemble()
         assert isinstance(A, PETSc.Mat)
         assert A.isSymmetric(tol=1.0e-4)
         A.destroy()
-        # with boundary conditions
+
+        # With boundary conditions
         bcs = [bc(V0), bc(V1)]
         A = petsc_assemble_matrix(a, bcs=bcs)
         b = petsc_assemble_vector(L, kind=PETSc.Vec.Type.MPI)
@@ -1125,14 +1130,17 @@ class TestPETScAssemblers:
         else:
             V = functionspace(mesh, ("Lagrange", 1))
             V2 = V.clone()
+            # Each block needs its own test space: a space shared by two
+            # rows leaves the block a dof belongs to ambiguous
+            V3 = V.clone()
             u = Function(V)
             u.interpolate(lambda x: x[0] * x[1])
-            v = ufl.TestFunction(V)
             u2 = Function(V2)
             v2 = ufl.TestFunction(V2)
+            v3 = ufl.TestFunction(V3)
             c = Constant(mesh, PETSc.ScalarType(12.0))
             u2.interpolate(lambda x: x[0] + x[1])
-            F = [c**2 * ufl.inner(u * u2, v2) * dx, c * ufl.inner(u * u2 * u2, v2) * dx]
+            F = [c**2 * ufl.inner(u * u2, v2) * dx, c * ufl.inner(u * u2 * u2, v3) * dx]
             _F = form(F)
 
         # -- Test vector
@@ -1185,6 +1193,7 @@ class TestPETScAssemblers:
 
         constants = pack_constants(J)
         coeffs = pack_coefficients(J)
+        tol = float(100 * np.finfo(default_scalar_type()).eps)
         for c in [(None, None), (None, coeffs), (constants, None), (constants, coeffs)]:
             A = petsc_assemble_matrix(J, constants=c[0], coeffs=c[1], kind=kind)
             A.assemble()
@@ -1194,11 +1203,11 @@ class TestPETScAssemblers:
                     for j in range(2):
                         Asub = A.getNestSubMatrix(i, j)
                         A0sub = A0.getNestSubMatrix(i, j)
-                        assert 0.0 == pytest.approx((Asub - A0sub).norm(), abs=1.0e-12)  # /NOSONAR
+                        assert 0.0 == pytest.approx((Asub - A0sub).norm(), abs=tol)  # /NOSONAR
                         Asub.destroy()
                         A0sub.destroy()
             else:
-                assert 0.0 == pytest.approx((A - A0).norm(), abs=1.0e-12)  # /NOSONAR
+                assert 0.0 == pytest.approx((A - A0).norm(), abs=tol)  # /NOSONAR
 
         # Change coefficients and constants
         if kind is None:
@@ -1275,7 +1284,7 @@ class TestPETScAssemblers:
 
         np.testing.assert_allclose(b.array_r, b_ref.array_r, rtol=1e-12)
 
-    def test_coefficents_non_constant(self):
+    def test_coefficents_non_constant(self) -> None:
         """Test packing coefficients with non-constant values."""
         from dolfinx.fem.petsc import assemble_vector as petsc_assemble_vector
 
@@ -1293,7 +1302,7 @@ class TestPETScAssemblers:
         b0 = petsc_assemble_vector(F)
         b0.assemble()
         assert np.linalg.norm(b0.array) == pytest.approx(
-            0.0, abs=np.sqrt(np.finfo(mesh.geometry.x.dtype).eps)
+            0.0, abs=float(np.sqrt(np.finfo(mesh.geometry.x.dtype).eps))
         )
 
         # -- Exterior facet integral vector
@@ -1301,7 +1310,7 @@ class TestPETScAssemblers:
         b0 = petsc_assemble_vector(F)
         b0.assemble()
         assert np.linalg.norm(b0.array) == pytest.approx(
-            0.0, abs=np.sqrt(np.finfo(mesh.geometry.x.dtype).eps)
+            0.0, abs=float(np.sqrt(np.finfo(mesh.geometry.x.dtype).eps))
         )
 
         # -- Interior facet integral vector
@@ -1322,7 +1331,7 @@ class TestPETScAssemblers:
         b0 = petsc_assemble_vector(F)
         b0.assemble()
         assert np.linalg.norm(b0.array) == pytest.approx(
-            0.0, abs=np.sqrt(np.finfo(mesh.geometry.x.dtype).eps)
+            0.0, abs=float(np.sqrt(np.finfo(mesh.geometry.x.dtype).eps))
         )
 
         b0.destroy()
@@ -1340,10 +1349,10 @@ class TestPETScAssemblers:
             element("Lagrange", cell_type.name, 1, shape=(2,), dtype=default_real_type)
         )
 
-        def partitioner(comm, nparts, local_graph, num_ghost_nodes):
+        def partitioner(comm, nparts, dual_graph, cell_weights, edge_weights, ghosting):
             """Leave cells on the current rank."""
             dest = np.full(len(cells), comm.rank, dtype=np.int32)
-            return graph.adjacencylist(dest)._cpp_object
+            return graph.adjacencylist(dest)
 
         if comm.rank == 0:
             # Put cells on rank 0
@@ -1388,8 +1397,10 @@ class TestPETScAssemblers:
         ksp.destroy(), b.destroy(), A.destroy()
 
     @pytest.mark.parametrize("mode", [GhostMode.none, GhostMode.shared_facet])
-    def test_matrix_assembly_rectangular(self, mode):
+    def test_matrix_assembly_rectangular(self, mode) -> None:
         """Test assembly of block rectangular block matrices."""
+        from petsc4py import PETSc
+
         from dolfinx.fem.petsc import assemble_matrix as petsc_assemble_matrix
 
         msh = create_unit_square(MPI.COMM_WORLD, 4, 8, ghost_mode=mode)
@@ -1417,7 +1428,15 @@ class TestPETScAssemblers:
         assert A1.norm() == pytest.approx(np.sqrt(2) * A0.norm(), rel=1.0e-6, abs=1.0e-6)
         for row in range(2):
             A_sub = A2.getNestSubMatrix(row, 0)
-            assert A_sub.equal(A0)
+            assert A_sub.getSize() == A0.getSize()
+            # Mat.equal is exact, but in parallel the nest and monolithic
+            # paths accumulate off-process contributions separately.
+            inf = PETSc.NormType.INFINITY
+            D = A_sub.copy()
+            D.axpy(-1.0, A0, structure=PETSc.Mat.Structure.SAME_NONZERO_PATTERN)
+            tol = max(1.0e-12, 100 * float(np.finfo(PETSc.ScalarType).eps) * A0.norm(inf))
+            assert D.norm(inf) == pytest.approx(0.0, abs=tol)
+            D.destroy()
 
         A0.destroy(), A1.destroy(), A2.destroy()
 
@@ -1436,7 +1455,7 @@ class TestPETScAssemblers:
         b = petsc_assemble_vector(L, kind=PETSc.Vec.Type.MPI)
         b.ghostUpdate(addv=PETSc.InsertMode.ADD, mode=PETSc.ScatterMode.REVERSE)
 
-    def test_zero_diagonal_block_no_bcs(self):
+    def test_zero_diagonal_block_no_bcs(self) -> None:
         """Test assembly of block matrix with a zero diagonal block and no BCs."""
         from dolfinx.fem.petsc import assemble_matrix as petsc_assemble_matrix
 
@@ -1454,7 +1473,7 @@ class TestPETScAssemblers:
 
 @pytest.mark.parametrize("mode", [GhostMode.none, GhostMode.shared_facet])
 @dtype_parametrize
-def test_basic_assembly_constant(mode, dtype):
+def test_basic_assembly_constant(mode, dtype) -> None:
     """Tests assembly with Constant.
 
     The following test should be sensitive to order of flattening the
@@ -1489,7 +1508,7 @@ def test_basic_assembly_constant(mode, dtype):
     assert np.linalg.norm(b1.array * 3.0 - b2.array * 5.0) == pytest.approx(0.0, abs=1.0e-5)
 
 
-def test_lambda_assembler():
+def test_lambda_assembler() -> None:
     """Tests assembly with a lambda function."""
     mesh = create_unit_square(MPI.COMM_WORLD, 5, 5)
     V = functionspace(mesh, ("Lagrange", 1))
@@ -1510,7 +1529,7 @@ def test_lambda_assembler():
         cdata.append(list(np.tile(cols, len(rows))))
         return 0
 
-    _cpp.fem.assemble_matrix(mat_insert, a_form._cpp_object, [])
+    fem.assemble_matrix_fn(mat_insert, a_form)
     vdata = np.array(vdata).flatten()
     cdata = np.array(cdata).flatten()
     rdata = np.array(rdata).flatten()
@@ -1561,7 +1580,7 @@ def test_vector_types():
 
 @dtype_parametrize
 @pytest.mark.parametrize("method", ["degree", "metadata"])
-def test_mixed_quadrature(dtype, method):
+def test_mixed_quadrature(dtype, method) -> None:
     xtype = dtype(0).real.dtype
     mesh = create_unit_square(MPI.COMM_WORLD, 12, 12, dtype=xtype)
 
@@ -1613,7 +1632,7 @@ def test_mixed_quadrature(dtype, method):
 def vertex_to_dof_map(V):
     """Create a map from the vertices of the mesh to the corresponding degree of freedom."""
     mesh = V.mesh
-    num_vertices_per_cell = dolfinx.cpp.mesh.cell_num_entities(mesh.topology.cell_type, 0)
+    num_vertices_per_cell = cell_num_entities(mesh.topology.cell_type, 0)
 
     dof_layout2 = np.empty((num_vertices_per_cell,), dtype=np.int32)
     for i in range(num_vertices_per_cell):
@@ -1694,11 +1713,11 @@ def test_vertex_integral_rank_0(cell_type, ghost_mode, dtype):
         weights = vertex_map.local_to_global(vertices) if weighted else np.ones_like(vertices)
         expected_value_l = np.sum(msh.geometry.x[vertices, 0] * weights)
         value_l = fem.assemble_scalar(fem.form(form, dtype=dtype))
-        assert expected_value_l == pytest.approx(value_l, abs=5e4 * np.finfo(rdtype).eps)
+        assert expected_value_l == pytest.approx(value_l, abs=float(5e4 * np.finfo(rdtype).eps))
 
         expected_value = comm.allreduce(expected_value_l)
         value = comm.allreduce(value_l)
-        assert expected_value == pytest.approx(value, abs=5e4 * np.finfo(rdtype).eps)
+        assert expected_value == pytest.approx(value, abs=float(5e4 * np.finfo(rdtype).eps))
 
     num_vertices = vertex_map.size_local
     x = ufl.SpatialCoordinate(msh)
@@ -1768,7 +1787,7 @@ def test_vertex_integral_rank_0(cell_type, ghost_mode, dtype):
     form = fem.create_form(compiled_form, [], msh, subdomains, {}, {}, [])
     expected_value_l = np.sum(msh.geometry.x[vertices, 0])
     value_l = fem.assemble_scalar(form)
-    assert expected_value_l == pytest.approx(value_l, abs=5e4 * np.finfo(rdtype).eps)
+    assert expected_value_l == pytest.approx(value_l, abs=float(5e4 * np.finfo(rdtype).eps))
 
 
 @pytest.mark.parametrize(
@@ -1907,12 +1926,11 @@ def test_vertex_integral_rank_1(cell_type, ghost_mode, dtype):
         comm, x[0] * v * ufl.dP, form_compiler_options={"scalar_type": dtype}
     )
     form = fem.create_form(compiled_form, [V], msh, subdomains, {}, {}, [])
-    expected_value_l = np.sum(msh.geometry.x[vertices, 0])
     expected_value_l = np.zeros(num_vertices, dtype=rdtype)
     expected_value_l[vertices] = msh.geometry.x[vertices, 0]
     value_l = fem.assemble_vector(form)
     assert expected_value_l == pytest.approx(
-        value_l.array[: expected_value_l.size], abs=5e4 * np.finfo(rdtype).eps
+        value_l.array[: expected_value_l.size], abs=float(5e4 * np.finfo(rdtype).eps)
     )
 
 
@@ -1943,11 +1961,10 @@ def test_vertex_integral_rank_1(cell_type, ghost_mode, dtype):
         ),
     ],
 )
-def test_ridge_integrals_rank1_2D(cell_type, ghost_mode, dtype):
+def test_ridge_integrals_rank1_2D(cell_type, ghost_mode, dtype) -> None:
     comm = MPI.COMM_WORLD
     rdtype = np.real(dtype(0)).dtype
 
-    msh = None
     msh = mesh.create_unit_square(
         comm, 4, 4, cell_type=cell_type, ghost_mode=ghost_mode, dtype=rdtype
     )
@@ -2000,7 +2017,7 @@ def test_ridge_integrals_rank1_2D(cell_type, ghost_mode, dtype):
         ),
     ],
 )
-def test_ridge_integrals_rank0(cell_type, ghost_mode, dtype):
+def test_ridge_integrals_rank0(cell_type, ghost_mode, dtype) -> None:
     comm = MPI.COMM_WORLD
     rdtype = np.real(dtype(0)).dtype
 
@@ -2074,7 +2091,7 @@ def test_ridge_integrals_rank0(cell_type, ghost_mode, dtype):
         ),
     ],
 )
-def test_ridge_integrals_rank1_3D(cell_type, ghost_mode, dtype, coefficient):
+def test_ridge_integrals_rank1_3D(cell_type, ghost_mode, dtype, coefficient) -> None:
     comm = MPI.COMM_WORLD
     rdtype = np.real(dtype(0)).dtype
 
@@ -2086,7 +2103,7 @@ def test_ridge_integrals_rank1_3D(cell_type, ghost_mode, dtype, coefficient):
 
     el = ("Lagrange", 3, (gdim,))
 
-    volume_element = basix.ufl.element(el[0], msh.basix_cell(), el[1], shape=el[2], dtype=rdtype)
+    volume_element = element(el[0], msh.basix_cell(), el[1], shape=el[2], dtype=rdtype)
     V = dolfinx.fem.functionspace(msh, volume_element)
 
     x = ufl.SpatialCoordinate(msh)
@@ -2138,21 +2155,18 @@ def test_ridge_integrals_rank1_3D(cell_type, ghost_mode, dtype, coefficient):
         connectivity = np.zeros((0, 2), dtype=np.int64)
 
     c_el = ufl.Mesh(
-        basix.ufl.element(
-            "Lagrange", basix.CellType.interval, 1, shape=(nodes.shape[1],), dtype=rdtype
-        ),
+        element("Lagrange", basix.CellType.interval, 1, shape=(nodes.shape[1],), dtype=rdtype),
     )
     line_mesh = dolfinx.mesh.create_mesh(
         MPI.COMM_WORLD,
         x=nodes,
         cells=connectivity,
         e=c_el,
-        partitioner=dolfinx.mesh.create_cell_partitioner(ghost_mode, 2),
+        partitioner=graph.partitioner(),
+        ghost_mode=ghost_mode,
     )
 
-    line_element = basix.ufl.element(
-        el[0], line_mesh.basix_cell(), el[1], shape=el[2], dtype=rdtype
-    )
+    line_element = element(el[0], line_mesh.basix_cell(), el[1], shape=el[2], dtype=rdtype)
     Q = dolfinx.fem.functionspace(line_mesh, line_element)
     q = ufl.TestFunction(Q)
 

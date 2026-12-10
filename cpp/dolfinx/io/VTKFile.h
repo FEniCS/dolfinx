@@ -13,6 +13,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 
 namespace pugi
 {
@@ -48,10 +49,26 @@ class VTKFile
 public:
   /// Create VTK file
   VTKFile(MPI_Comm comm, const std::filesystem::path& filename,
-          const std::string& file_mode);
+          std::string_view file_mode);
+
+  // Copy constructor (deleted)
+  VTKFile(const VTKFile& file) = delete;
+
+  /// Move constructor
+  /// @note Defaulted in the .cpp, where pugi::xml_document is complete.
+  /// `noexcept` is explicit because it is not computed for a move
+  /// defaulted outside its first declaration.
+  VTKFile(VTKFile&& file) noexcept;
 
   /// Destructor
   ~VTKFile();
+
+  // Copy assignment (deleted)
+  VTKFile& operator=(const VTKFile& file) = delete;
+
+  /// Move assignment
+  /// @note Defaulted in the .cpp; see the move constructor.
+  VTKFile& operator=(VTKFile&& file) noexcept;
 
   /// Close file
   void close();
@@ -64,9 +81,9 @@ public:
   /// Supports arbitrary order Lagrange isoparametric cells.
   ///
   /// @param[in] mesh Mesh to write to file.
-  /// @param[in] time Time parameter to associate with `mesh`.
+  /// @param[in] t Time parameter to associate with `mesh`.
   template <std::floating_point U>
-  void write(const mesh::Mesh<U>& mesh, double time = 0.0);
+  void write(const mesh::Mesh<U>& mesh, double t = 0.0);
 
   /// @brief Write finite elements function with an associated time
   /// step.

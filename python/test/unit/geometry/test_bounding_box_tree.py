@@ -20,6 +20,7 @@ from dolfinx.geometry import (
     compute_distances_gjk,
     create_midpoint_tree,
     determine_point_ownership,
+    squared_distance,
 )
 from dolfinx.mesh import (
     CellType,
@@ -98,7 +99,7 @@ def find_colliding_cells(mesh, bbox, dtype, num_threads):
 @pytest.mark.skip_in_parallel
 @pytest.mark.parametrize("padding", [True, False])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_padded_bbox(padding, dtype):
+def test_padded_bbox(padding, dtype) -> None:
     """Test collision between two meshes separated by a distance of
     epsilon, and check if padding the mesh creates a possible
     collision.
@@ -149,7 +150,7 @@ def rotation_matrix(axis, angle):
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_empty_tree(dtype):
+def test_empty_tree(dtype) -> None:
     mesh = create_unit_interval(MPI.COMM_WORLD, 16, dtype=dtype)
     bbtree = bb_tree(mesh, mesh.topology.dim, padding=0.0, entities=np.empty(0, dtype=dtype))
     assert bbtree.num_bboxes == 0
@@ -157,7 +158,7 @@ def test_empty_tree(dtype):
 
 @pytest.mark.skip_in_parallel
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_compute_collisions_point_1d(dtype):
+def test_compute_collisions_point_1d(dtype) -> None:
     N = 16
     p = np.array([0.3, 0, 0], dtype=dtype)
     mesh = create_unit_interval(MPI.COMM_WORLD, N, dtype=dtype)
@@ -171,7 +172,6 @@ def test_compute_collisions_point_1d(dtype):
     tree = bb_tree(mesh, tdim, padding=0.0)
     entities = compute_collisions_points(tree, p)
 
-    assert repr(entities) == "<AdjacencyList> with 1 nodes\n  0: [4 ]\n"
     assert len(entities.array) == 1
 
     # Get the vertices of the geometry
@@ -185,7 +185,7 @@ def test_compute_collisions_point_1d(dtype):
 @pytest.mark.skip_in_parallel
 @pytest.mark.parametrize("point", [np.array([0.52, 0, 0]), np.array([0.9, 0, 0])])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_compute_collisions_tree_1d(point, dtype):
+def test_compute_collisions_tree_1d(point, dtype) -> None:
     mesh_A = create_unit_interval(MPI.COMM_WORLD, 16, dtype=dtype)
 
     def locator_A(x):
@@ -228,7 +228,7 @@ def test_compute_collisions_tree_1d(point, dtype):
 @pytest.mark.parametrize("num_threads", [1, 2])
 @pytest.mark.parametrize("point", [np.array([0.52, 0.51, 0.0]), np.array([0.9, -0.9, 0.0])])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_compute_collisions_tree_2d(point, dtype, num_threads):
+def test_compute_collisions_tree_2d(point, dtype, num_threads) -> None:
     mesh_A = create_unit_square(MPI.COMM_WORLD, 3, 3, dtype=dtype)
     mesh_B = create_unit_square(MPI.COMM_WORLD, 5, 5, dtype=dtype)
     bgeom = mesh_B.geometry.x
@@ -253,7 +253,7 @@ def test_compute_collisions_tree_2d(point, dtype, num_threads):
 @pytest.mark.parametrize("num_threads", [1, 2])
 @pytest.mark.parametrize("point", [np.array([0.52, 0.51, 0.3]), np.array([0.9, -0.9, 0.3])])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_compute_collisions_tree_3d(point, dtype, num_threads):
+def test_compute_collisions_tree_3d(point, dtype, num_threads) -> None:
     M = 10
     mesh_A = create_unit_cube(MPI.COMM_WORLD, M, M, M, dtype=dtype)
     mesh_B = create_unit_cube(MPI.COMM_WORLD, M, M, M, dtype=dtype)
@@ -278,7 +278,7 @@ def test_compute_collisions_tree_3d(point, dtype, num_threads):
 
 @pytest.mark.parametrize("dim", [0, 1])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_compute_closest_entity_1d(dim, dtype):
+def test_compute_closest_entity_1d(dim, dtype) -> None:
     ref_distance = 0.75
     N = 16
     points = np.array([[-ref_distance, 0, 0], [2 / N, 2 * ref_distance, 0]], dtype=dtype)
@@ -313,7 +313,7 @@ def test_compute_closest_entity_1d(dim, dtype):
 
 @pytest.mark.parametrize("dim", [0, 1, 2])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_compute_closest_entity_2d(dim, dtype):
+def test_compute_closest_entity_2d(dim, dtype) -> None:
     points = np.array([-1.0, -0.01, 0.0], dtype=dtype)
     mesh = create_unit_square(MPI.COMM_WORLD, 15, 15, dtype=dtype)
     mesh.topology.create_entities(dim)
@@ -344,7 +344,7 @@ def test_compute_closest_entity_2d(dim, dtype):
 
 @pytest.mark.parametrize("dim", [1, 2, 3])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_compute_closest_entity_3d(dim, dtype):
+def test_compute_closest_entity_3d(dim, dtype) -> None:
     points = np.array([[0.9, 0, 1.135]], dtype=dtype)
     mesh = create_unit_cube(MPI.COMM_WORLD, 8, 8, 8, dtype=dtype)
     mesh.topology.create_entities(dim)
@@ -374,35 +374,33 @@ def test_compute_closest_entity_3d(dim, dtype):
 
 @pytest.mark.parametrize("dim", [1, 2, 3])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_compute_closest_sub_entity(dim, dtype):
-    """Compute distance from subset of cells in a mesh to a point inside the mesh."""
-    ref_distance = 0.31
-    xc, yc, zc = 0.5, 0.5, 0.5
-    points = np.array([xc + ref_distance, yc, zc], dtype=dtype)
+def test_compute_closest_sub_entity(dim, dtype) -> None:
+    """Find a closest entity in a rank-local subset."""
+    xc = 0.5
+    point = np.array([xc + 0.31, 0.5, 0.5], dtype=dtype)
     mesh = create_unit_cube(MPI.COMM_WORLD, 8, 8, 8, dtype=dtype)
     mesh.topology.create_entities(dim)
     left_entities = locate_entities(mesh, dim, lambda x: x[0] <= xc)
     tree = bb_tree(mesh, dim, padding=0.0, entities=left_entities)
     midpoint_tree = create_midpoint_tree(mesh, dim, left_entities)
-    closest_entities = compute_closest_entity(tree, midpoint_tree, mesh, points)
+    closest = compute_closest_entity(tree, midpoint_tree, mesh, point)[0]
 
-    # Find which entity is colliding with known closest point on mesh
-    p_c = np.array([xc, yc, zc], dtype=dtype)
-    colliding_entity_bboxes = compute_collisions_points(tree, p_c)
-
-    # Refine search by checking for actual collision if the entities are
-    # cells
-    if dim == mesh.topology.dim:
-        colliding_cells = compute_colliding_cells(mesh, colliding_entity_bboxes, p_c).array
-        if len(colliding_cells) > 0:
-            assert np.isin(closest_entities[0], colliding_cells)
+    if left_entities.size == 0:
+        assert closest == -1
     else:
-        if len(colliding_entity_bboxes.links(0)) > 0:
-            assert np.isin(closest_entities[0], colliding_entity_bboxes.links(0))
+        chosen = left_entities == closest
+        assert np.any(chosen)
+        # The partition can have several equally close local entities.
+        distances = squared_distance(
+            mesh, dim, left_entities, np.tile(point, (len(left_entities), 1))
+        )
+        np.testing.assert_allclose(
+            distances[chosen][0], distances.min(), rtol=10 * np.finfo(dtype).eps
+        )
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_surface_bbtree(dtype):
+def test_surface_bbtree(dtype) -> None:
     """Test creation of BBTree on subset of entities(surface cells)."""
     mesh = create_unit_cube(MPI.COMM_WORLD, 8, 8, 8, dtype=dtype)
     mesh.topology.create_connectivity(mesh.topology.dim - 1, mesh.topology.dim)
@@ -418,7 +416,7 @@ def test_surface_bbtree(dtype):
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_sub_bbtree_codim1(dtype):
+def test_sub_bbtree_codim1(dtype) -> None:
     """Testing point collision with a BoundingBoxTree of sub entities."""
     mesh = create_unit_cube(MPI.COMM_WORLD, 4, 4, 4, cell_type=CellType.hexahedron, dtype=dtype)
     tdim = mesh.topology.dim
@@ -450,7 +448,7 @@ def test_sub_bbtree_codim1(dtype):
 
 @pytest.mark.parametrize("comm", [MPI.COMM_WORLD, MPI.COMM_SELF])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_serial_global_bb_tree(dtype, comm):
+def test_serial_global_bb_tree(dtype, comm) -> None:
     # Test if global bb tree with only one node returns the correct collision
     mesh = create_unit_cube(comm, 4, 5, 3)
 
@@ -494,7 +492,7 @@ def test_sub_bbtree_box(ct, N, dtype):
 
 @pytest.mark.skip_in_parallel
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_surface_bbtree_collision(dtype):
+def test_surface_bbtree_collision(dtype) -> None:
     """Compute collision between two meshes, where only one cell of each mesh are colliding."""
     tdim = 3
     mesh1 = create_unit_cube(MPI.COMM_WORLD, 3, 3, 3, CellType.hexahedron, dtype=dtype)
@@ -521,7 +519,7 @@ def test_surface_bbtree_collision(dtype):
 
 @pytest.mark.parametrize("ct", [CellType.tetrahedron])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_shift_bbtree(ct, dtype):
+def test_shift_bbtree(ct, dtype) -> None:
     tdim = 3
     mesh = create_unit_cube(MPI.COMM_WORLD, 3, 3, 3, ct, dtype=dtype)
     bbtree = bb_tree(mesh, tdim, padding=0.0)
@@ -542,7 +540,7 @@ def test_shift_bbtree(ct, dtype):
 @pytest.mark.parametrize("dim", [2, 3])
 @pytest.mark.parametrize("affine", [True, False])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_determine_point_ownership(dim, affine, dtype):
+def test_determine_point_ownership(dim, affine, dtype) -> None:
     """Find point owners (ranks and cells) using bounding box trees + global communication
     and compare to point ownership data results.
     """
@@ -580,7 +578,7 @@ def test_determine_point_ownership(dim, affine, dtype):
     np.testing.assert_allclose(po.src_owner, rank)
 
     # Gather all midpoints to all processes and check that calling determine_point_ownership
-    # assignes data to the original rank.
+    # assigns data to the original rank.
     midpoints_per_rank = np.zeros(comm.size, dtype=np.int32)
     midpoints_offsets = np.zeros(comm.size, dtype=np.int32)
     comm.Allgather(np.array([local_midpoints.shape[0]], dtype=np.int32), midpoints_per_rank)
@@ -605,7 +603,7 @@ def test_determine_point_ownership(dim, affine, dtype):
     # (from each other process)
     assert len(global_po.dest_cells) == comm.size * (cell_map.size_local)
 
-    for cell, point in zip(global_po.dest_cells, global_po.dest_points):
+    for cell, point in zip(global_po.dest_cells, global_po.dest_points, strict=True):
         np.testing.assert_allclose(local_midpoints[cell], point)
 
     # Check ownership for subset of cells

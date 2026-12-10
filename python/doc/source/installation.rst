@@ -29,8 +29,7 @@ C++
 - C++ compiler (supporting the C++20 standard)
 - `Basix <https://github.com/FEniCS/basix>`_ (C++ interface)
 - `Boost <https://www.boost.org>`_
-- `CMake <https://cmake.org>`_ [build dependency]
-- HDF5 (with MPI support enabled)
+- `CMake <https://cmake.org>`_ (3.26 or later) [build dependency]
 - MPI (MPI-3 or later)
 - `pkg-config <https://www.freedesktop.org/wiki/Software/pkg-config/>`_ [build dependency via CMake]
 - `pugixml <https://pugixml.org/>`_
@@ -45,15 +44,20 @@ From ParMETIS, KaHIP or PT-SCOTCH, ParMETIS is recommended.
 
 - `ADIOS2 <https://github.com/ornladios/ADIOS2/>`_ (additional parallel
   IO support)
+- `HDF5 <https://www.hdfgroup.org/HDF5>`_ (with MPI support enabled; XDMF
+  and VTKHDF file IO)
 - `PETSc <https://petsc.org/>`_ [1]_ (linear and non-linear problems)
 - `SLEPc <https://slepc.upv.es/>`_ (eigenvalue problems)
-- `SuperLU_DIST <https://github.com/xiaoyeli/superlu_dist/>`_ [2]_ (linear problems with ``dolfinx::la::MatrixCSR``).
+- `SuperLU_DIST (>= 9.3.2) <https://github.com/xiaoyeli/superlu_dist/>`_ [2]_
+  (linear problems with ``dolfinx::la::MatrixCSR``). Configure SuperLU_DIST
+  with ``-DTPL_ENABLE_PARMETISLIB=ON`` and link it against either ParMETIS
+  or PT-SCOTCH's ParMETIS compatibility library (``libptscotchparmetisv3``).
 
 .. rubric:: Optional for demos
 
 - FFCx
 
-PETSc and FFCx are optional but recommended.
+HDF5, PETSc and FFCx are optional but recommended.
 
 Python interface
 ****************
@@ -114,13 +118,31 @@ To set the installation prefix::
     make install
 
 
+.. rubric:: PETSc and SLEPc installed as a Python package
+
+PETSc and SLEPc are located with ``pkg-config``. If ``PETSC_DIR``
+(``SLEPC_DIR``) is not set in the environment, the Python interpreter is
+asked for the prefix of an importable ``petsc`` (``slepc``) package,
+however it was installed. PETSc 3.25.5 or later is required, as earlier
+versions did not ship ``pkg-config`` files in the Python package tree.
+For example, with pip::
+
+    PETSC_CONFIGURE_OPTIONS="--download-parmetis --download-metis" \
+        pip install petsc petsc4py
+    cmake ../
+    make install
+
+PETSc installs the required graph partitioner into the same prefix,
+where it is picked up alongside PETSc itself.
+
+
 Python
 ******
 
 After installation of the C++ interface, from the ``python/`` directory
 the Python interface can be installed using::
 
-    python -m scikit_build_core.build requires | python -c "import sys, json; print(' '.join(json.load(sys.stdin)))" | xargs pip install
+    pip install --group pyproject.toml:build
     pip install --check-build-dependencies --no-build-isolation .
 
 

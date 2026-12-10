@@ -1,16 +1,16 @@
-// Copyright (C) 2017 Chris Richardson and Garth N. Wells
+// Copyright (C) 2017-2026 Chris Richardson and Garth N. Wells
 //
 // This file is part of DOLFINx (https://www.fenicsproject.org)
 //
 // SPDX-License-Identifier:    LGPL-3.0-or-later
 
 #include <dolfinx/common/log.h>
-#include <iostream>
+#include <format>
 #include <memory>
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
 #include <spdlog/sinks/basic_file_sink.h>
-
+#include <stdexcept>
 #include <string>
 
 namespace nb = nanobind;
@@ -33,15 +33,10 @@ void log(nb::module_& m)
       "set_output_file",
       [](const std::string& filename)
       {
-        try
-        {
-          auto logger = spdlog::basic_logger_mt("dolfinx", filename.c_str());
-          spdlog::set_default_logger(logger);
-        }
-        catch (const spdlog::spdlog_ex& ex)
-        {
-          std::cout << "Log init failed: " << ex.what() << "\n";
-        }
+        std::shared_ptr<spdlog::sinks::sink> file_sink
+            = std::make_shared<spdlog::sinks::basic_file_sink_mt>(filename,
+                                                                  true);
+        dolfinx::logger().sinks().push_back(file_sink);
       },
       nb::arg("filename"));
 
@@ -49,16 +44,15 @@ void log(nb::module_& m)
       "set_thread_name",
       [](const std::string& thread_name)
       {
-        std::string fmt
-            = "[%Y-%m-%d %H:%M:%S.%e] [" + thread_name + "] [%l] %v";
-        spdlog::set_pattern(fmt);
+        dolfinx::logger().set_pattern(
+            std::format("[%Y-%m-%d %H:%M:%S.%e] [{}] [%l] %v", thread_name));
       },
       nb::arg("thread_name"));
 
   m.def(
       "set_log_level", [](spdlog::level::level_enum level)
-      { spdlog::set_level(level); }, nb::arg("level"));
-  m.def("get_log_level", []() { return spdlog::get_level(); });
+      { dolfinx::logger().set_level(level); }, nb::arg("level"));
+  m.def("get_log_level", []() { return dolfinx::logger().level(); });
   m.def(
       "log",
       [](spdlog::level::level_enum level, const std::string& s)
@@ -66,28 +60,27 @@ void log(nb::module_& m)
         switch (level)
         {
         case (spdlog::level::level_enum::trace):
-          spdlog::trace(s.c_str());
+          dolfinx::logger().trace(s);
           break;
         case (spdlog::level::level_enum::debug):
-          spdlog::debug(s.c_str());
+          dolfinx::logger().debug(s);
           break;
         case (spdlog::level::level_enum::info):
-          spdlog::info(s.c_str());
+          dolfinx::logger().info(s);
           break;
         case (spdlog::level::level_enum::warn):
-          spdlog::warn(s.c_str());
+          dolfinx::logger().warn(s);
           break;
         case (spdlog::level::level_enum::err):
-          spdlog::error(s.c_str());
+          dolfinx::logger().error(s);
           break;
         case (spdlog::level::level_enum::critical):
-          spdlog::critical(s.c_str());
+          dolfinx::logger().critical(s);
           break;
         case (spdlog::level::level_enum::off):
           break;
         default:
-          throw std::runtime_error("Log level not supported");
-          break;
+          throw std::invalid_argument("Log level not supported.");
         }
       },
       nb::arg("level"), nb::arg("s"));

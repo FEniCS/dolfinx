@@ -1,10 +1,13 @@
 // Copyright (C) 2024 Massimiliano Leoni
+// Copyright (C) 2026 Garth N. Wells
 //
 // This file is part of DOLFINx (https://www.fenicsproject.org)
 //
 // SPDX-License-Identifier:    LGPL-3.0-or-later
 //
 // Unit tests for reading meshtags by name
+
+#ifdef HAS_HDF5
 
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -16,6 +19,7 @@
 #include <dolfinx/mesh/generation.h>
 #include <dolfinx/mesh/utils.h>
 #include <numeric>
+#include <stdexcept>
 #include <string>
 
 using namespace dolfinx;
@@ -29,7 +33,7 @@ void test_read_named_meshtags()
   constexpr std::int32_t material_value = 2;
 
   // Create mesh
-  auto part = mesh::create_cell_partitioner(mesh::GhostMode::none, 2);
+  auto part = graph::partition_graph;
   auto mesh = std::make_shared<mesh::Mesh<double>>(
       mesh::create_rectangle(MPI_COMM_WORLD, {{{0.0, 0.0}, {1.0, 1.0}}}, {3, 3},
                              mesh::CellType::triangle, part));
@@ -40,13 +44,11 @@ void test_read_named_meshtags()
 
   std::vector<std::int32_t> domain_values(n_cells, domain_value);
   mesh::MeshTags<std::int32_t> mt_domains(mesh->topology(), 2, indices,
-                                          domain_values);
-  mt_domains.name = "domain";
+                                          domain_values, "domain");
 
   std::vector<std::int32_t> material_values(n_cells, material_value);
   mesh::MeshTags<std::int32_t> mt_materials(mesh->topology(), 2, indices,
-                                            material_values);
-  mt_materials.name = "material";
+                                            material_values, "material");
 
   io::XDMFFile file(mesh->comm(), mesh_file_name, "w",
                     io::XDMFFile::Encoding::HDF5);
@@ -75,7 +77,8 @@ void test_read_named_meshtags()
       = mesh_file.read_meshtags(*mesh, "material", "material", "/Xdmf/Domain");
   CHECK(mt_material.values().front() == material_value);
 
-  CHECK_THROWS(mesh_file.read_meshtags(*mesh, "mesh", "missing"));
+  CHECK_THROWS_AS(mesh_file.read_meshtags(*mesh, "mesh", "missing"),
+                  std::out_of_range);
   mesh_file.close();
 }
 } // namespace
@@ -84,3 +87,5 @@ TEST_CASE("Read meshtag by name", "[read_meshtag_by_name]")
 {
   test_read_named_meshtags();
 }
+
+#endif

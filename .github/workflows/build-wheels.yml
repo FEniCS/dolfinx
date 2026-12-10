@@ -1,9 +1,13 @@
 name: Build wheels
 
-# By default this action does not push to test or production PyPI.  The wheels
-# are available as an artifact that can be downloaded and tested locally.
+# By default this action does not push to Test PyPI. The wheels are available
+# as an artifact that can be downloaded and tested locally. Uploads to the
+# production PyPI index are deliberately not supported. The scheduled run
+# builds the whole stack from main and pushes it to Test PyPI.
 
 on:
+  schedule:
+    - cron: "0 2 */3 * *"
   workflow_dispatch:
     inputs:
       dolfinx_ref:
@@ -30,6 +34,11 @@ on:
         description: "ffcx git ref to checkout"
         default: "main"
         type: string
+
+      test_pypi_publish:
+        description: "Publish to Test PyPI (requires build_fenicsx_stack)"
+        default: false
+        type: boolean
 
   workflow_call:
     inputs:
@@ -58,152 +67,380 @@ on:
         default: "main"
         type: string
 
+      test_pypi_publish:
+        description: "Publish to Test PyPI (requires build_fenicsx_stack)"
+        default: false
+        type: boolean
+
+# Scheduled runs have no inputs.
+env:
+  BUILD_STACK: ${{ github.event_name == 'schedule' || inputs.build_fenicsx_stack }}
+
 jobs:
+  dev_version:
+    name: Compute development version stamp
+    runs-on: ubuntu-latest
+    outputs:
+      stamp: ${{ steps.stamp.outputs.stamp }}
+    steps:
+      - name: Check publishing inputs
+        if: ${{ inputs.test_pypi_publish && !inputs.build_fenicsx_stack }}
+        run: |
+          echo "::error::Publishing to Test PyPI requires build_fenicsx_stack"
+          exit 1
+
+      # One stamp shared by every matrix job keeps the stack's pins consistent.
+      - name: Compute stamp
+        id: stamp
+        run: echo "stamp=$(date -u +%Y%m%d%H%M)" >> "$GITHUB_OUTPUT"
+
   build_wheels:
     name: Build wheels
+    needs: dev_version
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm]
+        include:
+          - os: ubuntu-latest
+            cibw_build: cp312-manylinux_x86_64
+          - os: ubuntu-24.04-arm
+            cibw_build: cp312-manylinux_aarch64
+          - os: macos-15
+            cibw_build: cp312-macosx_arm64
+          - os: macos-15-intel
+            cibw_build: cp312-macosx_x86_64
+          - os: windows-2022
+            cibw_build: cp312-win_amd64
+
+    permissions:
+      packages: write
 
     env:
-      CIBW_BUILD: cp312-manylinux_x86_64 cp312-manylinux_aarch64
+      CIBW_BUILD: ${{ matrix.cibw_build }}
       CIBW_BUILD_VERBOSITY: 1
-      CIBW_ENVIRONMENT: PIP_EXTRA_INDEX_URL=file:///project/simple
       CIBW_ARCHS_LINUX: native
+      CIBW_ARCHS_MACOS: native
+      CIBW_ARCHS_WINDOWS: AMD64
       CIBW_MANYLINUX_X86_64_IMAGE: quay.io/pypa/manylinux_2_34_x86_64:latest
       CIBW_MANYLINUX_AARCH64_IMAGE: quay.io/pypa/manylinux_2_34_aarch64:latest
+      # vcpkg is pre-installed on the windows-2022 runner image.
+      VCPKG_EXE: C:/vcpkg/vcpkg
+      VCPKG_BINARY_SOURCES: "clear;nuget,https://nuget.pkg.github.com/FEniCS/index.json,readwrite"
 
     steps:
-      - uses: actions/setup-python@v6
+      - name: Add NuGet sources (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          NUGET_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          .$(${{ env.VCPKG_EXE }} fetch nuget) `
+            sources add `
+            -Source "https://nuget.pkg.github.com/FEniCS/index.json" `
+            -StorePasswordInClearText `
+            -Name GitHubPackages `
+            -UserName "FEniCS" `
+            -Password "$env:NUGET_TOKEN"
+          .$(${{ env.VCPKG_EXE }} fetch nuget) `
+            setapikey "$env:NUGET_TOKEN" `
+            -Source "https://nuget.pkg.github.com/FEniCS/index.json"
+
+      - name: Install Intel MPI (Windows)
+        if: runner.os == 'Windows'
+        uses: mpi4py/setup-mpi@v1.4.5
+        with:
+          mpi: "intelmpi"
+
+      # Ninja needs cl.exe on PATH.
+      - name: Set up MSVC (Windows)
+        if: runner.os == 'Windows'
+        uses: TheMrMilchmann/setup-msvc-dev@v4
+        with:
+          arch: x64
+
+      - uses: actions/setup-python@v7
 
       - name: Install Python dependencies
-        run: python -m pip install cibuildwheel simple503 build
+        run: python -m pip install cibuildwheel build packaging tomlkit
 
       - name: Checkout UFL
-        if: ${{ github.event.inputs.build_fenicsx_stack == 'true' }}
-        uses: actions/checkout@v6
+        if: ${{ env.BUILD_STACK == 'true' }}
+        uses: actions/checkout@v7
         with:
           repository: FEniCS/ufl
           path: ufl
-          ref: ${{ github.event.inputs.ufl_ref }}
-
-      - name: Build UFL wheel
-        if: ${{ github.event.inputs.build_fenicsx_stack == 'true' }}
-        run: |
-          python -m build -o wheelhouse/ ufl/
+          ref: ${{ inputs.ufl_ref || 'main' }}
 
       - name: Checkout FFCx
-        if: ${{ github.event.inputs.build_fenicsx_stack == 'true' }}
-        uses: actions/checkout@v6
+        if: ${{ env.BUILD_STACK == 'true' }}
+        uses: actions/checkout@v7
         with:
           repository: FEniCS/ffcx
           path: ffcx
-          ref: ${{ github.event.inputs.ffcx_ref }}
+          ref: ${{ inputs.ffcx_ref || 'main' }}
 
-      - name: Build FFCx wheel
-        if: ${{ github.event.inputs.build_fenicsx_stack == 'true' }}
-        run: |
-          python -m build -o wheelhouse/ ffcx/
-      
       - name: Checkout Basix
-        if: ${{ github.event.inputs.build_fenicsx_stack == 'true' }}
-        uses: actions/checkout@v6
+        if: ${{ env.BUILD_STACK == 'true' }}
+        uses: actions/checkout@v7
         with:
           repository: FEniCS/basix
           path: basix
-          ref: ${{ github.event.inputs.basix_ref }}
-
-      - name: Build Basix wheel
-        if: ${{ github.event.inputs.build_fenicsx_stack == 'true' }}
-        working-directory: basix/
-        run: |
-          python -m cibuildwheel --output-dir ../wheelhouse/ .
-
-      - name: Make temporary simple503 repository
-        run: |
-          mkdir -p simple
-          cp wheelhouse/* simple/
-          python -m simple503 --base-url file:///project/simple simple/
+          ref: ${{ inputs.basix_ref || 'main' }}
 
       - name: Checkout DOLFINx
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           path: dolfinx
-          ref: ${{ github.event.inputs.dolfinx_ref }}
+          ref: ${{ inputs.dolfinx_ref || 'main' }}
 
-      # fenics-ffcx and fenics-basix are required by DOLFINx C++ build
-      # mpi4py and petsc4py are build_requirements of DOLFINx Python
+      # PyPI never accepts a filename twice, so each build gets a unique
+      # .devN. The stack is pinned exactly since DOLFINx links against the
+      # Basix it was built with. Only the wheels fix the MPI family, so the
+      # MPI check is injected here.
+      - name: Prepare sources for wheels
+        shell: bash
+        run: |
+          python dolfinx/.github/wheels/wheels-modify-source.py \
+            --dev-stamp ${{ needs.dev_version.outputs.stamp }} \
+            ${{ env.BUILD_STACK == 'true' && '--build-stack' || '' }}
+          git -C dolfinx diff python/pyproject.toml python/dolfinx/__init__.py
+
+      - name: Build UFL wheel
+        if: ${{ env.BUILD_STACK == 'true' }}
+        run: |
+          python -m build -o wheelhouse/ ufl/
+
+      - name: Build FFCx wheel
+        if: ${{ env.BUILD_STACK == 'true' }}
+        run: |
+          python -m build -o wheelhouse/ ffcx/
+
+      # The Basix tests need the UFL wheel built above, which only the
+      # project directory makes visible inside the Linux container.
+      - name: Build Basix wheel
+        if: ${{ env.BUILD_STACK == 'true' }}
+        working-directory: basix/
+        shell: bash
+        env:
+          PIP_FIND_LINKS: ${{ github.workspace }}/basix/stack-wheels
+          CIBW_ENVIRONMENT_LINUX: PIP_FIND_LINKS=/project/stack-wheels
+          CIBW_INHERIT: "environment-linux: append"
+        run: |
+          mkdir -p stack-wheels
+          cp ../wheelhouse/fenics_ufl-*.whl stack-wheels/
+          python -m cibuildwheel --output-dir ../wheelhouse/ .
+
+      - name: Make wheelhouse directory
+        shell: bash
+        run: mkdir -p wheelhouse/
+
+      # The vcpkg overlay ports set the SCOTCH and SuperLU_DIST versions on all platforms.
+      - name: Read SCOTCH and SuperLU_DIST versions
+        shell: bash
+        run: |
+          overlay=dolfinx/cpp/cmake/vcpkg-overlay
+          echo "SCOTCH_VERSION=$(jq -r .version $overlay/scotch/vcpkg.json)" >> "$GITHUB_ENV"
+          echo "SUPERLU_DIST_VERSION=$(jq -r .version $overlay/superlu-dist/vcpkg.json)" >> "$GITHUB_ENV"
+
       - name: Build DOLFINx wheel
         run: |
           python -m cibuildwheel --output-dir wheelhouse/ dolfinx/python
         env:
+          # Environment
+          CIBW_ENVIRONMENT_LINUX: PIP_FIND_LINKS=/project/wheelhouse
+
+          # When using Homebrew the packaged .so are always built on the macOS
+          # SDK version of the current system. Consequently
+          # MACOSX_DEPLOYMENT_TARGET must be set to the SDK version of the
+          # current system.
+          CIBW_ENVIRONMENT_MACOS: >
+            PIP_FIND_LINKS=$GITHUB_WORKSPACE/wheelhouse
+            MACOSX_DEPLOYMENT_TARGET=$(xcrun --sdk macosx --show-sdk-version)
+            CMAKE_PREFIX_PATH=$GITHUB_WORKSPACE/dolfinx-install:$(brew --prefix)
+
+          CIBW_ENVIRONMENT_WINDOWS: >
+            PIP_FIND_LINKS=$GITHUB_WORKSPACE/wheelhouse
+            CMAKE_PREFIX_PATH=$GITHUB_WORKSPACE/dolfinx-install
+            CMAKE_GENERATOR=Ninja
+
+          # DOLFINx C++ and its dependencies
           CIBW_BEFORE_BUILD_LINUX: >
             dnf -y update &&
             dnf install -y dnf-plugins-core &&
             dnf install -y epel-release &&
             /usr/bin/crb enable &&
             dnf -y update &&
-            dnf -y install boost-devel boost-program-options git hdf5-mpich-devel make \
+            dnf -y install git hdf5-mpich-devel make \
               mpich-devel ninja-build openblas-devel pugixml-devel spdlog-devel &&
+            (for i in 1 2 3; do curl -L https://archives.boost.io/release/1.92.0/source/boost_1_92_0.tar.gz | tar -xz && exit 0; sleep 10; done; exit 1) &&
+            (cd boost_1_92_0/ && ./bootstrap.sh --prefix=/usr/local &&
+              ./b2 -d0 --prefix=/usr/local --with-headers install) &&
             ln -s /usr/include/mpich-$(arch) /usr/lib64/mpich/include &&
-            git clone --branch v7.0.9 --single-branch https://gitlab.inria.fr/scotch/scotch.git &&
-            cmake -G Ninja -S scotch/ -B scotch-build-dir/ -DCMAKE_INSTALL_PREFIX=/usr/local \
-              -DBUILD_SHARED_LIBS=ON -DMPI_HOME=/usr/lib64/mpich &&
+            mkdir -p scotch &&
+            (for i in 1 2 3; do curl -L https://gitlab.inria.fr/scotch/scotch/-/archive/v${{ env.SCOTCH_VERSION }}/scotch-v${{ env.SCOTCH_VERSION }}.tar.bz2 | tar -xj --strip-components=1 -C scotch && exit 0; sleep 10; done; exit 1) &&
+            cmake -G Ninja -S scotch/ -B scotch-build-dir/ \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DBUILD_SHARED_LIBS=ON \
+              -DCMAKE_PREFIX_PATH=/usr/lib64/mpich \
+              -DBUILD_LIBSCOTCHMETIS=ON \
+              -DINSTALL_METIS_HEADERS=ON &&
             cmake --build scotch-build-dir/ &&
             cmake --install scotch-build-dir/ &&
-            pip -v install 'fenics-basix==0.11.0.dev0' 'fenics-ffcx==0.11.0.dev0' &&
+            git clone --branch v${{ env.SUPERLU_DIST_VERSION }} --single-branch https://github.com/xiaoyeli/superlu_dist.git &&
+            cmake -G Ninja -S superlu_dist/ -B superlu_dist-build-dir/ \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DBUILD_SHARED_LIBS=ON \
+              -DCMAKE_PREFIX_PATH=/usr/lib64/mpich \
+              -DTPL_ENABLE_PARMETISLIB=ON \
+              -DXSDK_ENABLE_Fortran=OFF \
+              -DTPL_PARMETIS_INCLUDE_DIRS=/usr/local/include \
+              -DTPL_PARMETIS_LIBRARIES="-lptscotchparmetisv3 -lptscotch -lptscotcherr -lscotchmetisv5 -lscotch -lscotcherr" \
+              -DCMAKE_C_FLAGS_INIT="-DSCOTCH_METIS_VERSION=5" \
+              -DTPL_ENABLE_LAPACKLIB=ON \
+              -Denable_openmp=OFF &&
+            cmake --build superlu_dist-build-dir/ &&
+            cmake --install superlu_dist-build-dir/ &&
+            echo /usr/local/lib64 > /etc/ld.so.conf.d/usr-local-lib64.conf && ldconfig &&
+            pip -v install --pre ${{ env.BUILD_STACK == 'true' && 'wheelhouse/fenics_*.whl' || 'fenics-basix fenics-ffcx' }} &&
             pip -v install mpi4py scikit-build-core[pyproject] nanobind &&
-            cmake -G Ninja -S dolfinx/cpp -B dolfinx-build-dir/ -DPython3_EXECUTABLE=$(which python) \
-              -DHDF5_ROOT=/usr/lib64/mpich -DMPI_HOME=/usr/lib64/mpich -DCMAKE_BUILD_TYPE=RelWithDebug &&
+            cmake -G Ninja -S dolfinx/cpp -B dolfinx-build-dir/ \
+              -DPython3_EXECUTABLE=$(which python) \
+              -DCMAKE_PREFIX_PATH=/usr/lib64/mpich \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DDOLFINX_ENABLE_HDF5=ON \
+              -DDOLFINX_ENABLE_SUPERLU_DIST=ON \
+              -DDOLFINX_ENABLE_SCOTCH=ON \
+              -DDOLFINX_ENABLE_PARMETIS=OFF &&
             cmake --build dolfinx-build-dir/ &&
             cmake --install dolfinx-build-dir/
-          CIBW_CONFIG_SETTINGS_LINUX: > 
-            cmake.args="-DMPI_HOME=/usr/lib64/mpich;-DHDF5_ROOT=/usr/lib64/mpich"
+
+          # As of 6/26 DOLFINx uses std::jthread which is only officially
+          # supported in macOS SDK 26. -fexperimental-library enables
+          # experimental std library support which allows the build to complete
+          # on macOS SDK 15.
+          CIBW_BEFORE_BUILD_MACOS: >
+            brew install boost hdf5-mpi ninja open-mpi openblas pkgconf pugixml spdlog &&
+            mkdir -p scotch &&
+            (for i in 1 2 3; do curl -L https://gitlab.inria.fr/scotch/scotch/-/archive/v${{ env.SCOTCH_VERSION }}/scotch-v${{ env.SCOTCH_VERSION }}.tar.bz2 | tar -xj --strip-components=1 -C scotch && exit 0; sleep 10; done; exit 1) &&
+            cmake -G Ninja -S scotch/ -B scotch-build-dir/ \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DBUILD_SHARED_LIBS=ON \
+              -DCMAKE_PREFIX_PATH=${CMAKE_PREFIX_PATH} \
+              -DBUILD_LIBSCOTCHMETIS=ON \
+              -DINSTALL_METIS_HEADERS=ON &&
+            cmake --build scotch-build-dir/ &&
+            sudo cmake --install scotch-build-dir/ &&
+            git clone --branch v${{ env.SUPERLU_DIST_VERSION }} --single-branch https://github.com/xiaoyeli/superlu_dist.git &&
+            cmake -G Ninja -S superlu_dist/ -B superlu_dist-build-dir/ \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DBUILD_SHARED_LIBS=ON \
+              -DCMAKE_PREFIX_PATH=${CMAKE_PREFIX_PATH} \
+              -DTPL_ENABLE_PARMETISLIB=ON \
+              -DXSDK_ENABLE_Fortran=OFF \
+              -DTPL_PARMETIS_INCLUDE_DIRS=/usr/local/include \
+              -DTPL_PARMETIS_LIBRARIES="-lptscotchparmetisv3 -lptscotch -lptscotcherr -lscotchmetisv5 -lscotch -lscotcherr" \
+              -DCMAKE_C_FLAGS_INIT="-DSCOTCH_METIS_VERSION=5" \
+              -DTPL_ENABLE_LAPACKLIB=ON \
+              -Denable_openmp=OFF &&
+            cmake --build superlu_dist-build-dir/ &&
+            sudo cmake --install superlu_dist-build-dir/ &&
+            pip -v install --pre ${{ env.BUILD_STACK == 'true' && 'wheelhouse/fenics_*.whl' || 'fenics-basix fenics-ffcx' }} &&
+            pip -v install wheel mpi4py scikit-build-core[pyproject] nanobind &&
+            cmake -G Ninja -S $GITHUB_WORKSPACE/dolfinx/cpp -B $GITHUB_WORKSPACE/dolfinx-build-dir/ \
+              -DPython3_EXECUTABLE=$(which python) \
+              -DCMAKE_CXX_FLAGS_INIT="-fexperimental-library" \
+              -DCMAKE_PREFIX_PATH=${CMAKE_PREFIX_PATH} \
+              -DDOLFINX_ENABLE_HDF5=ON \
+              -DDOLFINX_ENABLE_SCOTCH=ON \
+              -DDOLFINX_ENABLE_PARMETIS=OFF \
+              -DDOLFINX_ENABLE_SUPERLU_DIST=ON \
+              -DCMAKE_BUILD_TYPE=Release &&
+            cmake --build $GITHUB_WORKSPACE/dolfinx-build-dir/ &&
+            sudo cmake --install dolfinx-build-dir/
+
+          CIBW_BEFORE_BUILD_WINDOWS: >
+            pwsh -NoProfile -Command "if ($env:BUILD_STACK -eq 'true') { pip -v install --pre (Get-ChildItem wheelhouse/fenics_*.whl).FullName }
+            else { pip -v install --pre fenics-basix fenics-ffcx }; exit $LASTEXITCODE" &&
+            pip -v install mpi4py ninja scikit-build-core[pyproject] nanobind delvewheel &&
+            cmake -G Ninja -S dolfinx/cpp -B dolfinx-build-dir/ -DCMAKE_BUILD_TYPE=Release -DDOLFINX_ENABLE_HDF5=ON -DINSTALL_RUNTIME_DEPENDENCIES=ON -DCMAKE_TOOLCHAIN_FILE=%VCPKG_INSTALLATION_ROOT%/scripts/buildsystems/vcpkg.cmake -DVCPKG_OVERLAY_PORTS=dolfinx/cpp/cmake/vcpkg-overlay &&
+            cmake --build dolfinx-build-dir/ &&
+            cmake --install dolfinx-build-dir/ --prefix %GITHUB_WORKSPACE%/dolfinx-install
+
+          # DOLFINx Python wheel
+          CIBW_CONFIG_SETTINGS_LINUX: >
+            cmake.args="-DCMAKE_PREFIX_PATH=/usr/lib64/mpich"
             wheel.py-api=cp312
-            cmake.build-type="RelWithDebug"
+            cmake.build-type="Release"
+
+          CIBW_CONFIG_SETTINGS_MACOS: >
+            cmake.args="-DCMAKE_PREFIX_PATH=$CMAKE_PREFIX_PATH;-DCMAKE_CXX_FLAGS_INIT=-fexperimental-library"
+            wheel.py-api=cp312
+            cmake.build-type="Release"
+
+          CIBW_CONFIG_SETTINGS_WINDOWS: >
+            cmake.args="-DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake;-DVCPKG_OVERLAY_PORTS=../cpp/cmake/vcpkg-overlay"
+            wheel.py-api=cp312
+            cmake.build-type="Release"
+
           CIBW_BUILD_FRONTEND: "build; args: -nx"
+
+          # Wheel repair
+
+          # This comment applies to Linux and Windows (.dlls).
+          # Excluding libbasix.so, libmpi.so and libfabric.so stops delvewheel
+          # vendoring a copy of those .so and all of their dependencies into
+          # DOLFINx. DOLFINx's __init__.py does import basix and import mpi4py
+          # which add the needed .so to the runtime environment before `from
+          # dolfinx import cpp`.
           CIBW_REPAIR_WHEEL_COMMAND_LINUX: >
-            export LD_LIBRARY_PATH=$(python -c "import site; print(site.getsitepackages()[0] + '/fenics_basix.libs')"):${LD_LIBRARY_PATH} &&
-            auditwheel repair --exclude libmpi.so.* -w {dest_dir} {wheel} &&
+            auditwheel repair --exclude libmpi.so* --exclude libbasix.so* -w {dest_dir} {wheel} &&
             pipx run abi3audit --verbose --strict --report {wheel}
+
+          # delocate leaves --excluded libraries pointing at Homebrew, so
+          # repoint them at @rpath to match the install name of the copy that
+          # basix and mpi4py already loaded. Also have to re-code sign as
+          # crytographic hash broken by otool.
+          CIBW_REPAIR_WHEEL_COMMAND_MACOS: >
+            delocate-listdeps --depending {wheel} &&
+            delocate-wheel --require-archs {delocate_archs} --exclude libmpi --exclude libbasix -w {dest_dir} {wheel} &&
+            wheel unpack {dest_dir}/*.whl -d {dest_dir}/unpacked &&
+            rm {dest_dir}/*.whl &&
+            find {dest_dir}/unpacked \( -name "*.so" -o -name "*.dylib" \) | while read -r f; do for dep in $(otool -L "$f" | awk '/lib(mpi|basix)(\.[0-9]+)+\.dylib/{print $1}'); do install_name_tool -change "$dep" @rpath/$(basename "$dep") "$f"; done; done &&
+            find {dest_dir}/unpacked \( -name "*.so" -o -name "*.dylib" \) | xargs -I% codesign --force --sign - % &&
+            wheel pack {dest_dir}/unpacked/* -d {dest_dir} &&
+            pipx run abi3audit --verbose --strict --report {wheel}
+
+          # The Visual Studio install that the JIT requires already provides
+          # msvcp140.dll and msvcp140_atomic_wait.dll.
+          CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: >
+            delvewheel repair -v
+            --exclude "impi.dll;libfabric.dll;msvcp140.dll;msvcp140_atomic_wait.dll;basix.dll"
+            --add-path "%GITHUB_WORKSPACE%/dolfinx-install/bin;%GITHUB_WORKSPACE%/dolfinx-build-dir/vcpkg_installed/x64-windows/bin"
+            -w {dest_dir} {wheel}
+
+          # Tests
           CIBW_TEST_REQUIRES: pytest-xdist
-          CIBW_TEST_EXTRAS: test
-          CIBW_TEST_COMMAND: >
+          CIBW_TEST_GROUPS: test
+
+          CIBW_TEST_COMMAND_LINUX: >
+            echo '{ "cffi_extra_compile_args": ["-g0", "-O0" ] }' > dolfinx_jit_options.json &&
             . /etc/profile &&
             module load mpi/mpich-$(arch) &&
-            python -m pytest -n auto \
-              -m "not adios2 and not petsc4py" {project}/dolfinx/python/test/unit &&
-            mpiexec -n 2 python -m pytest \
-              -m "not adios2 and not petsc4py" {project}/dolfinx/python/test/unit
+            python -m pytest -n auto --durations=50 -m "not adios2 and not petsc4py" {project}/dolfinx/python/test/unit &&
+            mpiexec -n 2 python -m pytest -m "not adios2 and not petsc4py" {project}/dolfinx/python/test/unit
 
-      - name: Update temporary simple503 repository
-        run: |
-          cp wheelhouse/* simple
-          python -m simple503 --base-url file:///shared simple
+          CIBW_TEST_COMMAND_MACOS: >
+            echo '{ "cffi_extra_compile_args": ["-g0", "-O0" ] }' > dolfinx_jit_options.json &&
+            export DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix)/lib${DYLD_LIBRARY_FALLBACK_PATH:+:${DYLD_LIBRARY_FALLBACK_PATH}}" &&
+            mpiexec -n 1 python -m pytest -n auto --durations=50 -m "not adios2 and not petsc4py" {project}/dolfinx/python/test/unit &&
+            mpiexec -n 2 python -m pytest -m "not adios2 and not petsc4py" {project}/dolfinx/python/test/unit
 
-      - name: Upload simple503-test artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: simple503-test-${{ matrix.os }}
-          path: simple/*
-
-      - name: Test in clean python image with pypi MPICH
-        run: >
-          cd dolfinx &&
-          sudo git clean -fdx && cd ../ &&
-          docker run -v $(pwd)/dolfinx:/dolfinx -v $(pwd)/simple:/shared \
-            --env PIP_EXTRA_INDEX_URL=file:///shared python:3.13 \
-            /bin/bash -l -c "pip install mpich fenics-dolfinx[test] && mpiexec -n 2 python -m pytest -m 'not adios2 and not petsc4py' /dolfinx/python/test/unit"
-
-      - name: Test in clean python image with pypi Intel MPI (x86_64 only)
-        if: runner.arch == 'X64'
-        run: >
-          cd dolfinx &&
-          sudo git clean -fdx && cd ../ &&
-          docker run -v $(pwd)/dolfinx:/dolfinx -v $(pwd)/simple:/shared \
-            --env PIP_EXTRA_INDEX_URL=file:///shared python:3.14 \
-            /bin/bash -l -c "pip install impi-rt fenics-dolfinx[test] && mpiexec -n 2 python -m pytest -m 'not adios2 and not petsc4py' /dolfinx/python/test/unit"
+          CIBW_TEST_COMMAND_WINDOWS: >
+            echo { "cffi_extra_compile_args": ["/Od" ] } > dolfinx_jit_options.json &&
+            pip install impi-rt &&
+            python -m pytest -n auto --durations=50 -m "not adios2 and not petsc4py" {project}/dolfinx/python/test/unit &&
+            mpiexec -n 2 python -m pytest -m "not adios2 and not petsc4py" {project}/dolfinx/python/test/unit
 
       - name: Upload wheelhouse artifact
         uses: actions/upload-artifact@v7
@@ -211,12 +448,122 @@ jobs:
           name: wheelhouse-${{ matrix.os }}
           path: wheelhouse/*
 
-      - name: Update FEniCS Project simple503 repository
+      - name: Test in clean python image with pypi MPICH
+        if: runner.os == 'Linux'
         run: |
-          python -m simple503 --base-url http://packages.fenicsproject.org/simple simple
+          cd dolfinx && sudo git clean -fdx && cd ../
+          mkdir -p jit-config/dolfinx
+          echo '{ "cffi_extra_compile_args": ["-g0", "-O0" ] }' > jit-config/dolfinx/dolfinx_jit_options.json
+          docker run -v "$(pwd)/dolfinx:/dolfinx" -v "$(pwd)/wheelhouse:/shared" -v "$(pwd)/jit-config:/config" \
+            --env XDG_CONFIG_HOME=/config python:3.13 \
+            /bin/bash -l -c "python -m venv fenicsx-env && source fenicsx-env/bin/activate && pip install --group /dolfinx/python/pyproject.toml:test mpich /shared/fenics_*.whl && mpiexec -n 2 python -m pytest -m 'not adios2 and not petsc4py' /dolfinx/python/test/unit"
 
-      - name: Upload simple503 artifact
-        uses: actions/upload-artifact@v7
+      - name: Check MPI error message in clean python image
+        if: runner.os == 'Linux'
+        run: |
+          docker run -v "$(pwd)/wheelhouse:/shared" \
+            python:3.13 /bin/bash -l -c "python -m venv fenicsx-env && source fenicsx-env/bin/activate && pip install /shared/fenics_*.whl &&
+              python -c 'import dolfinx' 2>&1 | grep 'DOLFINx wheels need' &&
+              pip install openmpi &&
+              python -c 'import dolfinx' 2>&1 | grep 'DOLFINx wheels need'"
+
+      - name: Test in clean python image with pypi Intel MPI (x86_64 only)
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        run: |
+          cd dolfinx && sudo git clean -fdx && cd ../
+          mkdir -p jit-config/dolfinx
+          echo '{ "cffi_extra_compile_args": ["-g0", "-O0" ] }' > jit-config/dolfinx/dolfinx_jit_options.json
+          docker run -v "$(pwd)/dolfinx:/dolfinx" -v "$(pwd)/wheelhouse:/shared" -v "$(pwd)/jit-config:/config" \
+            --env XDG_CONFIG_HOME=/config python:3.14 \
+            /bin/bash -l -c "python -m venv fenicsx-env && source fenicsx-env/bin/activate && pip install --group /dolfinx/python/pyproject.toml:test impi-rt /shared/fenics_*.whl && mpiexec -n 2 python -m pytest -m 'not adios2 and not petsc4py' /dolfinx/python/test/unit"
+
+  # Test the Windows and macOS wheels in 'clean' runners. They are not very
+  # clean, in reality...
+  test_wheels:
+    name: Test wheels on a clean ${{ matrix.os }}
+    needs: build_wheels
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            mpi: openmpi
+            jit_options: '{ "cffi_extra_compile_args": ["-g0", "-O0" ] }'
+          - os: macos-15-intel
+            mpi: openmpi
+            jit_options: '{ "cffi_extra_compile_args": ["-g0", "-O0" ] }'
+          - os: windows-2022
+            mpi: impi-rt
+            jit_options: '{ "cffi_extra_compile_args": ["/Od" ] }'
+
+    steps:
+      - name: Checkout DOLFINx for the test suite
+        uses: actions/checkout@v7
         with:
-          name: simple503-${{ matrix.os }}
-          path: simple/*
+          path: dolfinx
+          ref: ${{ inputs.dolfinx_ref || 'main' }}
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Download wheels
+        uses: actions/download-artifact@v8
+        with:
+          name: wheelhouse-${{ matrix.os }}
+          path: wheelhouse
+
+      - name: Install from the wheels and run tests (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          echo '${{ matrix.jit_options }}' > dolfinx_jit_options.json
+          python -m venv fenicsx-env
+          source fenicsx-env/bin/activate
+          python -m pip install --upgrade pip
+          pip -v install pytest-xdist --group dolfinx/python/pyproject.toml:test ${{ matrix.mpi }} wheelhouse/fenics_*.whl
+          mpiexec --version
+          python -m pytest -n auto -m "not adios2 and not petsc4py" dolfinx/python/test/unit
+          mpiexec -n 2 python -m pytest -m "not adios2 and not petsc4py" dolfinx/python/test/unit
+
+      # Follows the README so that its PowerShell instructions are tested.
+      - name: Install from the wheels and run tests (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          '${{ matrix.jit_options }}' | Set-Content dolfinx_jit_options.json
+          python -m venv fenicsx-env
+          Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned -Force
+          fenicsx-env\Scripts\Activate.ps1
+          python -m pip install --upgrade pip
+          $wheels = (Get-ChildItem wheelhouse/fenics_*.whl).FullName
+          pip -v install pytest-xdist --group dolfinx/python/pyproject.toml:test impi-rt $wheels
+          $env:Path = "$env:VIRTUAL_ENV\Library\bin;$env:Path"
+          mpiexec --version
+          python -m pytest -n auto -m "not adios2 and not petsc4py" dolfinx/python/test/unit
+          mpiexec -n 2 python -m pytest -m "not adios2 and not petsc4py" dolfinx/python/test/unit
+
+  upload_test_pypi:
+    name: Upload to Test PyPI (optional)
+    if: ${{ github.event_name == 'schedule' || inputs.test_pypi_publish }}
+    needs: [build_wheels, test_wheels]
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/fenics-dolfinx
+    permissions:
+      id-token: write
+    steps:
+      - name: Download all wheel artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: wheelhouse-*
+          path: dist/
+          merge-multiple: true
+
+      - name: Push to Test PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/

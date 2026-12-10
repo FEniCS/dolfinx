@@ -10,9 +10,15 @@
 # add these directories to sys.path here. If the directory is relative to the
 # documentation root, use os.path.abspath to make it absolute, like shown here.
 
-import datetime
+import datetime as dt
+import logging
 import os
+import re
 import sys
+import warnings
+
+from breathe.parser import ParseWarning
+from sphinx.util import logging as sphinx_logging
 
 import basix
 import dolfinx
@@ -31,7 +37,7 @@ jupytext_process.process()
 # -- Project information -----------------------------------------------------
 
 project = "DOLFINx C++"
-now = datetime.datetime.now()
+now = dt.datetime.now()
 date = now.date()
 copyright = f"{date.year}, FEniCS Project"
 author = "FEniCS Project"
@@ -72,7 +78,22 @@ exclude_patterns = []
 # html_theme = 'alabaster'
 # html_theme = "nature"
 html_theme = "pydata_sphinx_theme"
-html_title = f"DOLFINx C++ {release}"
+html_title = project
+
+# Version switcher. FEniCS/docs generates the version list from the
+# published documentation. CI sets DOCS_VERSION to the branch or tag
+# name the documentation is published under. The list has one entry per
+# release, shared by its .postN builds.
+html_theme_options = {
+    "switcher": {
+        "json_url": "https://docs.fenicsproject.org/dolfinx/switcher-cpp.json",
+        "version_match": re.sub(r"\.post\d+$", "", os.environ.get("DOCS_VERSION", "main")),
+    },
+    "navbar_end": ["version-switcher", "theme-switcher", "navbar-icon-links"],
+    # The version list is fetched by the browser; don't fetch it at build time
+    "check_switcher": False,
+    "show_version_warning_banner": True,
+}
 
 # Add any paths that contain custom static files (such as style sheets) here,
 # relative to this directory. They are copied after the builtin static files,
@@ -97,6 +118,64 @@ primary_domain = "cpp"
 
 # Tell sphinx what the pygments highlight language should be.
 highlight_language = "cpp"
+
+# Enable nitpicky mode so an unresolvable :ref:/:doc:/cpp:* target
+# surfaces as a warning, which fails the CI build (-W). Breathe links
+# every identifier-shaped token in a C++ signature, so a type used in
+# the documented API must itself be documented on one of these pages.
+# The categories below cannot be resolved and are ignored.
+nitpicky = True
+
+# Types from external libraries, which publish no C++ inventory to
+# link to with intersphinx.
+_EXTERNAL_TYPES = [
+    r"MPI_(Comm|Request|Datatype)",
+    r"Petsc(Scalar|Int|Real|ErrorCode)|Vec|Mat(NullSpace)?|IS",
+    r"KSP(ConvergedReason)?|EPS(ConvergedReason)?|InsertMode|ISLocalToGlobalMapping",
+    r"hid_t|herr_t",  # HDF5
+    r"int_t",  # SuperLU_DIST
+    r"pugi(::xml_node)?",
+    r"adios2(::(Dims|IO|Engine|Variable<\w+>|Attribute<\w+>))?",
+    r"boost(::multiprecision(::cpp_bin_float_double_extended)?|::unordered_flat_map<.*>)?",
+    r"ufcx_(form|expression)",
+    r"md::\w+",  # mdspan implementation
+]
+
+nitpick_ignore_regex = [
+    # Doxygen anchor and file IDs (e.g. 'd8/d18/superlu__dist_8h'),
+    # which Breathe emits as :ref: targets for a Doxygen \ref to an
+    # entity not rendered on any page, e.g. a header file. No
+    # hand-written label uses this scheme.
+    ("ref", r"^[0-9a-f]{2}/[0-9a-f]{3}/[\w]+$"),
+    ("cpp:identifier", "^(" + "|".join(_EXTERNAL_TYPES) + ")$"),
+    # A member type of a template parameter, which has no target.
+    ("cpp:identifier", r"^container_type::value_type$"),
+    # Correct references that the C++ domain cannot resolve because a
+    # function parameter has the same name as the leading namespace or
+    # type, e.g. `mesh::GhostMode` in `refine(const mesh::Mesh<T>& mesh,
+    # ..., mesh::GhostMode ghost_mode = mesh::GhostMode::none)`. The
+    # domain looks up the qualified name inside the parameter, whereas
+    # C++ ignores non-types when looking up a name followed by `::`.
+    (
+        "cpp:identifier",
+        r"^(mesh::(EntityMap|GhostMode(::none)?)|strategy::speed|tag::consensus_nbx)$",
+    ),
+    # The namespace part of a qualified name, e.g. `graph` in
+    # `graph::AdjacencyList`. The C++ domain creates a reference for
+    # each part, but namespaces are not declarations it can link to.
+    (
+        "cpp:identifier",
+        r"^(dolfinx|fem|graph|basix|scotch|md"
+        r"|dolfinx::(fem(::petsc)?|graph(::(kahip|parmetis|scotch))?)"
+        r"|basix::(cell(::type)?|maps(::type)?))$",
+    ),
+    # A concrete instantiation of one of DOLFINx's own class/function
+    # templates (e.g. `mesh::Mesh<T>`, `Form<T, U>`), which Breathe
+    # cannot cross-reference generically. A typo essentially never
+    # happens to also be syntactically valid template-instantiation
+    # text, so this cannot mask a genuine broken reference.
+    ("cpp:identifier", r"^[\w:]+<.*>[\w:]*$"),
+]
 
 intersphinx_resolve_self = "dolfinx"
 codeautolink_concat_default = True
@@ -123,3 +202,50 @@ intersphinx_mapping = {
         None,
     ),
 }
+
+# "Unparseable C++ cross-reference" has no (type, target) pair to match
+# via nitpick_ignore_regex: it is raised directly by the C++ domain's
+# signature parser (sphinx.domains.cpp), not by reference resolution,
+# for a default template argument it cannot parse as a type expression
+# (e.g. the SFINAE-style `scalar_value_t<T>`) or a bare
+# namespace-qualified prefix fragment. Silence this catalogued,
+# closed set; any other unparseable cross-reference still warns.
+_UNPARSEABLE_CPP_XREF_RE = re.compile(
+    r"^:(fem(::petsc)?|graph(::(kahip|parmetis|scotch))?|scalar_value_t<.*>)$"
+)
+
+
+class _SuppressKnownUnparseableCppXrefs(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        prefix = "Unparseable C++ cross-reference: "
+        if msg.startswith(prefix):
+            target = msg[len(prefix) :].split("\n", 1)[0].strip("'\"")
+            if _UNPARSEABLE_CPP_XREF_RE.match(target):
+                return False
+        return True
+
+
+# Breathe reports problems in the Doxygen XML, e.g. elements it does not
+# recognise, as Python warnings, which bypass Sphinx and so -W. Report
+# them through Sphinx instead. Newer Doxygen versions add a
+# `conceptparts` element holding a concept's definition, which Breathe
+# does not parse; it renders a concept's name and description only.
+_IGNORED_BREATHE_PARSE_WARNING_RE = re.compile(r'unexpected element "conceptparts"$')
+_logger = sphinx_logging.getLogger("dolfinx.conf")
+_showwarning = warnings.showwarning
+
+
+def _report_breathe_parse_warning(message, category, filename, lineno, file=None, line=None):
+    if not issubclass(category, ParseWarning):
+        _showwarning(message, category, filename, lineno, file, line)
+    elif not _IGNORED_BREATHE_PARSE_WARNING_RE.search(str(message)):
+        _logger.warning(f"Breathe: {message}")
+
+
+def setup(app):
+    warnings.showwarning = _report_breathe_parse_warning
+    # sphinx.util.logging.getLogger prepends its own "sphinx." namespace
+    # onto a module's __name__, so the real stdlib logger name here is
+    # "sphinx.sphinx.domains.cpp", not "sphinx.domains.cpp".
+    logging.getLogger("sphinx.sphinx.domains.cpp").addFilter(_SuppressKnownUnparseableCppXrefs())

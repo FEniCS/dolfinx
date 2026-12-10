@@ -1,73 +1,137 @@
-// Copyright (C) 2012 Chris N. Richardson and Garth N. Wells
+// Copyright (C) 2012-2026 Chris N. Richardson and Garth N. Wells
 //
 // This file is part of DOLFINx (https://www.fenicsproject.org)
 //
 // SPDX-License-Identifier:    LGPL-3.0-or-later
 
+#ifdef HAS_HDF5
+
 #include "HDF5Interface.h"
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
+#include <format>
+#include <hdf5.h>
+#include <optional>
+#include <ranges>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
 
 using namespace dolfinx;
 
 namespace
 {
-/// Check for existence of group in HDF5 file
-/// @param[in] handle HDF5 file handle
-/// @param[in] group_name Name of the group to check
-/// @return True if @p group_name is in the file
-bool has_group(hid_t handle, const std::string& group_name)
+/// @brief Get the type of an object in an HDF5 file.
+/// @param[in] handle HDF5 file handle.
+/// @param[in] name Path of the object. Every group on the path must
+/// exist.
+/// @return Type of the object, or std::nullopt if no link @p name
+/// exists.
+std::optional<H5O_type_t> object_type(hid_t handle, const std::string& name)
 {
-  const hid_t lapl_id = H5Pcreate(H5P_LINK_ACCESS);
-  if (lapl_id < 0)
-    throw std::runtime_error("Failed to create HDF5 property list");
-
-  htri_t link_status = H5Lexists(handle, group_name.c_str(), lapl_id);
+  htri_t link_status = H5Lexists(handle, name.c_str(), H5P_DEFAULT);
   if (link_status < 0)
     throw std::runtime_error("Failed to check existence of HDF5 link in group");
-
   if (link_status == 0)
-  {
-    if (H5Pclose(lapl_id) < 0)
-      throw std::runtime_error("Call to H5Pclose unsuccessful");
-    return false;
-  }
+    return std::nullopt;
 
   H5O_info_t object_info;
 #if H5_VERSION_GE(1, 12, 0)
-  herr_t err = H5Oget_info_by_name3(handle, group_name.c_str(), &object_info,
-                                    H5O_INFO_ALL, lapl_id);
+  herr_t err = H5Oget_info_by_name3(handle, name.c_str(), &object_info,
+                                    H5O_INFO_BASIC, H5P_DEFAULT);
 #else
   herr_t err
-      = H5Oget_info_by_name1(handle, group_name.c_str(), &object_info, lapl_id);
+      = H5Oget_info_by_name1(handle, name.c_str(), &object_info, H5P_DEFAULT);
 #endif
   if (err < 0)
     throw std::runtime_error("Call to H5Oget_info_by_name unsuccessful");
 
-  if (H5Pclose(lapl_id) < 0)
-    throw std::runtime_error("Call to H5Pclose unsuccessful");
-
-  return object_info.type == H5O_TYPE_GROUP;
+  return object_info.type;
 }
 
+/// @brief Remove an attribute if it is already present.
+///
+/// The datatype and dataspace of an existing attribute are fixed, so a
+/// value of a different size or length can only be stored by replacing
+/// the attribute.
+/// @param[in] handle Dataset or group handle.
+/// @param[in] name Name of attribute.
+void delete_attribute(hid_t handle, const std::string& name)
+{
+  htri_t attr_exists = H5Aexists(handle, name.c_str());
+  if (attr_exists < 0)
+    throw std::runtime_error("Failed to check for HDF5 attribute.");
+  if (attr_exists > 0 and H5Adelete(handle, name.c_str()) < 0)
+    throw std::runtime_error("Failed to delete HDF5 attribute.");
+}
+
+/// @brief Create an attribute and write a value to it.
+/// @param[in] handle Dataset or group handle.
+/// @param[in] name Name of attribute.
+/// @param[in] type Datatype of the attribute.
+/// @param[in] space Dataspace of the attribute.
+/// @param[in] value Buffer holding the value to write.
+void write_attribute(hid_t handle, const std::string& name, hid_t type,
+                     hid_t space, const void* value)
+{
+  const io::hdf5::Handle attr_id(
+      H5Acreate(handle, name.c_str(), type, space, H5P_DEFAULT, H5P_DEFAULT),
+      H5Aclose);
+  if (attr_id < 0)
+    throw std::runtime_error("Failed to create HDF5 attribute.");
+  if (H5Awrite(attr_id, type, value) < 0)
+    throw std::runtime_error("Failed to write HDF5 attribute.");
+}
+
+/// @brief Replace an attribute with a 1D array of 32-bit integers.
+/// @param[in] handle Dataset or group handle.
+/// @param[in] name Name of attribute.
+/// @param[in] value Values to write.
+void set_attribute_int32(hid_t handle, const std::string& name,
+                         std::span<const std::int32_t> value)
+{
+  delete_attribute(handle, name);
+
+  hsize_t dims = value.size();
+  const io::hdf5::Handle space_id(H5Screate_simple(1, &dims, nullptr),
+                                  H5Sclose);
+  if (space_id < 0)
+    throw std::runtime_error("Failed to create HDF5 attribute dataspace.");
+
+  write_attribute(handle, name, H5T_NATIVE_INT32, space_id, value.data());
+}
 } // namespace
 
 //-----------------------------------------------------------------------------
 hid_t io::hdf5::open_file(MPI_Comm comm, const std::filesystem::path& filename,
-                          const std::string& mode, bool use_mpi_io)
+                          std::string_view mode, bool use_mpi_io)
 {
+  if (mode != "w" and mode != "a" and mode != "r")
+  {
+    throw std::invalid_argument(std::format(
+        "Unknown HDF5 file mode \"{}\". Use \"w\", \"a\" or \"r\".", mode));
+  }
+
   // Set parallel access with communicator
-  const hid_t plist_id = H5Pcreate(H5P_FILE_ACCESS);
+  const Handle plist_id(H5Pcreate(H5P_FILE_ACCESS), H5Pclose);
+  if (plist_id < 0)
+    throw std::runtime_error("Failed to create HDF5 file access list.");
 
   if (use_mpi_io)
   {
     MPI_Info info;
     MPI_Info_create(&info);
-    if (H5Pset_fapl_mpio(plist_id, comm, info) < 0)
-      throw std::runtime_error("Call to H5Pset_fapl_mpio unsuccessful");
+    herr_t err = H5Pset_fapl_mpio(plist_id, comm, info);
     MPI_Info_free(&info);
+    if (err < 0)
+      throw std::runtime_error("Call to H5Pset_fapl_mpio unsuccessful");
   }
 
-  hid_t file_id = -1;
+  hid_t file_id = H5I_INVALID_HID;
   if (mode == "w") // Create file for write, overwriting any existing file
   {
     if (auto d = filename.parent_path(); !d.empty())
@@ -95,23 +159,19 @@ hid_t io::hdf5::open_file(MPI_Comm comm, const std::filesystem::path& filename,
           "Failed to create/open HDF5 file (append mode).");
     }
   }
-  else if (mode == "r") // Open file to read
+  else // Open file to read
   {
-    if (std::filesystem::exists(filename))
+    if (!std::filesystem::exists(filename))
     {
-      file_id = H5Fopen(filename.string().c_str(), H5F_ACC_RDONLY, plist_id);
-      if (file_id < 0)
-        throw std::runtime_error("Failed to open HDF5 file.");
+      throw std::runtime_error(
+          std::format("Unable to open HDF5 file. File {} does not exist.",
+                      filename.string()));
     }
-    else
-    {
-      throw std::runtime_error("Unable to open HDF5 file. File "
-                               + filename.string() + " does not exist.");
-    }
-  }
 
-  if (H5Pclose(plist_id) < 0)
-    throw std::runtime_error("Failed to close HDF5 file property list.");
+    file_id = H5Fopen(filename.string().c_str(), H5F_ACC_RDONLY, plist_id);
+    if (file_id < 0)
+      throw std::runtime_error("Failed to open HDF5 file.");
+  }
 
   return file_id;
 }
@@ -130,132 +190,109 @@ void io::hdf5::flush_file(hid_t handle)
 //-----------------------------------------------------------------------------
 std::filesystem::path io::hdf5::get_filename(hid_t handle)
 {
-  // Get length of filename
+  // Length excludes the null terminator
   const ssize_t length = H5Fget_name(handle, nullptr, 0);
   if (length < 0)
     throw std::runtime_error("Failed to get HDF5 filename from handle.");
 
-  // Retrieve filename
+  // Build the path from the null-terminated buffer, so that the
+  // terminator is not part of the path
   std::vector<char> name(length + 1);
-  if (H5Fget_name(handle, name.data(), length + 1) < 0)
+  if (H5Fget_name(handle, name.data(), name.size()) < 0)
     throw std::runtime_error("Failed to get HDF5 filename from handle.");
 
-  return std::filesystem::path(name.begin(), name.end());
+  return std::filesystem::path(name.data());
 }
 //-----------------------------------------------------------------------------
-bool io::hdf5::has_dataset(hid_t handle, const std::string& dataset_path)
+bool io::hdf5::has_dataset(hid_t handle, std::string_view dataset_path)
 {
-  const hid_t lapl_id = H5Pcreate(H5P_LINK_ACCESS);
-  if (lapl_id < 0)
-    throw std::runtime_error("Failed to create HDF5 property list");
-
-  const htri_t link_status = H5Lexists(handle, dataset_path.c_str(), lapl_id);
-  if (link_status < 0)
-    throw std::runtime_error("Failed to check existence of HDF5 link in group");
-
-  if (H5Pclose(lapl_id) < 0)
-    throw std::runtime_error("Call to H5Pclose unsuccessful");
-
-  return link_status;
+  // H5Lexists fails, printing HDF5's error stack, if a group on the
+  // path is missing, so check one component at a time. Empty and "."
+  // components are skipped, as HDF5 does.
+  std::string path = dataset_path.starts_with('/') ? "/" : "";
+  std::optional<H5O_type_t> type = H5O_TYPE_GROUP;
+  for (auto c : std::views::split(dataset_path, '/'))
+  {
+    const std::string_view name(c.begin(), c.end());
+    if (name.empty() or name == ".")
+      continue;
+    if (type != H5O_TYPE_GROUP)
+      return false;
+    if (!path.empty() and !path.ends_with('/'))
+      path += '/';
+    path += name;
+    type = object_type(handle, path);
+  }
+  return type == H5O_TYPE_DATASET;
 }
 //-----------------------------------------------------------------------------
-void io::hdf5::set_attribute(hid_t handle, const std::string& attr_name,
-                             const std::string& value)
+void io::hdf5::set_attribute(hid_t handle, std::string_view attr_name,
+                             std::string_view value)
 {
-  if (htri_t attr_exists = H5Aexists(handle, attr_name.c_str());
-      attr_exists < 0)
-  {
-    throw std::runtime_error("Error checking attribute");
-  }
-  else if (attr_exists == 0)
-  {
-    // create attribute
-    hid_t space_id = H5Screate(H5S_SCALAR);
-    hid_t atype = H5Tcopy(H5T_C_S1);
-    H5Tset_size(atype, value.size());
-    H5Tset_strpad(atype, H5T_STR_NULLTERM);
-    hid_t attr_id = H5Acreate(handle, attr_name.c_str(), atype, space_id,
-                              H5P_DEFAULT, H5P_DEFAULT);
-    H5Awrite(attr_id, atype, value.c_str());
-    H5Aclose(attr_id);
-    H5Sclose(space_id);
-  }
-  else
-  {
-    // update attribute
-    hid_t attr_id = H5Aopen(handle, attr_name.c_str(), H5P_DEFAULT);
-    hid_t atype = H5Aget_type(attr_id);
-    H5Tset_size(atype, value.size());
-    H5Tset_strpad(atype, H5T_STR_NULLTERM);
-    H5Awrite(attr_id, atype, value.c_str());
-    H5Aclose(attr_id);
-  }
+  const std::string name(attr_name);
+  const std::string val(value);
+  delete_attribute(handle, name);
+
+  const Handle atype(H5Tcopy(H5T_C_S1), H5Tclose);
+  if (atype < 0)
+    throw std::runtime_error("Failed to copy HDF5 string datatype.");
+
+  // A fixed-length string datatype must have non-zero size, so an empty
+  // value is stored as a single null character
+  if (H5Tset_size(atype, std::max<std::size_t>(val.size(), 1)) < 0)
+    throw std::runtime_error("Failed to set HDF5 string datatype size.");
+  if (H5Tset_strpad(atype, H5T_STR_NULLTERM) < 0)
+    throw std::runtime_error("Failed to set HDF5 string datatype padding.");
+
+  const Handle space_id(H5Screate(H5S_SCALAR), H5Sclose);
+  if (space_id < 0)
+    throw std::runtime_error("Failed to create HDF5 attribute dataspace.");
+
+  write_attribute(handle, name, atype, space_id, val.c_str());
 }
 //-----------------------------------------------------------------------------
-void io::hdf5::set_attribute(hid_t handle, const std::string& attr_name,
+void io::hdf5::set_attribute(hid_t handle, std::string_view attr_name,
                              std::int32_t value)
 {
-  if (htri_t attr_exists = H5Aexists(handle, attr_name.c_str());
-      attr_exists < 0)
-  {
-    throw std::runtime_error("Error checking attribute");
-  }
-  else if (attr_exists == 0)
-  {
-    // create attribute
-    hsize_t dims = 1;
-    hid_t space_id = H5Screate_simple(1, &dims, NULL);
-    hid_t attr_id = H5Acreate(handle, attr_name.c_str(), H5T_NATIVE_INT32,
-                              space_id, H5P_DEFAULT, H5P_DEFAULT);
-    H5Awrite(attr_id, H5T_NATIVE_INT32, &value);
-    H5Aclose(attr_id);
-    H5Sclose(space_id);
-  }
-  else
-  {
-    // update attribute
-    hid_t attr_id = H5Aopen(handle, attr_name.c_str(), H5P_DEFAULT);
-    H5Awrite(attr_id, H5T_NATIVE_INT32, &value);
-    H5Aclose(attr_id);
-  }
+  set_attribute_int32(handle, std::string(attr_name), {&value, 1});
 }
 //-----------------------------------------------------------------------------
-void io::hdf5::set_attribute(hid_t handle, const std::string& attr_name,
+void io::hdf5::set_attribute(hid_t handle, std::string_view attr_name,
                              const std::vector<std::int32_t>& value)
 {
-  if (htri_t attr_exists = H5Aexists(handle, attr_name.c_str());
-      attr_exists < 0)
-  {
-    throw std::runtime_error("Error checking attribute");
-  }
-  else if (attr_exists == 0)
-  {
-    // create attribute
-    hsize_t dims = value.size();
-    hid_t space_id = H5Screate_simple(1, &dims, NULL);
-    hid_t attr_id = H5Acreate(handle, attr_name.c_str(), H5T_NATIVE_INT32,
-                              space_id, H5P_DEFAULT, H5P_DEFAULT);
-    H5Awrite(attr_id, H5T_NATIVE_INT32, value.data());
-    H5Aclose(attr_id);
-    H5Sclose(space_id);
-  }
-  else
-  {
-    // update attribute
-    hid_t attr_id = H5Aopen(handle, attr_name.c_str(), H5P_DEFAULT);
-    H5Awrite(attr_id, H5T_NATIVE_INT32, value.data());
-    H5Aclose(attr_id);
-  }
+  set_attribute_int32(handle, std::string(attr_name), value);
 }
 //-----------------------------------------------------------------------------
-hid_t io::hdf5::open_dataset(hid_t handle, const std::string& path)
+hid_t io::hdf5::open_dataset(hid_t handle, std::string_view path)
 {
-  return H5Dopen2(handle, path.c_str(), H5P_DEFAULT);
+  // Open with HDF5's error printing off, so that a missing dataset is
+  // reported by the exception only
+  const std::string name(path);
+  hid_t dset_id = H5I_INVALID_HID;
+  H5E_BEGIN_TRY { dset_id = H5Dopen2(handle, name.c_str(), H5P_DEFAULT); }
+  H5E_END_TRY
+  if (dset_id >= 0)
+    return dset_id;
+
+  if (!has_dataset(handle, path))
+  {
+    throw std::runtime_error(
+        std::format("HDF5 dataset \"{}\" does not exist.", path));
+  }
+
+  // Retry so that HDF5 reports the cause through its error handler
+  dset_id = H5Dopen2(handle, name.c_str(), H5P_DEFAULT);
+  if (dset_id < 0)
+  {
+    throw std::runtime_error(
+        std::format("Failed to open HDF5 dataset \"{}\".", path));
+  }
+  return dset_id;
 }
 //-----------------------------------------------------------------------------
-void io::hdf5::add_group(hid_t handle, const std::string& group_name)
+void io::hdf5::add_group(hid_t handle, std::string_view dataset_path)
 {
-  std::string _group_name(group_name);
+  std::string _group_name(dataset_path);
 
   // Cannot create the root level group
   if (_group_name.size() == 0 or _group_name == "/")
@@ -263,7 +300,7 @@ void io::hdf5::add_group(hid_t handle, const std::string& group_name)
 
   // Prepend a slash if missing
   if (_group_name[0] != '/')
-    _group_name = "/" + _group_name;
+    _group_name = std::format("/{}", _group_name);
 
   // Starting from the root level, check and create groups if needed
   std::size_t pos = 0;
@@ -271,29 +308,25 @@ void io::hdf5::add_group(hid_t handle, const std::string& group_name)
   {
     pos++;
     pos = _group_name.find('/', pos);
+    // Groups above parent_name exist, from the previous iteration
     const std::string parent_name(_group_name, 0, pos);
-    if (!has_group(handle, parent_name))
+    if (object_type(handle, parent_name) != H5O_TYPE_GROUP)
     {
-      const hid_t group_id_vis = H5Gcreate2(
-          handle, parent_name.c_str(), H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
-      if (group_id_vis < 0)
+      const Handle group_id(H5Gcreate2(handle, parent_name.c_str(), H5P_DEFAULT,
+                                       H5P_DEFAULT, H5P_DEFAULT),
+                            H5Gclose);
+      if (group_id < 0)
         throw std::runtime_error("Failed to add HDF5 group");
-
-      if (H5Gclose(group_id_vis) < 0)
-        throw std::runtime_error("Failed to close HDF5 group");
     }
   }
 }
 //-----------------------------------------------------------------------------
 std::vector<std::int64_t>
-io::hdf5::get_dataset_shape(hid_t handle, const std::string& dataset_path)
+io::hdf5::get_dataset_shape(hid_t handle, std::string_view dataset_path)
 {
   // Open named dataset
-  const hid_t dset_id = H5Dopen2(handle, dataset_path.c_str(), H5P_DEFAULT);
-  if (dset_id < 0)
-    throw std::runtime_error("Failed to open HDF5 dataset by name");
-
-  const hid_t space = H5Dget_space(dset_id);
+  const Handle dset_id(open_dataset(handle, dataset_path), H5Dclose);
+  const Handle space(H5Dget_space(dset_id), H5Sclose);
   if (space < 0)
     throw std::runtime_error("Failed to get dataspace of dataset");
 
@@ -304,32 +337,11 @@ io::hdf5::get_dataset_shape(hid_t handle, const std::string& dataset_path)
 
   // Get size in each dimension
   std::vector<hsize_t> size(rank);
-  const int ndims = H5Sget_simple_extent_dims(space, size.data(), nullptr);
-  if (ndims < 0)
+  if (H5Sget_simple_extent_dims(space, size.data(), nullptr) != rank)
     throw std::runtime_error("Failed to get dimensionality of dataspace");
-  assert(ndims == rank);
-
-  // Close dataspace and dataset
-  if (H5Sclose(space) < 0)
-    throw std::runtime_error("Call to H5Sclose unsuccessful");
-  if (H5Dclose(dset_id) < 0)
-    throw std::runtime_error("Call to H5Dclose unsuccessful");
 
   return std::vector<std::int64_t>(size.begin(), size.end());
 }
 //-----------------------------------------------------------------------------
-void io::hdf5::set_mpi_atomicity(hid_t handle, bool atomic)
-{
-  if (H5Fset_mpi_atomicity(handle, atomic) < 0)
-    throw std::runtime_error("Setting the MPI atomicity flag failed");
-}
-//-----------------------------------------------------------------------------
-bool io::hdf5::get_mpi_atomicity(hid_t handle)
-{
-  hbool_t atomic = false;
-  if (H5Fget_mpi_atomicity(handle, &atomic) < 0)
-    throw std::runtime_error("Getting the MPI atomicity flag failed");
-  else
-    return static_cast<bool>(atomic);
-}
-//-----------------------------------------------------------------------------
+
+#endif

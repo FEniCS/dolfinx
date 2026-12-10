@@ -8,10 +8,13 @@
 
 #include <array>
 #include <basix/cell.h>
+#include <cstdint>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <map>
 #include <set>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace dolfinx::mesh
@@ -38,7 +41,7 @@ std::string to_string(CellType type);
 /// Get the cell type from a cell string
 /// @param[in] cell Cell shape string
 /// @return The cell type
-CellType to_type(const std::string& cell);
+CellType to_type(std::string_view cell);
 
 /// Return topological dimension of cell type
 inline int cell_dim(CellType type)
@@ -62,7 +65,7 @@ inline int cell_dim(CellType type)
   case CellType::pyramid:
     return 3;
   default:
-    throw std::runtime_error("Unsupported cell type");
+    throw std::invalid_argument("Unsupported cell type");
   }
 }
 
@@ -102,7 +105,7 @@ inline CellType cell_facet_type(CellType type, int index)
   case CellType::hexahedron:
     return CellType::quadrilateral;
   default:
-    throw std::runtime_error("Unknown cell type.");
+    throw std::invalid_argument("Unknown cell type.");
   }
 }
 

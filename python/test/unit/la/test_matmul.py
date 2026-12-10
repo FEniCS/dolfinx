@@ -1,4 +1,5 @@
 # Copyright (C) 2026 Chris Richardson
+# Copyright (C) 2026 Garth N. Wells
 #
 # This file is part of DOLFINx (https://www.fenicsproject.org)
 #
@@ -18,7 +19,7 @@ import pytest
         np.complex128,
     ],
 )
-def test_matmul(dtype, mat_random, mat_gather):
+def test_matmul(dtype, mat_random, mat_gather) -> None:
     # Create two random square MatrixCSR
     A = mat_random(0, 0, 12345, dtype)
     B = mat_random(0, 0, 54321, dtype)
@@ -50,7 +51,7 @@ def test_matmul(dtype, mat_random, mat_gather):
         np.complex128,
     ],
 )
-def test_matmul_rect(dtype, mat_random, mat_gather):
+def test_matmul_rect(dtype, mat_random, mat_gather) -> None:
     # Create two random rectangular MatrixCSR
     A = mat_random(0, 1, 12345, dtype)
     B = mat_random(1, 0, 54321, dtype)
@@ -82,7 +83,7 @@ def test_matmul_rect(dtype, mat_random, mat_gather):
         np.complex128,
     ],
 )
-def test_matmul_zeros(dtype, mat_random, mat_gather):
+def test_matmul_zeros(dtype, mat_random, mat_gather) -> None:
     A = mat_random(0, 0, 123, dtype)
     # Make first two entries in row zero of A (+1, +1).
     A.data[0] = 1.0
@@ -117,16 +118,49 @@ def test_matmul_zeros(dtype, mat_random, mat_gather):
     assert np.allclose(Cs.todense(), C.todense())
 
 
-def test_bad_shape(mat_random):
+def test_bad_shape(mat_random) -> None:
     # Test matmul of incompatible matrices (should raise an error)
     A = mat_random(0, 1, 12345, np.float64)
     B = mat_random(0, 2, 54321, np.float64)
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ValueError):
         A.matmul(B)
 
     A = mat_random(0, 2, 12345, np.float64)
     B = mat_random(1, 0, 54321, np.float64)
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ValueError):
         A.matmul(B)
+
+
+@pytest.mark.parametrize(
+    "bs",
+    [2, 3],
+)
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        np.float32,
+        np.float64,
+    ],
+)
+def test_matmul_block(dtype, bs, mat_random, mat_gather) -> None:
+    """Test matmul on compact (block) MatrixCSR with bs x bs blocks.
+
+    Strategy: compute C = A*B in compact form, expand both operands
+    and the result to scalar form, then verify against scalar matmul.
+    """
+    A = mat_random(0, 0, 12345, dtype, bs=[bs, bs])
+    B = mat_random(0, 0, 54321, dtype, bs=[bs, bs])
+
+    C = A.matmul(B)
+
+    # Expand to scalar and verify via scipy
+    Ascipy = mat_gather(A)
+    Bscipy = mat_gather(B)
+    Cscipy_ref = Ascipy @ Bscipy
+
+    lrC0, lrC1 = C.index_map(0).local_range
+    nrC = C.index_map(0).size_local
+
+    assert np.allclose(C.to_dense()[: nrC * bs, :], Cscipy_ref.todense()[lrC0 * bs : lrC1 * bs])

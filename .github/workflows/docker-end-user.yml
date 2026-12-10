@@ -62,9 +62,9 @@ jobs:
       matrix:
         include:
           - arch_tag: amd64
-            os: ubuntu-latest
+            os: ubuntu-26.04
           - arch_tag: arm64
-            os: ubuntu-24.04-arm
+            os: ubuntu-26.04-arm
     runs-on: ${{ matrix.os }}
     steps:
       - name: Create tag without image name
@@ -95,25 +95,25 @@ jobs:
           echo "BASEIMAGE=${USER_INPUT:-ghcr.io/fenics/dolfinx/dev-env:current}" >> $GITHUB_ENV
 
       - name: Checkout basix
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           repository: "FEniCS/basix"
           path: "basix"
           ref: ${{ env.BASIX_REF }}
       - name: Checkout UFL
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           repository: "FEniCS/ufl"
           path: "ufl"
           ref: ${{ env.UFL_REF }}
       - name: Checkout FFCx
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           repository: "FEniCS/ffcx"
           path: "ffcx"
           ref: ${{ env.FFCX_REF }}
       - name: Checkout DOLFINx
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           repository: "FEniCS/dolfinx"
           path: "dolfinx"
@@ -155,6 +155,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           build-args: |
+            DOLFINX_CMAKE_BUILD_TYPE=RelWithDebInfo
             BASEIMAGE=${{ env.BASEIMAGE }}
           context: .
           file: dolfinx/${{ env.DOCKERFILE }}
@@ -166,6 +167,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           build-args: |
+            DOLFINX_CMAKE_BUILD_TYPE=RelWithDebInfo
             BASEIMAGE=${{ env.BASEIMAGE }}
           context: .
           file: dolfinx/${{ env.DOCKERFILE }}
@@ -180,6 +182,8 @@ jobs:
               python3 -c "import dolfinx; from dolfinx.fem import functionspace; from dolfinx.mesh import create_unit_square; from mpi4py import MPI; mesh = create_unit_square(MPI.COMM_WORLD, 10, 10); V = functionspace(mesh, ('Lagrange', 1));"
           docker run --rm docker.io/dolfinx/dolfinx:${{ env.TAG }} \
               /bin/bash -c "source /usr/local/bin/dolfinx-complex-mode && python3 -c $'import dolfinx; from dolfinx.fem import functionspace; from dolfinx.mesh import create_unit_square; from mpi4py import MPI; mesh = create_unit_square(MPI.COMM_WORLD, 10, 10); V = functionspace(mesh, (\"Lagrange\", 1));'"
+          docker run --rm docker.io/dolfinx/dolfinx:${{ env.TAG }} \
+              mpiexec -n 2 python3 -c "import dolfinx; from dolfinx.fem import functionspace; from dolfinx.mesh import create_unit_square; from mpi4py import MPI; mesh = create_unit_square(MPI.COMM_WORLD, 10, 10); V = functionspace(mesh, ('Lagrange', 1));"
 
       - name: Login to Docker Hub
         uses: docker/login-action@v4
@@ -201,7 +205,7 @@ jobs:
   create_multiarch_end_user_images:
     name: Create multiarch end-user images
     if: ${{ github.repository == 'FEniCS/dolfinx' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs:
       - create_end_user_images
     steps:

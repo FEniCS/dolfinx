@@ -1,4 +1,5 @@
 // Copyright (C) 2026 Jack S. Hale, Chris N. Richardson
+// Copyright (C) 2026 Garth N. Wells
 //
 // This file is part of DOLFINx (https://www.fenicsproject.org)
 //
@@ -7,21 +8,21 @@
 #ifdef HAS_SUPERLU_DIST
 
 #include "superlu_dist.h"
-extern "C"
-{
-#include <superlu_ddefs.h>
-#include <superlu_sdefs.h>
-#include <superlu_zdefs.h>
-}
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <dolfinx/common/Timer.h>
+#include <dolfinx/common/log.h>
 #include <dolfinx/la/MatrixCSR.h>
 #include <dolfinx/la/Vector.h>
 #include <initializer_list>
 #include <numeric>
 #include <ranges>
 #include <stdexcept>
+#include <superlu_ddefs.h>
+#include <superlu_sdefs.h>
+#include <superlu_zdefs.h>
+#include <utility>
 #include <vector>
 
 using namespace dolfinx;
@@ -48,9 +49,6 @@ void SuperMatrixDeleter::operator()(
 //----------------------------------------------------------------------------
 namespace
 {
-template <typename...>
-constexpr bool always_false_v = false;
-
 // Expand MatrixCSR block column indices to flattened column indices.
 std::vector<int_t> col_indices(const auto& A)
 {
@@ -141,8 +139,10 @@ std::vector<T> matrix_values(const MatrixCSR<T>& A)
       for (std::int64_t j = A_rowptr[i]; j < A_rowptr[i + 1]; ++j)
       {
         for (int i1 = 0; i1 < bs[1]; ++i1)
+        {
           flattened_values[pos++]
               = A_values[j * bs[0] * bs[1] + i0 * bs[1] + i1];
+        }
       }
     }
   }
@@ -153,7 +153,7 @@ template <typename T>
 std::unique_ptr<SuperLUDistStructs::SuperMatrix, SuperMatrixDeleter>
 create_supermatrix(const auto& A, auto& A_mat_values, auto& rowptr, auto& cols)
 {
-  spdlog::info("Start create_supermatrix");
+  logger().info("Start create_supermatrix");
 
   auto map0 = A.index_map(0);
   auto map1 = A.index_map(1);
@@ -163,7 +163,7 @@ create_supermatrix(const auto& A, auto& A_mat_values, auto& rowptr, auto& cols)
   std::int64_t m = map0->size_global() * bs[0];
   std::int64_t n = map1->size_global() * bs[1];
   if (m != n)
-    throw std::runtime_error("Cannot solve non-square system");
+    throw std::invalid_argument("Cannot solve non-square system");
 
   // Number of local rows, first row and local number of non-zeros.
   std::int32_t m_loc = A.num_owned_rows() * bs[0];
@@ -208,9 +208,9 @@ create_supermatrix(const auto& A, auto& A_mat_values, auto& rowptr, auto& cols)
         rowptr.vec.data(), SLU_NR_loc, SLU_Z, SLU_GE);
   }
   else
-    static_assert(always_false_v<T>, "Invalid scalar type");
+    static_assert(dolfinx::la::impl::always_false_v<T>, "Invalid scalar type");
 
-  spdlog::info("Finished create_supermatrix");
+  logger().info("Finished create_supermatrix");
   return p;
 }
 } // namespace
@@ -255,11 +255,11 @@ void option_setter(W& option, std::string_view value_in,
     if (value_in == *(value_names.begin() + i))
     {
       option = *(values.begin() + i);
-      spdlog::info("Set {} to {}", option_name, value_in);
+      logger().info("Set {} to {}", option_name, value_in);
       return;
     }
   }
-  throw std::runtime_error("Unsupported value");
+  throw std::invalid_argument("Unsupported value");
 }
 } // namespace
 
@@ -397,13 +397,20 @@ SuperLUDistSolver<T>::SuperLUDistSolver(
                 SuperLUDistStructs::superlu_dist_options_t>();
             set_default_options_dist(o.get());
             o->PrintStat = NO;
+            // Distribute ordering and symbolic factorisation across ranks.
+            o->ColPerm = PARMETIS;
+            o->ParSymbFact = YES;
             return o;
           }()),
       _gridinfo(
           [comm = _superlu_matA->comm()]
           {
-            int nprow = dolfinx::MPI::size(comm);
-            int npcol = 1;
+            // Computes a balanced 2D process grid - see PETSc interface
+            int size = dolfinx::MPI::size(comm);
+            int nprow = static_cast<int>(std::sqrt(static_cast<double>(size)));
+            while (size % nprow != 0)
+              --nprow;
+            int npcol = size / nprow;
             std::unique_ptr<SuperLUDistStructs::gridinfo_t, GridInfoDeleter> p(
                 new SuperLUDistStructs::gridinfo_t, GridInfoDeleter{});
             superlu_gridinit(comm, nprow, npcol, p.get());
@@ -429,7 +436,7 @@ SuperLUDistSolver<T>::SuperLUDistSolver(
               zScalePermstructInit(m, m, s.get());
             }
             else
-              static_assert(always_false_v<T>, "Invalid scalar type");
+              static_assert(impl::always_false_v<T>, "Invalid scalar type");
             return s;
           }()),
       _lustruct(
@@ -451,7 +458,7 @@ SuperLUDistSolver<T>::SuperLUDistSolver(
               zLUstructInit(m, l.get());
             }
             else
-              static_assert(always_false_v<T>, "Invalid scalar type");
+              static_assert(impl::always_false_v<T>, "Invalid scalar type");
             return l;
           }()),
       _solvestruct(new typename map_t<T>::SOLVEstruct_t{},
@@ -461,51 +468,54 @@ SuperLUDistSolver<T>::SuperLUDistSolver(
 //----------------------------------------------------------------------------
 template <typename T>
 void SuperLUDistSolver<T>::set_options(
-    SuperLUDistStructs::superlu_dist_options_t options)
+    const SuperLUDistStructs::superlu_dist_options_t& options)
 {
   *_options = options;
 }
 //----------------------------------------------------------------------------
 template <typename T>
-void SuperLUDistSolver<T>::set_option(std::string name, std::string value)
+void SuperLUDistSolver<T>::set_option(std::string_view name,
+                                      std::string_view value)
 {
-  spdlog::info("Attempting to set option {} to {}", name, value);
-  const std::map<std::string, std::reference_wrapper<yes_no_t>> map_bool
-      = {{"Equil", _options->Equil},
-         {"DiagInv", _options->DiagInv},
-         {"SymmetricMode", _options->SymmetricMode},
-         {"PivotGrowth", _options->PivotGrowth},
-         {"ConditionNumber", _options->ConditionNumber},
-         {"ReplaceTinyPivot", _options->ReplaceTinyPivot},
-         {"SolveInitialized", _options->SolveInitialized},
-         {"RefineInitialized", _options->RefineInitialized},
-         {"PrintStat", _options->PrintStat},
-         {"lookahead_etree", _options->lookahead_etree},
-         {"SymPattern", _options->SymPattern},
-         {"Use_TensorCore", _options->Use_TensorCore},
-         {"Algo3d", _options->Algo3d}};
+  logger().info("Attempting to set option {} to {}", name, value);
 
-  // Search in map_bool first
-  auto it = map_bool.find(name);
-  if (it != map_bool.end())
+  // Boolean-valued options, keyed to their member in superlu_dist_options_t.
+  // Internal state flags managed by the solver (e.g. SolveInitialized,
+  // RefineInitialized) are deliberately excluded: setting them by hand can
+  // trigger cleanup of uninitialised SuperLU_DIST structures.
+  using bool_option_t = decltype(&::superlu_dist_options_t::Equil);
+  static constexpr std::array<std::pair<std::string_view, bool_option_t>, 12>
+      bool_options{
+          {{"Equil", &::superlu_dist_options_t::Equil},
+           {"ParSymbFact", &::superlu_dist_options_t::ParSymbFact},
+           {"DiagInv", &::superlu_dist_options_t::DiagInv},
+           {"SymmetricMode", &::superlu_dist_options_t::SymmetricMode},
+           {"PivotGrowth", &::superlu_dist_options_t::PivotGrowth},
+           {"ConditionNumber", &::superlu_dist_options_t::ConditionNumber},
+           {"ReplaceTinyPivot", &::superlu_dist_options_t::ReplaceTinyPivot},
+           {"PrintStat", &::superlu_dist_options_t::PrintStat},
+           {"lookahead_etree", &::superlu_dist_options_t::lookahead_etree},
+           {"SymPattern", &::superlu_dist_options_t::SymPattern},
+           {"Use_TensorCore", &::superlu_dist_options_t::Use_TensorCore},
+           {"Algo3d", &::superlu_dist_options_t::Algo3d}}};
+
+  // Search the boolean options first
+  if (auto it = std::ranges::find_if(bool_options, [name](const auto& e)
+                                     { return e.first == name; });
+      it != bool_options.end())
   {
+    yes_no_t& field = _options.get()->*(it->second);
     if (value == "YES")
-    {
-      spdlog::info("Set {} to YES", name);
-      it->second.get() = YES;
-      return;
-    }
+      field = YES;
     else if (value == "NO")
-    {
-      spdlog::info("Set {} to NO", name);
-      it->second.get() = NO;
-      return;
-    }
+      field = NO;
     else
     {
-      throw std::runtime_error(
+      throw std::invalid_argument(
           "'Boolean' option values must be string 'YES' or 'NO'");
     }
+    logger().info("Set {} to {}", name, value);
+    return;
   }
 
   // Search some enum types
@@ -529,6 +539,11 @@ void SuperLUDistSolver<T>::set_option(std::string name, std::string value)
                   {"NATURAL", "MMD_ATA", "MMD_AT_PLUS_A", "COLAMD",
                    "METIS_AT_PLUS_A", "PARMETIS", "METIS_ATA", "ZOLTAN",
                    "MY_PERMC"});
+    if (_options->ColPerm != PARMETIS and _options->ParSymbFact == YES)
+    {
+      _options->ParSymbFact = NO;
+      logger().info("Set ParSymbFact to NO as it requires ColPerm PARMETIS");
+    }
   }
   else if (name == "RowPerm")
   {
@@ -539,7 +554,7 @@ void SuperLUDistSolver<T>::set_option(std::string name, std::string value)
   }
   else
   {
-    throw std::runtime_error("Unsupported option name");
+    throw std::invalid_argument("Unsupported option name");
   }
 }
 //----------------------------------------------------------------------------
@@ -556,20 +571,31 @@ SuperLUDistSolver<T>::~SuperLUDistSolver()
     else if constexpr (std::is_same_v<T, std::complex<double>>)
       zDestroy_LU(n, _gridinfo.get(), _lustruct.get());
     else
-      static_assert(always_false_v<T>, "Invalid scalar type");
+      static_assert(impl::always_false_v<T>, "Invalid scalar type");
   }
 }
 //----------------------------------------------------------------------------
 template <typename T>
 void SuperLUDistSolver<T>::set_A(std::shared_ptr<const SuperLUDistMatrix<T>> A,
-                                 std::string fact)
+                                 std::string_view fact)
 {
   if (A->supermatrix()->nrow != _superlu_matA->supermatrix()->nrow
       or A->supermatrix()->ncol != _superlu_matA->supermatrix()->ncol)
   {
-    throw std::runtime_error(
+    throw std::invalid_argument(
         "New matrix A has different size to the matrix used to construct the "
         "solver.");
+  }
+
+  // The process grid is built from the original matrix's communicator and is
+  // reused, so the new matrix must live on a compatible communicator.
+  int comm_cmp;
+  MPI_Comm_compare(A->comm(), _superlu_matA->comm(), &comm_cmp);
+  if (comm_cmp != MPI_IDENT and comm_cmp != MPI_CONGRUENT)
+  {
+    throw std::invalid_argument(
+        "New matrix A is defined on a different MPI communicator to the "
+        "matrix used to construct the solver.");
   }
   _superlu_matA = A;
 
@@ -589,10 +615,11 @@ void SuperLUDistSolver<T>::set_A(std::shared_ptr<const SuperLUDistMatrix<T>> A,
       else if constexpr (std::is_same_v<T, std::complex<double>>)
         zDestroy_LU(n, _gridinfo.get(), _lustruct.get());
       else
-        static_assert(always_false_v<T>, "Invalid scalar type");
+        static_assert(impl::always_false_v<T>, "Invalid scalar type");
       _factored = false;
     }
-    _options->Fact = (fact == "DOFACT") ? DOFACT : SamePattern;
+
+    _options->Fact = fact == "DOFACT" ? DOFACT : SamePattern;
   }
   else if (fact == "SamePattern_SameRowPerm")
   {
@@ -600,8 +627,8 @@ void SuperLUDistSolver<T>::set_A(std::shared_ptr<const SuperLUDistMatrix<T>> A,
   }
   else
   {
-    throw std::runtime_error("set_A fact must be one of 'DOFACT', "
-                             "'SamePattern', 'SamePattern_SameRowPerm'");
+    throw std::invalid_argument("set_A fact must be one of 'DOFACT', "
+                                "'SamePattern', 'SamePattern_SameRowPerm'");
   }
 }
 //----------------------------------------------------------------------------
@@ -611,14 +638,20 @@ int SuperLUDistSolver<T>::solve(const la::Vector<T>& b, la::Vector<T>& u)
   common::Timer tsolve("SuperLU_DIST solve");
 
   if (b.array().size() != u.array().size())
-    throw std::runtime_error("b and u have incompatible size/layout");
+    throw std::invalid_argument("b and u have incompatible size/layout");
 
-  // Warn if Factor is DOFACT but solve already appears to be initialised.
-  if (_options->Fact == DOFACT && _options->SolveInitialized == YES)
-    spdlog::warn("Extra call to solve with option Fact set to DOFACT. "
-                 "This leads to incorrect results; try FACTORED.");
+  if (_options->ParSymbFact == YES and _options->ColPerm != PARMETIS)
+    throw std::invalid_argument("ParSymbFact YES requires ColPerm PARMETIS");
 
-  int_t m_loc = ((NRformat_loc*)(_superlu_matA->supermatrix()->Store))->m_loc;
+  // A second DOFACT solve would refactor the matrix modified by the first.
+  if (_options->Fact == DOFACT and _factored)
+  {
+    logger().warn("Extra call to solve with option Fact set to DOFACT. "
+                  "This leads to incorrect results; try FACTORED.");
+  }
+
+  int_t m_loc
+      = static_cast<NRformat_loc*>(_superlu_matA->supermatrix()->Store)->m_loc;
   // RHS
   int_t ldb = m_loc;
   // TODO: Support for multiple right-hand sides?
@@ -635,9 +668,9 @@ int SuperLUDistSolver<T>::solve(const la::Vector<T>& b, la::Vector<T>& u)
   std::vector<scalar_value_t<T>> berr(nrhs);
   if constexpr (std::is_same_v<T, double>)
   {
-    spdlog::info("Start solve [float64]");
+    logger().info("Start solve [float64]");
 
-    spdlog::info("Call SuperLU_DIST pdgssvx()");
+    logger().info("Call SuperLU_DIST pdgssvx()");
     pdgssvx(_options.get(), _superlu_matA->supermatrix(),
             _scalepermstruct.get(), u.array().data(), ldb, nrhs,
             _gridinfo.get(), _lustruct.get(), _solvestruct.get(), berr.data(),
@@ -645,9 +678,9 @@ int SuperLUDistSolver<T>::solve(const la::Vector<T>& b, la::Vector<T>& u)
   }
   else if constexpr (std::is_same_v<T, float>)
   {
-    spdlog::info("Start solve [float32]");
+    logger().info("Start solve [float32]");
 
-    spdlog::info("Call SuperLU_DIST psgssvx()");
+    logger().info("Call SuperLU_DIST psgssvx()");
     psgssvx(_options.get(), _superlu_matA->supermatrix(),
             _scalepermstruct.get(), u.array().data(), ldb, nrhs,
             _gridinfo.get(), _lustruct.get(), _solvestruct.get(), berr.data(),
@@ -655,9 +688,9 @@ int SuperLUDistSolver<T>::solve(const la::Vector<T>& b, la::Vector<T>& u)
   }
   else if constexpr (std::is_same_v<T, std::complex<double>>)
   {
-    spdlog::info("Start solve [complex128]");
+    logger().info("Start solve [complex128]");
 
-    spdlog::info("Call SuperLU_DIST pzgssvx()");
+    logger().info("Call SuperLU_DIST pzgssvx()");
     pzgssvx(_options.get(), _superlu_matA->supermatrix(),
             _scalepermstruct.get(),
             reinterpret_cast<doublecomplex*>(u.array().data()), ldb, nrhs,
@@ -665,19 +698,21 @@ int SuperLUDistSolver<T>::solve(const la::Vector<T>& b, la::Vector<T>& u)
             &stat, &info);
   }
   else
-    static_assert(always_false_v<T>, "Invalid scalar type");
+    static_assert(impl::always_false_v<T>, "Invalid scalar type");
 
   if (info != 0)
-    spdlog::info("SuperLU_DIST p*gssvx() error: {}", info);
+    logger().warn("SuperLU_DIST p*gssvx() returned info = {}", info);
 
-  // pdgssvx allocates LUstruct internals during factorisation. Record this
-  // so the destructor / set_A can call Destroy_LU to release them.
-  _factored = true;
+  // Record the factorisation so Destroy_LU is called on the LUstruct
+  // internals. info < 0 means an illegal argument, where pdgssvx returns
+  // before allocating anything.
+  if (info >= 0)
+    _factored = true;
 
   PStatPrint(_options.get(), &stat, _gridinfo.get());
   PStatFree(&stat);
 
-  spdlog::info("Finished solve");
+  logger().info("Finished solve");
 
   return info;
 }

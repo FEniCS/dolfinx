@@ -1,4 +1,4 @@
-# Copyright (C) 2026 Jack S. Hale
+# Copyright (C) 2026 Jack S. Hale and Garth N. Wells
 #
 # This file is part of DOLFINx (https://www.fenicsproject.org)
 #
@@ -9,7 +9,6 @@ Users with advanced requirements should use
 :mod:`dolfinx.fem.petsc`.
 """
 
-import typing
 from collections.abc import Sequence
 
 import numpy.typing as npt
@@ -20,12 +19,16 @@ from dolfinx.fem import (
     DirichletBC,
     Form,
     Function,
-    apply_lifting,
-    assemble_matrix,
-    assemble_vector,
     create_matrix,
     create_vector,
     form,
+)
+from dolfinx.fem.assemble import (
+    _apply_lifting_markers,
+    _assemble_matrix_csr_markers,
+    _assemble_vector_array,
+    _bc_dof_markers_by_space,
+    _bc_lifting_values,
 )
 from dolfinx.la import InsertMode, MatrixCSR, Vector
 from dolfinx.la.superlu_dist import superlu_dist_matrix, superlu_dist_solver
@@ -98,25 +101,19 @@ class LinearProblem:
         else:
             _dtype = dtype
 
-        self._a = typing.cast(
-            Form,
-            form(
-                a,
-                _dtype,
-                form_compiler_options=form_compiler_options,
-                jit_options=jit_options,
-                entity_maps=entity_maps,
-            ),
+        self._a = form(
+            a,
+            _dtype,
+            form_compiler_options=form_compiler_options,
+            jit_options=jit_options,
+            entity_maps=entity_maps,
         )
-        self._L = typing.cast(
-            Form,
-            form(
-                L,
-                _dtype,
-                form_compiler_options=form_compiler_options,
-                jit_options=jit_options,
-                entity_maps=entity_maps,
-            ),
+        self._L = form(
+            L,
+            _dtype,
+            form_compiler_options=form_compiler_options,
+            jit_options=jit_options,
+            entity_maps=entity_maps,
         )
         self._A = create_matrix(self._a)
         self._x = create_vector(L.arguments()[0].ufl_function_space(), dtype=_dtype)
@@ -128,9 +125,28 @@ class LinearProblem:
         else:
             self._u = u
 
-        self.bcs = [] if bcs is None else bcs
+        self.bcs = bcs
 
         self._superlu_dist_options = superlu_dist_options
+
+    @property
+    def bcs(self) -> tuple[DirichletBC, ...]:
+        """Dirichlet boundary conditions applied to the problem.
+
+        Assigning rebuilds the cached dof markers that :meth:`solve`
+        reuses. These follow from the dofs a condition constrains,
+        which are fixed once it is built, and the sequence is copied,
+        so the cache cannot go stale. Condition *values* are re-read on
+        every solve.
+        """
+        return self._bcs
+
+    @bcs.setter
+    def bcs(self, bcs: Sequence[DirichletBC] | None) -> None:
+        self._bcs = tuple(bcs) if bcs is not None else ()
+        V0, V1 = self.a.function_spaces
+        marker0, marker1 = _bc_dof_markers_by_space([V0, V1], self._bcs)
+        self._bc_markers = (marker0, marker1)
 
     def solve(self) -> Function:
         """Solve the problem.
@@ -143,7 +159,7 @@ class LinearProblem:
         """
         # Assemble lhs
         self.A.set_value(self.A.data.dtype.type(0.0))
-        assemble_matrix(self.A, self.a, bcs=self.bcs)  # type: ignore[arg-type, misc]
+        _assemble_matrix_csr_markers(self.A, self.a, *self._bc_markers)
         self.A.scatter_reverse()
 
         # SuperLU_DIST solves in-place, so a deep copy of A is required.
@@ -155,11 +171,14 @@ class LinearProblem:
 
         # Assemble rhs
         self.b.array[:] = 0.0
-        assemble_vector(self.b.array, self.L)  # type: ignore[arg-type]
+        _assemble_vector_array(self.b.array, self.L)
 
         # Apply boundary conditions to the rhs
         if self.bcs:
-            apply_lifting(self.b.array, [self.a], bcs=[self.bcs])
+            bc_values1 = _bc_lifting_values(
+                [self.a.function_spaces[1]], [self.bcs], self.b.array.dtype
+            )
+            _apply_lifting_markers(self.b.array, [self.a], [self._bc_markers[1]], bc_values1)
             self.b.scatter_reverse(InsertMode.add)
             for bc in self.bcs:
                 bc.set(self.b.array)

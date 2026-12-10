@@ -154,6 +154,7 @@
 # We first import the modules and functions that the program uses:
 
 # +
+import sys
 from pathlib import Path
 
 from mpi4py import MPI
@@ -165,9 +166,9 @@ from dolfinx import default_real_type, default_scalar_type, fem, has_adios2, io,
 from dolfinx.fem.petsc import LinearProblem
 from dolfinx.mesh import CellType, GhostMode
 
-if np.issubdtype(default_real_type, np.float32):  # type: ignore
+if np.issubdtype(default_real_type, np.float32):
     print("float32 not yet supported for this demo.")
-    exit(0)
+    sys.exit(0)
 # -
 
 
@@ -179,7 +180,7 @@ if np.issubdtype(default_real_type, np.float32):  # type: ignore
 
 N = 32
 msh = mesh.create_unit_square(
-    MPI.COMM_WORLD,
+    comm := MPI.COMM_WORLD,
     N,
     N,
     cell_type=CellType.triangle,
@@ -204,7 +205,7 @@ V = fem.functionspace(msh, ("Lagrange", degree))
 #
 # Next, we locate the mesh facets that lie on the boundary
 # $\Gamma_D = \partial\Omega$.
-# We do this using using {py:func}`exterior_facet_indices
+# We do this using {py:func}`exterior_facet_indices
 # <dolfinx.mesh.exterior_facet_indices>` which returns all mesh boundary
 # facets (Note: if we are only interested in a subset of those, consider
 # {py:func}`locate_entities_boundary
@@ -309,28 +310,26 @@ problem = LinearProblem(
 uh = problem.solve()
 
 assert isinstance(uh, fem.Function)
-assert problem.solver.getConvergedReason() > 0
+assert problem.solver.getConvergedReason() > 0  # type: ignore[operator]
 # -
 
 # We compute the relative $L^2$-error between the computed
 # and exact solution:
 
-error = fem.form(ufl.inner(uh - g_D, uh - g_D) * ufl.dx)
-local_error = fem.assemble_scalar(error)
-glob_error = error.mesh.comm.allreduce(local_error, op=MPI.SUM)
+error = fem.form((uh - u_ex) ** 2 * ufl.dx)
+error = comm.allreduce(fem.assemble_scalar(error))
 ref_scale = fem.form(ufl.inner(u_ex, u_ex) * ufl.dx)
-local_scale = fem.assemble_scalar(ref_scale)
-scale = ref_scale.mesh.comm.allreduce(local_scale, op=MPI.SUM)
-print("||u_h-u_ex||_{L^2}^2/||u_ex||_L^2^2: ", f"{glob_error / scale:.5e}")
-assert glob_error.real / scale.real < 1e-6
+scale = comm.allreduce(fem.assemble_scalar(ref_scale))
+print("||u_h-u_ex||_{L^2}^2/||u_ex||_L^2^2: ", f"{error / scale:.5e}")
+assert error.real / scale.real < 1e-6
 
 # The solution can be written to a VTX-file using {py:class}`VTXWriter
 # <dolfinx.io.VTXWriter>` which can be opened with ParaView
 
+out_folder = Path("out_biharmonic")
+out_folder.mkdir(parents=True, exist_ok=True)
 if has_adios2:
-    out_folder = Path("out_biharmonic")
-    out_folder.mkdir(parents=True, exist_ok=True)
-    with io.VTXWriter(msh.comm, out_folder / "biharmonic.bp", [uh]) as file:
+    with io.VTXWriter(comm, out_folder / "biharmonic.bp", [uh]) as file:
         file.write(0.0)
 
 # and displayed using [pyvista](https://docs.pyvista.org/).
@@ -339,8 +338,8 @@ if has_adios2:
 try:
     import pyvista
 
-    cells, types, x = plot.vtk_mesh(V)
-    grid = pyvista.UnstructuredGrid(cells, types, x)
+    cells, types, points = plot.vtk_mesh(V)
+    grid = pyvista.UnstructuredGrid(cells, types, points)
     grid.point_data["u"] = uh.x.array.real
     grid.set_active_scalars("u")
     plotter = pyvista.Plotter()
@@ -358,4 +357,5 @@ except ModuleNotFoundError:
 
 # ## References
 # ```{bibliography}
+# :filter: docname in docnames
 # ```
