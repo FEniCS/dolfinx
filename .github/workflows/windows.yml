@@ -60,7 +60,7 @@ jobs:
 
       # Ninja avoids vcpkg resolving debug libraries into a Release build.
       - name: Set up MSVC developer environment
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: TheMrMilchmann/setup-msvc-dev@v4
         with:
           arch: amd64
 
@@ -125,7 +125,7 @@ jobs:
           cmake --build build-dir --config Release
           cmake --install build-dir --config Release --prefix D:/a/dolfinx/ufcx-install
 
-      - uses: mpi4py/setup-mpi@v1.4.4
+      - uses: mpi4py/setup-mpi@v1.4.5
         with:
           mpi: "intelmpi"
 
@@ -154,7 +154,11 @@ jobs:
       - name: Insert add_dll_directory calls into DOLFINx
         working-directory: dolfinx-src/python/dolfinx
         run: |
-          (Get-Content __init__.py).Replace('# WINDOWSDLL', 'import os; os.add_dll_directory("D:/a/dolfinx/dolfinx-install/bin"); os.add_dll_directory("C:/Program Files (x86)/Intel/oneAPI/mpi/latest/opt/mpi/libfabric/bin")') | Set-Content __init__.py
+          # libfabric.dll location varies between Intel MPI releases
+          $ofi = (Get-ChildItem -Path $env:ONEAPI_ROOT -Recurse -Filter libfabric.dll | Select-Object -First 1).DirectoryName
+          if (-not $ofi) { throw "libfabric.dll not found under $env:ONEAPI_ROOT" }
+          $ofi = $ofi -replace '\\', '/'
+          (Get-Content __init__.py).Replace('# WINDOWSDLL', 'import os; os.add_dll_directory("D:/a/dolfinx/dolfinx-install/bin"); os.add_dll_directory("' + $ofi + '")') | Set-Content __init__.py
           Get-Content __init__.py
 
       - name: Build and install DOLFINx (C++)
