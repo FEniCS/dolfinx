@@ -419,12 +419,7 @@ def _owned_unrolled_size(V: FunctionSpace) -> int:
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
-class _PreparedMatrixBCData:
-    """Base of prepared matrix BC data, for every matrix type."""
-
-
-@dataclasses.dataclass(frozen=True, slots=True)
-class MatrixBCData(_PreparedMatrixBCData):
+class MatrixBCData:
     """Boundary-condition data for assembling a bilinear form.
 
     Created by :func:`prepare_matrix_bcs` and accepted as ``bcs`` by
@@ -487,9 +482,10 @@ def prepare_matrix_bcs(
 def _matrix_bc_diagonal(diag: float | complex | None) -> float | complex:
     """Resolve the deprecated assembly diagonal argument.
 
-    Must be called from a function called by a ``singledispatch``
-    implementation, so that the warning is attributed to the user's
-    call (frames: this, caller, implementation, dispatch wrapper, user).
+    Must be called from a ``_resolve_matrix_bcs`` called directly by a
+    ``singledispatch`` implementation, so that the warning is attributed
+    to the user's call (frames: this, resolver, implementation,
+    dispatch wrapper, user).
     """
     if diag is None:
         return 1.0
@@ -506,9 +502,10 @@ def _reject_foreign_bc_data(bcs: object) -> None:
     """Raise if ``bcs`` is prepared data for another matrix type.
 
     Called where prepared data for the assembler's own matrix type has
-    already been handled, so any prepared data left is foreign.
+    already been handled, so any prepared data (a dataclass) left is
+    foreign.
     """
-    if isinstance(bcs, _PreparedMatrixBCData):
+    if dataclasses.is_dataclass(bcs):
         raise TypeError(
             f"{type(bcs).__module__}.{type(bcs).__name__} was prepared for a different "
             "matrix type. Use the prepare_matrix_bcs of the assembler being called."
@@ -646,7 +643,8 @@ def assemble_matrix(
         avoids this for repeated assembly.
     """
     A = create_matrix(a, block_mode)
-    return _assemble_matrix_csr_bcs(A, a, bcs, diag, constants, coeffs)
+    data = _resolve_matrix_bcs(a, bcs, diag)
+    return _assemble_matrix_csr_prepared(A, a, data, constants, coeffs)
 
 
 @assemble_matrix.register
@@ -686,31 +684,28 @@ def _assemble_matrix_csr(
         Boundary conditions are processed on every call. Prepared data
         avoids this for repeated assembly.
     """
-    return _assemble_matrix_csr_bcs(A, a, bcs, diag, constants, coeffs)
+    data = _resolve_matrix_bcs(a, bcs, diag)
+    return _assemble_matrix_csr_prepared(A, a, data, constants, coeffs)
 
 
-def _assemble_matrix_csr_bcs(
-    A: la.MatrixCSR,
+def _resolve_matrix_bcs(
     a: Form,
     bcs: Sequence[DirichletBC] | MatrixBCData | None,
-    diag: float | complex | None,
-    constants: npt.NDArray | None,
-    coeffs: dict[tuple[IntegralType, int], npt.NDArray] | None,
-) -> la.MatrixCSR:
-    """Body of the CSR :func:`assemble_matrix` implementations.
+    diag: float | complex | None = None,
+) -> MatrixBCData:
+    """Check prepared ``bcs`` against ``a``, or prepare them.
 
-    Called directly by each dispatched implementation, at the call
-    depth :func:`_matrix_bc_diagonal` assumes.
+    Called directly by each dispatched :func:`assemble_matrix`
+    implementation, at the call depth :func:`_matrix_bc_diagonal`
+    assumes.
     """
     if isinstance(bcs, MatrixBCData):
         if diag is not None:
             raise ValueError("diag cannot be supplied with prepared matrix BC data")
         _check_prepared_matrix_bcs(a, bcs)
-        data = bcs
-    else:
-        _reject_foreign_bc_data(bcs)
-        data = prepare_matrix_bcs(a, bcs, _matrix_bc_diagonal(diag))
-    return _assemble_matrix_csr_prepared(A, a, data, constants, coeffs)
+        return bcs
+    _reject_foreign_bc_data(bcs)
+    return prepare_matrix_bcs(a, bcs, _matrix_bc_diagonal(diag))
 
 
 def set_bc_diagonal(
@@ -782,19 +777,14 @@ def assemble_matrix_fn(
             :func:`prepare_matrix_bcs`. Rows and columns of constrained
             dofs are zeroed. The diagonal is not set.
     """
-    if isinstance(bcs, MatrixBCData):
-        _check_prepared_matrix_bcs(a, bcs)
-        marker0, marker1 = bcs.row_marker, bcs.column_marker
-    else:
-        _reject_foreign_bc_data(bcs)
-        marker0, marker1 = _bc_dof_markers_by_space(a.function_spaces, bcs)
+    data = _resolve_matrix_bcs(a, bcs)
     typing.cast(typing.Any, _cpp.fem.assemble_matrix)(
         fn,
         a._cpp_object,
         pack_constants(a),
         pack_coefficients(a),
-        marker0,
-        marker1,
+        data.row_marker,
+        data.column_marker,
     )
 
 

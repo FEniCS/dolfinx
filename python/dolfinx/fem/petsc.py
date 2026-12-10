@@ -63,7 +63,6 @@ from dolfinx.fem.assemble import (
     _matrix_bc_diagonal,
     _owned_marked_rows,
     _owned_unrolled_size,
-    _PreparedMatrixBCData,
     _reject_foreign_bc_data,
     _same_spaces,
     _unrolled_size,
@@ -101,7 +100,7 @@ __all__ = [
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
-class BlockMatrixBCData(_PreparedMatrixBCData):
+class BlockMatrixBCData:
     """Boundary-condition data for PETSc matrix assembly.
 
     Created by :func:`prepare_matrix_bcs` and accepted as ``bcs`` by
@@ -111,10 +110,9 @@ class BlockMatrixBCData(_PreparedMatrixBCData):
     ``diagonal_ghosts`` false (assembled matrix), the diagonal rows are
     owned dofs and the value is, as prepared, a scalar. For one with
     ``diagonal_ghosts`` true (MATIS), the rows include ghosts and each
-    value is this rank's share, i.e. the diagonal value divided by the
-    number of ranks sharing the row. ``index_sets`` address the blocks
-    of a blocked (non-nest) matrix; they are built for a form array and
-    are ``None`` for a single form. Arrays are read-only.
+    value is this rank's share. ``index_sets`` address the blocks of a
+    blocked (non-nest) matrix; they are built for a form array and are
+    ``None`` for a single form. Arrays are read-only.
     """
 
     row_markers: tuple[npt.NDArray[np.int8], ...]
@@ -551,7 +549,8 @@ def assemble_matrix(
         Boundary conditions are processed on every call. Prepared data
         avoids this for repeated assembly.
     """  # noqa: D301
-    return _assemble_matrix_mat_bcs(create_matrix(a, kind), a, bcs, diag, constants, coeffs)
+    A = create_matrix(a, kind)
+    return _assemble_matrix_petsc(A, a, _resolve_matrix_bcs(A, a, bcs, diag), constants, coeffs)
 
 
 @assemble_matrix.register  # type: ignore[attr-defined]
@@ -580,41 +579,28 @@ def _assemble_matrix_mat(
         Boundary conditions are processed on every call. Prepared data
         avoids this for repeated assembly.
     """
-    return _assemble_matrix_mat_bcs(A, a, bcs, diag, constants, coeffs)
+    return _assemble_matrix_petsc(A, a, _resolve_matrix_bcs(A, a, bcs, diag), constants, coeffs)
 
 
-def _assemble_matrix_mat_bcs(
+def _resolve_matrix_bcs(
     A: PETSc.Mat,
     a: Form | Sequence[Sequence[Form | None]],
     bcs: Sequence[DirichletBC] | BlockMatrixBCData | None,
-    diag: float | complex | None,
-    constants: npt.NDArray | Sequence[Sequence[npt.NDArray]] | None,
-    coeffs: (
-        dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]
-        | Sequence[Sequence[dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]]]
-        | None
-    ),
-) -> PETSc.Mat:
-    """Body of the PETSc :func:`assemble_matrix` implementations.
+    diag: float | complex | None = None,
+) -> BlockMatrixBCData:
+    """Check prepared ``bcs`` against ``A`` and ``a``, or prepare them.
 
-    Called directly by each dispatched implementation, at the call
-    depth :func:`dolfinx.fem.assemble._matrix_bc_diagonal` assumes.
+    Called directly by each dispatched :func:`assemble_matrix`
+    implementation, at the call depth
+    :func:`dolfinx.fem.assemble._matrix_bc_diagonal` assumes.
     """
     if isinstance(bcs, BlockMatrixBCData):
         if diag is not None:
             raise ValueError("diag cannot be supplied with prepared matrix BC data")
         _check_prepared_matrix_bcs(A, a, bcs)
-        data = bcs
-    else:
-        _reject_foreign_bc_data(bcs)
-        data = prepare_matrix_bcs(A, a, bcs, _matrix_bc_diagonal(diag))
-    return _assemble_matrix_petsc(
-        A,
-        a,
-        data,
-        pack_constants(a) if constants is None else constants,
-        pack_coefficients(a) if coeffs is None else coeffs,
-    )
+        return bcs
+    _reject_foreign_bc_data(bcs)
+    return prepare_matrix_bcs(A, a, bcs, _matrix_bc_diagonal(diag))
 
 
 def _vector_kind(A: PETSc.Mat, kind, L) -> str | None:
@@ -988,16 +974,14 @@ def _assemble_matrix_blocked(
     data: BlockMatrixBCData,
     constants: Sequence[Sequence[npt.NDArray | None]],
     coeffs: Sequence[Sequence[dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]]],
-    index_sets: tuple[Sequence, Sequence] | None,
 ) -> PETSc.Mat:
     """Assemble a form array block by block; do not zero or finalise ``A``.
 
-    ``index_sets`` is ``None`` for a nest matrix, whose blocks are
-    sub-matrices in their own right, and otherwise addresses the blocks
-    of ``A`` as local sub-matrices, which are indexed by scalar rather
-    than by block.
+    The blocks of a nest matrix are sub-matrices in their own right.
+    Otherwise ``data.index_sets`` address the blocks of ``A`` as local
+    sub-matrices, which are indexed by scalar rather than by block.
     """
-    if index_sets is None:
+    if A.getType() == PETSc.Mat.Type.NEST:
 
         @contextlib.contextmanager
         def sub_matrix(i, j):
@@ -1005,7 +989,8 @@ def _assemble_matrix_blocked(
 
         unrolled = False
     else:
-        is0, is1 = index_sets
+        assert data.index_sets is not None
+        is0, is1 = data.index_sets
 
         @contextlib.contextmanager
         def sub_matrix(i, j):
@@ -1044,22 +1029,26 @@ def _assemble_matrix_petsc(
     A: PETSc.Mat,
     a: Form | Sequence[Sequence[Form | None]],
     data: BlockMatrixBCData,
-    constants: npt.NDArray | Sequence[Sequence[npt.NDArray | None]],
+    constants: npt.NDArray | Sequence[Sequence[npt.NDArray | None]] | None = None,
     coeffs: (
         dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]
         | Sequence[Sequence[dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]]]
-    ),
+        | None
+    ) = None,
 ) -> PETSc.Mat:
     """Assemble form(s) with prepared BC data, without zeroing ``A``.
 
     ``data``, from :func:`prepare_matrix_bcs`, is fixed for the
-    lifetime of the boundary conditions. Constants and coefficients are
-    supplied afresh by the caller.
+    lifetime of the boundary conditions. Constants and coefficients
+    not supplied are packed here.
     """
     _check_nest_forms(A, a)
-    if A.getType() == PETSc.Mat.Type.NEST:
-        assert isinstance(a, Sequence)  # _check_nest_forms has ruled out a single form
-        if isinstance(coeffs, dict):
+    if constants is None:
+        constants = pack_constants(a)
+    if coeffs is None:
+        coeffs = pack_coefficients(a)
+    if isinstance(a, Sequence):
+        if A.getType() == PETSc.Mat.Type.NEST and isinstance(coeffs, dict):
             raise ValueError(
                 "Must provide a sequence of sequences of coefficients when assembling a nest matrix"
             )
@@ -1069,16 +1058,6 @@ def _assemble_matrix_petsc(
             data,
             constants,  # type: ignore[arg-type]
             coeffs,  # type: ignore[arg-type]
-            None,
-        )
-    elif isinstance(a, Sequence):
-        return _assemble_matrix_blocked(
-            A,
-            a,
-            data,
-            constants,  # type: ignore[arg-type]
-            coeffs,  # type: ignore[arg-type]
-            data.index_sets,
         )
     else:
         _assemble_matrix_single(
@@ -1707,9 +1686,7 @@ class LinearProblem(typing.Generic[_U]):
         """
         # Assemble lhs
         self.A.zeroEntries()
-        _assemble_matrix_petsc(
-            self.A, self.a, self._a_bcs, pack_constants(self.a), pack_coefficients(self.a)
-        )
+        _assemble_matrix_petsc(self.A, self.a, self._a_bcs)
         self.A.assemblyBegin()
 
         # Assemble preconditioner
@@ -1719,13 +1696,7 @@ class LinearProblem(typing.Generic[_U]):
             # Built from the same 'kind' as A and forced onto the same
             # spaces, so the preconditioner constrains the same dofs and
             # writes the same diagonal
-            _assemble_matrix_petsc(
-                self.P_mat,
-                self.preconditioner,
-                self._a_bcs,
-                pack_constants(self.preconditioner),
-                pack_coefficients(self.preconditioner),
-            )
+            _assemble_matrix_petsc(self.P_mat, self.preconditioner, self._a_bcs)
             self.P_mat.assemblyBegin()
 
         # Assemble rhs
@@ -1909,7 +1880,7 @@ def assemble_residual(
         which it can do because the dofs a condition constrains are
         fixed when it is built.
     """
-    _assemble_residual(_snes, x, b, u, residual, jacobian, bcs, _blocks, None)
+    _assemble_residual(_snes, x, b, u, residual, jacobian, bcs, _blocks)
 
 
 def _assemble_residual(
@@ -1921,20 +1892,21 @@ def _assemble_residual(
     jacobian: Form | Sequence[Sequence[Form]],
     bcs: Sequence[DirichletBC],
     _blocks: tuple[tuple[int, int, int], ...] | None,
-    lifting_markers: Sequence[npt.NDArray[np.int8]] | None,
+    bc_data: BlockMatrixBCData | None = None,
     bcs_by_block: tuple[list[list[DirichletBC]], list[list[DirichletBC]]] | None = None,
-    lifting_spaces: Sequence[_FunctionSpace | None] | None = None,
 ) -> None:
     """Assemble the residual with cached boundary-condition data.
 
-    As :func:`assemble_residual`, with ``lifting_markers`` from
-    :func:`_lifting_bc_markers` and, for a form array, ``bcs_by_block``
-    holding ``bcs`` grouped by residual block and by Jacobian column
-    block, and ``lifting_spaces`` holding the Jacobian column spaces.
+    As :func:`assemble_residual`, with ``bc_data`` prepared from
+    ``jacobian`` and ``bcs``, whose column markers and spaces are used
+    for lifting, and, for a form array, ``bcs_by_block`` holding
+    ``bcs`` grouped by residual block and by Jacobian column block.
     ``None`` builds them here. They must match ``bcs`` and
     ``jacobian``, which is why the public function does not take them.
     Values are read afresh from ``bcs``.
     """
+    spaces1 = None if bc_data is None else bc_data.column_spaces
+    markers = None if bc_data is None else bc_data.column_markers
     # Update input vector before assigning
     dolfinx.la.petsc._ghost_update(x, PETSc.InsertMode.INSERT, PETSc.ScatterMode.FORWARD)  # type: ignore[arg-type]
 
@@ -1957,17 +1929,15 @@ def _assemble_residual(
         # Nest and blocked lifting
         if not isinstance(residual, Sequence):
             raise ValueError("Expected a sequence of forms for a block/nest residual.")
-        spaces1 = (
-            _extract_function_spaces(jacobian, 1) if lifting_spaces is None else lifting_spaces
-        )
+        if spaces1 is None:
+            spaces1 = _extract_function_spaces(jacobian, 1)
         if bcs_by_block is None:
             bcs0 = _bcs_by_block(_extract_function_spaces(residual), bcs)
             bcs1 = _bcs_by_block(spaces1, bcs)
         else:
             bcs0, bcs1 = bcs_by_block
-        markers = (
-            _lifting_bc_markers(jacobian, bcs1) if lifting_markers is None else lifting_markers
-        )
+        if markers is None:
+            markers = _lifting_bc_markers(jacobian, bcs1)
         _apply_lifting_petsc(
             b,
             jacobian,
@@ -1980,14 +1950,15 @@ def _assemble_residual(
         set_bc(b, bcs0, x0=x, alpha=-1.0)
     else:
         # Single form lifting
-        markers = (
-            _lifting_bc_markers([jacobian], [bcs]) if lifting_markers is None else lifting_markers
-        )
+        if markers is None:
+            markers = _lifting_bc_markers([jacobian], [bcs])
+        if spaces1 is None:
+            spaces1 = _lifting_spaces([jacobian])
         _apply_lifting_petsc(
             b,
             [jacobian],
             markers,
-            _lifting_bc_values([jacobian], [bcs]),
+            _bc_lifting_values(spaces1, [bcs], PETSc.ScalarType),
             x0=[x],
             alpha=-1.0,
         )
@@ -2073,11 +2044,27 @@ def assemble_jacobian(
             which avoids processing them on every call.
     """
     _check_preconditioner_spaces(jacobian, preconditioner)
-    if isinstance(bcs, BlockMatrixBCData):
-        _check_prepared_matrix_bcs(J, jacobian, bcs)
-        data = bcs
-    else:
-        data = prepare_matrix_bcs(J, jacobian, bcs)
+    data = _resolve_matrix_bcs(J, jacobian, bcs)
+    _assemble_jacobian(_snes, x, J, P_mat, u, jacobian, preconditioner, data)
+
+
+def _assemble_jacobian(
+    _snes: PETSc.SNES,
+    x: PETSc.Vec,
+    J: PETSc.Mat,
+    P_mat: PETSc.Mat,
+    u: Sequence[_Function] | _Function,
+    jacobian: Form | Sequence[Sequence[Form]],
+    preconditioner: Form | Sequence[Sequence[Form]] | None,
+    bcs: BlockMatrixBCData,
+) -> None:
+    """As :func:`assemble_jacobian`, with ``bcs`` already checked.
+
+    Only the diagonal layout of ``J`` is re-checked, since SNES may pass
+    a matrix other than the one registered.
+    """
+    if tuple(_diag_on_ghost_rows(J, jacobian)) != bcs.diagonal_ghosts:
+        raise ValueError("Prepared matrix BC data has an incompatible diagonal layout")
 
     # Set the unknowns u from the iterate x
     dolfinx.la.petsc._ghost_update(x, PETSc.InsertMode.INSERT, PETSc.ScatterMode.FORWARD)  # type: ignore[arg-type]
@@ -2085,20 +2072,14 @@ def assemble_jacobian(
 
     # Assemble Jacobian
     J.zeroEntries()
-    _assemble_matrix_petsc(J, jacobian, data, pack_constants(jacobian), pack_coefficients(jacobian))
+    _assemble_matrix_petsc(J, jacobian, bcs)
     J.assemblyBegin()
     if preconditioner is not None:
         # Assembled with the same markers, rows and values, which
         # requires it to be over the spaces of the Jacobian and into a
         # matrix of the same type
         P_mat.zeroEntries()
-        _assemble_matrix_petsc(
-            P_mat,
-            preconditioner,
-            data,
-            pack_constants(preconditioner),
-            pack_coefficients(preconditioner),
-        )
+        _assemble_matrix_petsc(P_mat, preconditioner, bcs)
         P_mat.assemblyBegin()
 
     J.assemblyEnd()
@@ -2347,7 +2328,7 @@ class NonlinearProblem(typing.Generic[_U]):
             "preconditioner": self.preconditioner,
             "bcs": bc_data,
         }
-        self.solver.setJacobian(assemble_jacobian, self.A, self.P_mat, kargs=jacobian_ctx)  # type: ignore[arg-type]
+        self.solver.setJacobian(_assemble_jacobian, self.A, self.P_mat, kargs=jacobian_ctx)  # type: ignore[arg-type]
         # Group conditions by block once; a mismatched single form is
         # rejected by _assemble_residual
         bcs_by_block = (
@@ -2365,9 +2346,8 @@ class NonlinearProblem(typing.Generic[_U]):
             "residual": self.F,
             "jacobian": self.J,
             "bcs": conditions,
-            "lifting_markers": bc_data.column_markers,
+            "bc_data": bc_data,
             "bcs_by_block": bcs_by_block,
-            "lifting_spaces": bc_data.column_spaces,
             "_blocks": self.b.getAttr("_blocks"),
         }
         self.solver.setFunction(_assemble_residual, self.b, kargs=function_ctx)  # type: ignore[arg-type]

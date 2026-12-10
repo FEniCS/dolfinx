@@ -14,6 +14,17 @@ import pytest
 
 import ufl
 from dolfinx import fem, mesh
+from dolfinx.fem import assemble as _assemble
+
+
+def _forbid(monkeypatch, *names):
+    """Make the named :mod:`dolfinx.fem.assemble` functions raise if called."""
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("Prepared BC data must not be rebuilt")
+
+    for name in names:
+        monkeypatch.setattr(_assemble, name, unexpected)
 
 
 @pytest.mark.parametrize("shape", [(), (2,)])
@@ -58,11 +69,7 @@ def test_prepared_matrix_bcs(shape, constrained, dtype, monkeypatch):
         data, diagonal_values=np.full(data.diagonal_rows.size, diagonal, dtype=dtype)
     )
 
-    def unexpected(*args, **kwargs):
-        raise AssertionError("Prepared assembly must not rebuild BC data")
-
-    monkeypatch.setattr("dolfinx.fem.assemble._bc_dof_markers_by_space", unexpected)
-    monkeypatch.setattr("dolfinx.fem.assemble._owned_marked_rows", unexpected)
+    _forbid(monkeypatch, "_bc_dof_markers_by_space", "_owned_marked_rows")
     A = fem.assemble_matrix(a, bcs=data)
     A.scatter_reverse()
     np.testing.assert_allclose(A.data, reference.data)
@@ -152,10 +159,7 @@ def test_prepared_matrix_bcs_callback(monkeypatch):
     reference = contributions.copy()
     contributions.clear()
 
-    def unexpected(*args, **kwargs):
-        raise AssertionError("Prepared assembly must not rebuild BC markers")
-
-    monkeypatch.setattr("dolfinx.fem.assemble._bc_dof_markers_by_space", unexpected)
+    _forbid(monkeypatch, "_bc_dof_markers_by_space")
     fem.assemble_matrix_fn(insert, a, bcs=data)
     assert len(reference) == len(contributions)
     for expected, actual in zip(reference, contributions, strict=True):

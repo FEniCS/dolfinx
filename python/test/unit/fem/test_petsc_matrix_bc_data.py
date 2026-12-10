@@ -21,19 +21,36 @@ from dolfinx.fem import petsc  # noqa: E402
 pytestmark = pytest.mark.petsc4py
 
 
-def _assert_equal(A, B):
+def _assert_equal(A, B, rtol=100 * np.finfo(PETSc.RealType).eps):
     """Assert two assembled PETSc matrices are equal to rounding.
 
-    Off-process contributions may be summed in a different order.
+    Off-process contributions may be summed in a different order. Nest
+    matrices are compared block by block.
     """
+    if A.getType() == PETSc.Mat.Type.NEST:
+        rows, cols = A.getNestSize()
+        for i in range(rows):
+            for j in range(cols):
+                if A.getNestSubMatrix(i, j):
+                    _assert_equal(A.getNestSubMatrix(i, j), B.getNestSubMatrix(i, j), rtol)
+        return
     result, expected = A.copy().convert("aij"), B.copy().convert("aij")
     try:
-        result.axpy(-1, expected)
-        eps = 100 * np.finfo(PETSc.RealType).eps
-        assert result.norm() <= eps * max(1, expected.norm())
+        result.axpy(-1, expected, PETSc.Mat.Structure.DIFFERENT_NONZERO_PATTERN)
+        assert result.norm() <= rtol * max(1, expected.norm())
     finally:
         result.destroy()
         expected.destroy()
+
+
+def _forbid(monkeypatch, *names):
+    """Make the named :mod:`dolfinx.fem.petsc` functions raise if called."""
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("Prepared BC data must not be rebuilt")
+
+    for name in names:
+        monkeypatch.setattr(petsc, name, unexpected)
 
 
 @pytest.mark.parametrize("kind", ["aij", "is", "nest", "blocked"])
@@ -78,12 +95,7 @@ def test_prepared_matrix_bcs(kind, shape, constrained, monkeypatch):
             with pytest.raises(ValueError, match="read-only"):
                 array[:] = 0
 
-    def unexpected(*args, **kwargs):
-        raise AssertionError("Prepared assembly must not rebuild BC data")
-
-    monkeypatch.setattr(petsc, "_matrix_bc_data", unexpected)
-    monkeypatch.setattr(petsc, "_matrix_diag_data", unexpected)
-    monkeypatch.setattr(petsc, "_block_index_sets", unexpected)
+    _forbid(monkeypatch, "_matrix_bc_data", "_matrix_diag_data", "_block_index_sets")
 
     matrices = [reference, A]
     try:
@@ -179,12 +191,7 @@ def test_prepared_matrix_bcs_different_form(source_kind, target_kind, shape, mon
     reference.assemble()
     data = petsc.prepare_matrix_bcs(source, mass, bcs)
 
-    def unexpected(*args, **kwargs):
-        raise AssertionError("Reusing prepared data must not rebuild BC data")
-
-    monkeypatch.setattr(petsc, "_matrix_bc_data", unexpected)
-    monkeypatch.setattr(petsc, "_matrix_diag_data", unexpected)
-    monkeypatch.setattr(petsc, "_block_index_sets", unexpected)
+    _forbid(monkeypatch, "_matrix_bc_data", "_matrix_diag_data", "_block_index_sets")
     try:
         for _ in range(2):
             target.zeroEntries()
@@ -249,25 +256,6 @@ def test_nonlinear_problem_reuses_bc_data(layout, monkeypatch):
     b_ref = problem.b.duplicate()
     eps = 1000 * np.finfo(PETSc.RealType).eps
 
-    def unexpected(*args, **kwargs):
-        raise AssertionError("Newton callbacks must not rebuild BC data")
-
-    def compare(actual, expected):
-        if actual.getType() == PETSc.Mat.Type.NEST:
-            for i in range(len(spaces)):
-                for j in range(len(spaces)):
-                    if actual.getNestSubMatrix(i, j):
-                        compare(actual.getNestSubMatrix(i, j), expected.getNestSubMatrix(i, j))
-            return
-        a = actual.copy().convert(PETSc.Mat.Type.AIJ)
-        e = expected.copy().convert(PETSc.Mat.Type.AIJ)
-        try:
-            a.axpy(-1, e, PETSc.Mat.Structure.DIFFERENT_NONZERO_PATTERN)
-            assert a.norm() <= eps * max(1, e.norm())
-        finally:
-            a.destroy()
-            e.destroy()
-
     try:
         # Reassignment also removes formerly constrained dofs
         for bcs in (conditions, conditions[1:], []):
@@ -279,15 +267,15 @@ def test_nonlinear_problem_reuses_bc_data(layout, monkeypatch):
                     u.x.array[:] = PETSc.ScalarType(step + i)
                 petsc.assign(problem.u, problem.x)
                 with monkeypatch.context() as patch:
-                    for name in (
+                    _forbid(
+                        patch,
                         "_matrix_bc_data",
                         "_matrix_diag_data",
                         "_matis_diag_data",
                         "_block_index_sets",
                         "_lifting_bc_markers",
                         "_bcs_by_block",
-                    ):
-                        patch.setattr(petsc, name, unexpected)
+                    )
                     problem.solver.computeFunction(problem.x, problem.b)
                     problem.solver.computeJacobian(problem.x, problem.A, problem.P_mat)
 
@@ -311,8 +299,8 @@ def test_nonlinear_problem_reuses_bc_data(layout, monkeypatch):
                     problem.preconditioner,
                     problem.bcs,
                 )
-                compare(problem.A, A_ref)
-                compare(problem.P_mat, P_ref)
+                _assert_equal(problem.A, A_ref, eps)
+                _assert_equal(problem.P_mat, P_ref, eps)
                 b_ref.axpy(-1, problem.b)
                 assert b_ref.norm() <= eps * max(1, problem.b.norm())
     finally:
