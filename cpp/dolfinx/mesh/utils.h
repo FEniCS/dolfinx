@@ -17,6 +17,7 @@
 #include <basix/mdspan.hpp>
 #include <boost/unordered/unordered_flat_map.hpp>
 #include <cassert>
+#include <cmath>
 #include <concepts>
 #include <cstdint>
 #include <dolfinx/common/MPI.h>
@@ -303,8 +304,10 @@ namespace impl
 /// @param[in] num_threads Maximum number of threads to use. Must be
 /// >= 1.
 /// @param[in] f Kernel. Must be safe to call concurrently on
-/// non-overlapping chunks.
-template <typename T, typename F>
+/// non-overlapping chunks, and must not throw (an exception on a worker
+/// thread calls `std::terminate`).
+template <typename T,
+          std::invocable<std::span<const std::int32_t>, std::span<T>> F>
 void for_each_chunk(std::span<const std::int32_t> xdofs, std::size_t num_xdofs,
                     std::span<T> out, std::size_t bs, int num_threads, F f)
 {

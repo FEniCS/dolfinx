@@ -454,15 +454,15 @@ void declare_mesh(nb::module_& m, std::string_view type)
       nb::arg("num_threads"));
   m.def(
       "h",
-      [](const dolfinx::mesh::Mesh<T>& mesh, int dim,
+      [](const dolfinx::mesh::Mesh<T>& mesh,
          nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig> entities,
-         int num_threads)
+         int dim, int num_threads)
       {
         return as_nbarray(
             dolfinx::mesh::h(mesh, std::span(entities.data(), entities.size()),
                              dim, num_threads));
       },
-      nb::arg("mesh"), nb::arg("dim"), nb::arg("entities"),
+      nb::arg("mesh"), nb::arg("entities"), nb::arg("dim"),
       nb::arg("num_threads"),
       "Compute the maximum distance between any two vertices.");
   m.def(

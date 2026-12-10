@@ -768,7 +768,7 @@ class Mesh(typing.Generic[Real]):
             Size measure for each requested entity.
         """
         return _cpp.mesh.h(  # type: ignore[return-value]
-            self._cpp_object, dim, entities, num_threads
+            self._cpp_object, entities, dim, num_threads
         )
 
     @property
