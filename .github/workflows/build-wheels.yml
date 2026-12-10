@@ -148,7 +148,7 @@ jobs:
 
       - name: Install Intel MPI (Windows)
         if: runner.os == 'Windows'
-        uses: mpi4py/setup-mpi@v1.4.4
+        uses: mpi4py/setup-mpi@v1.4.5
         with:
           mpi: "intelmpi"
 
