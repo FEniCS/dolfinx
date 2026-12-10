@@ -318,12 +318,11 @@ std::vector<T> h(const Mesh<T>& mesh, std::span<const std::int32_t> entities,
   // Get the  geometry coordinate
   std::span<const T> x = mesh.geometry().x();
 
-  // Compute maximum distance between any two vertices of entities in
-  // vertex_xdofs_chunk (shape (h.size(), num_xdofs_per_entity)),
-  // writing the result into h. This is thread-safe.
-  auto compute_h = [](std::span<const std::int32_t> vertex_xdofs_chunk,
-                      std::size_t num_xdofs_per_entity, std::span<const T> x,
-                      std::span<T> h)
+  // Compute greatest distance between any two vertices of each entity
+  // in xdofs (shape (h_chunk.size(), num_xdofs)). Thread-safe.
+  auto compute_h
+      = [x, num_xdofs = xdof_shape[1]](std::span<const std::int32_t> xdofs,
+                                       std::span<T> h_chunk)
   {
     auto delta_norm = [](auto&& p0, auto&& p1)
     {
@@ -333,12 +332,11 @@ std::vector<T> h(const Mesh<T>& mesh, std::span<const std::int32_t> entities,
       return std::sqrt(norm);
     };
 
-    for (std::size_t e = 0; e < h.size(); ++e)
+    for (std::size_t e = 0; e < h_chunk.size(); ++e)
     {
       // Get geometry 'dof' for each vertex of entity e
-      std::span<const std::int32_t> e_vertices(vertex_xdofs_chunk.data()
-                                                   + e * num_xdofs_per_entity,
-                                               num_xdofs_per_entity);
+      std::span<const std::int32_t> e_vertices
+          = xdofs.subspan(e * num_xdofs, num_xdofs);
 
       // Compute maximum distance between any two vertices
       for (std::size_t i = 0; i < e_vertices.size(); ++i)
@@ -347,7 +345,7 @@ std::vector<T> h(const Mesh<T>& mesh, std::span<const std::int32_t> entities,
         for (std::size_t j = i + 1; j < e_vertices.size(); ++j)
         {
           std::span<const T, 3> p1(x.data() + 3 * e_vertices[j], 3);
-          h[e] = std::max(h[e], delta_norm(p0, p1));
+          h_chunk[e] = std::max(h_chunk[e], delta_norm(p0, p1));
         }
       }
     }
@@ -355,19 +353,21 @@ std::vector<T> h(const Mesh<T>& mesh, std::span<const std::int32_t> entities,
 
   assert(dim > 0);
   std::vector<T> h(entities.size(), 0);
-  std::vector<std::jthread> threads;
-  for (int t = 1; t < num_threads; ++t)
   {
-    auto [e0, e1] = common::local_range(t, entities.size(), num_threads);
-    threads.emplace_back(compute_h,
-                         std::span(vertex_xdofs.data() + e0 * xdof_shape[1],
-                                   (e1 - e0) * xdof_shape[1]),
-                         xdof_shape[1], x, std::span(h.data() + e0, e1 - e0));
-  }
-  auto [e0, e1] = common::local_range(0, entities.size(), num_threads);
-  compute_h(std::span(vertex_xdofs.data() + e0 * xdof_shape[1],
-                      (e1 - e0) * xdof_shape[1]),
-            xdof_shape[1], x, std::span(h.data() + e0, e1 - e0));
+    std::span<const std::int32_t> xdofs(vertex_xdofs);
+    const std::size_t num_xdofs = xdof_shape[1];
+    std::vector<std::jthread> threads;
+    for (int t = 1; t < num_threads; ++t)
+    {
+      auto [e0, e1] = common::local_range(t, entities.size(), num_threads);
+      threads.emplace_back(compute_h,
+                           xdofs.subspan(e0 * num_xdofs, (e1 - e0) * num_xdofs),
+                           std::span(h).subspan(e0, e1 - e0));
+    }
+    auto [e0, e1] = common::local_range(0, entities.size(), num_threads);
+    compute_h(xdofs.subspan(e0 * num_xdofs, (e1 - e0) * num_xdofs),
+              std::span(h).subspan(e0, e1 - e0));
+  } // Join threads
 
   return h;
 }
@@ -407,26 +407,26 @@ std::vector<T> cell_normals(const Mesh<T>& mesh, int dim,
   const auto [geometry_entities, eshape]
       = entities_to_geometry(mesh, dim, entities, false);
 
-  // Run f(geometry_entities_chunk, eshape1, x, n_chunk) across
-  // num_threads threads, where the chunks partition [0, entities.size())
+  // Apply f(xdofs, n) to chunks of the entities across num_threads
+  // threads, where xdofs has shape (n.size() / 3, eshape[1]).
+  std::span<const std::int32_t> xdofs(geometry_entities);
   auto run_threaded
-      = [&entities, &geometry_entities, &eshape, &x, num_threads](auto&& f)
+      = [&entities, xdofs, num_threads, num_xdofs = eshape[1]](auto&& f)
   {
     std::vector<T> n(entities.size() * 3);
-    std::vector<std::jthread> threads;
-    for (int t = 1; t < num_threads; ++t)
     {
-      auto [i0, i1] = common::local_range(t, entities.size(), num_threads);
-      threads.emplace_back(f,
-                           std::span(geometry_entities.data() + i0 * eshape[1],
-                                     (i1 - i0) * eshape[1]),
-                           eshape[1], x,
-                           std::span(n.data() + 3 * i0, 3 * (i1 - i0)));
-    }
-    auto [i0, i1] = common::local_range(0, entities.size(), num_threads);
-    f(std::span(geometry_entities.data() + i0 * eshape[1],
-                (i1 - i0) * eshape[1]),
-      eshape[1], x, std::span(n.data() + 3 * i0, 3 * (i1 - i0)));
+      std::vector<std::jthread> threads;
+      for (int t = 1; t < num_threads; ++t)
+      {
+        auto [i0, i1] = common::local_range(t, entities.size(), num_threads);
+        threads.emplace_back(
+            f, xdofs.subspan(i0 * num_xdofs, (i1 - i0) * num_xdofs),
+            std::span(n).subspan(3 * i0, 3 * (i1 - i0)));
+      }
+      auto [i0, i1] = common::local_range(0, entities.size(), num_threads);
+      f(xdofs.subspan(i0 * num_xdofs, (i1 - i0) * num_xdofs),
+        std::span(n).subspan(3 * i0, 3 * (i1 - i0)));
+    } // Join threads
     return n;
   };
 
@@ -437,14 +437,16 @@ std::vector<T> cell_normals(const Mesh<T>& mesh, int dim,
     if (gdim > 2)
       throw std::invalid_argument("Interval cell normal undefined in 3D.");
     return run_threaded(
-        [](std::span<const std::int32_t> geometry_entities_chunk,
-           std::size_t eshape1, std::span<const T> x, std::span<T> n)
+        [x, num_xdofs = eshape[1]](std::span<const std::int32_t> xdofs_chunk,
+                                   std::span<T> n)
         {
           for (std::size_t i = 0; i < n.size() / 3; ++i)
           {
+            std::span<const std::int32_t> e_xdofs
+                = xdofs_chunk.subspan(i * num_xdofs, num_xdofs);
+
             // Get the two vertices as points
-            std::array vertices{geometry_entities_chunk[i * eshape1],
-                                geometry_entities_chunk[i * eshape1 + 1]};
+            std::array vertices{e_xdofs[0], e_xdofs[1]};
             std::array p
                 = {std::span<const T, 3>(x.data() + 3 * vertices[0], 3),
                    std::span<const T, 3>(x.data() + 3 * vertices[1], 3)};
@@ -452,7 +454,7 @@ std::vector<T> cell_normals(const Mesh<T>& mesh, int dim,
             // Define normal by rotating tangent counter-clockwise
             std::array<T, 3> t;
             std::ranges::transform(p[1], p[0], t.begin(),
-                                   [](T x, T y) -> T { return x - y; });
+                                   [](T a, T b) -> T { return a - b; });
 
             T norm = std::sqrt(t[0] * t[0] + t[1] * t[1]);
             std::span<T, 3> ni(n.data() + 3 * i, 3);
@@ -467,15 +469,16 @@ std::vector<T> cell_normals(const Mesh<T>& mesh, int dim,
   {
     // TODO: check the quadrilateral case
     return run_threaded(
-        [](std::span<const std::int32_t> geometry_entities_chunk,
-           std::size_t eshape1, std::span<const T> x, std::span<T> n)
+        [x, num_xdofs = eshape[1]](std::span<const std::int32_t> xdofs_chunk,
+                                   std::span<T> n)
         {
           for (std::size_t i = 0; i < n.size() / 3; ++i)
           {
+            std::span<const std::int32_t> e_xdofs
+                = xdofs_chunk.subspan(i * num_xdofs, num_xdofs);
+
             // Get the three vertices as points
-            std::array vertices = {geometry_entities_chunk[i * eshape1 + 0],
-                                   geometry_entities_chunk[i * eshape1 + 1],
-                                   geometry_entities_chunk[i * eshape1 + 2]};
+            std::array vertices = {e_xdofs[0], e_xdofs[1], e_xdofs[2]};
             std::array p
                 = {std::span<const T, 3>(x.data() + 3 * vertices[0], 3),
                    std::span<const T, 3>(x.data() + 3 * vertices[1], 3),
@@ -484,15 +487,15 @@ std::vector<T> cell_normals(const Mesh<T>& mesh, int dim,
             // Compute (p1 - p0) and (p2 - p0)
             std::array<T, 3> dp1, dp2;
             std::ranges::transform(p[1], p[0], dp1.begin(),
-                                   [](T x, T y) -> T { return x - y; });
+                                   [](T a, T b) -> T { return a - b; });
             std::ranges::transform(p[2], p[0], dp2.begin(),
-                                   [](T x, T y) -> T { return x - y; });
+                                   [](T a, T b) -> T { return a - b; });
 
             // Define cell normal via cross product of first two edges
             std::array<T, 3> ni = math::cross(dp1, dp2);
             T norm = std::sqrt(ni[0] * ni[0] + ni[1] * ni[1] + ni[2] * ni[2]);
             std::ranges::transform(ni, std::next(n.begin(), 3 * i),
-                                   [norm](T x) -> T { return x / norm; });
+                                   [norm](T a) -> T { return a / norm; });
           }
         });
   }
@@ -533,42 +536,44 @@ std::vector<T> compute_midpoints(const Mesh<T>& mesh, int dim,
   const auto [e_to_g, eshape]
       = entities_to_geometry(mesh, dim, entities, false);
 
-  // Compute midpoints of entities in e_to_g_chunk (shape
-  // (x_mid_chunk.size() / 3, num_xdofs_per_entity)), writing the result
-  // into x_mid_chunk. This is thread-safe.
-  auto compute_midpoints_chunk = [](std::span<const std::int32_t> e_to_g_chunk,
-                                    std::size_t num_xdofs_per_entity,
-                                    std::span<const T> x, std::span<T> x_mid)
+  // Compute midpoints of the entities in xdofs (shape
+  // (x_mid_chunk.size() / 3, num_xdofs)). Thread-safe.
+  auto compute_midpoints_chunk
+      = [x, num_xdofs = eshape[1]](std::span<const std::int32_t> xdofs,
+                                   std::span<T> x_mid_chunk)
   {
-    for (std::size_t e = 0; e < x_mid.size() / 3; ++e)
+    for (std::size_t e = 0; e < x_mid_chunk.size() / 3; ++e)
     {
-      std::span<T, 3> p(x_mid.data() + 3 * e, 3);
-      std::span<const std::int32_t> rows(
-          e_to_g_chunk.data() + e * num_xdofs_per_entity, num_xdofs_per_entity);
+      std::span<T, 3> p(x_mid_chunk.data() + 3 * e, 3);
+      std::span<const std::int32_t> rows
+          = xdofs.subspan(e * num_xdofs, num_xdofs);
       for (auto row : rows)
       {
         std::span<const T, 3> xg(x.data() + 3 * row, 3);
         std::ranges::transform(p, xg, p.begin(),
                                [size = static_cast<T>(rows.size())](
-                                   T x, T y) -> T { return x + y / size; });
+                                   T a, T b) -> T { return a + b / size; });
       }
     }
   };
 
   std::vector<T> x_mid(entities.size() * 3, 0);
-  std::vector<std::jthread> threads;
-  for (int t = 1; t < num_threads; ++t)
   {
-    auto [e0, e1] = common::local_range(t, entities.size(), num_threads);
-    threads.emplace_back(
-        compute_midpoints_chunk,
-        std::span(e_to_g.data() + e0 * eshape[1], (e1 - e0) * eshape[1]),
-        eshape[1], x, std::span(x_mid.data() + 3 * e0, 3 * (e1 - e0)));
-  }
-  auto [e0, e1] = common::local_range(0, entities.size(), num_threads);
-  compute_midpoints_chunk(
-      std::span(e_to_g.data() + e0 * eshape[1], (e1 - e0) * eshape[1]),
-      eshape[1], x, std::span(x_mid.data() + 3 * e0, 3 * (e1 - e0)));
+    std::span<const std::int32_t> xdofs(e_to_g);
+    const std::size_t num_xdofs = eshape[1];
+    std::vector<std::jthread> threads;
+    for (int t = 1; t < num_threads; ++t)
+    {
+      auto [e0, e1] = common::local_range(t, entities.size(), num_threads);
+      threads.emplace_back(compute_midpoints_chunk,
+                           xdofs.subspan(e0 * num_xdofs, (e1 - e0) * num_xdofs),
+                           std::span(x_mid).subspan(3 * e0, 3 * (e1 - e0)));
+    }
+    auto [e0, e1] = common::local_range(0, entities.size(), num_threads);
+    compute_midpoints_chunk(
+        xdofs.subspan(e0 * num_xdofs, (e1 - e0) * num_xdofs),
+        std::span(x_mid).subspan(3 * e0, 3 * (e1 - e0)));
+  } // Join threads
 
   return x_mid;
 }

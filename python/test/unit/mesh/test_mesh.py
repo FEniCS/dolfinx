@@ -421,6 +421,36 @@ def test_facet_h(ct, num_threads) -> None:
     assert np.allclose(h, np.sqrt(2 / (N**2)))
 
 
+@pytest.mark.parametrize("ct", [CellType.triangle, CellType.quadrilateral])
+def test_threaded_entity_geometry(ct) -> None:
+    """Threaded h, midpoints and normals match the single-threaded result."""
+    mesh = create_unit_square(MPI.COMM_WORLD, 7, 5, ct)
+    tdim = mesh.topology.dim
+    mesh.topology.create_connectivity(tdim, tdim)
+    cells = np.arange(mesh.topology.index_map(tdim).size_local, dtype=np.int32)
+
+    def compute(entities, num_threads):
+        return (
+            mesh.h(tdim, entities, num_threads),
+            _mesh.compute_midpoints(mesh, tdim, entities, num_threads),
+            _mesh.cell_normals(mesh, tdim, entities, num_threads),
+        )
+
+    # Uneven chunks, and more threads than entities
+    for entities in (cells, cells[:2]):
+        ref = compute(entities, 1)
+        for num_threads in (2, 3, 8):
+            for a, b in zip(ref, compute(entities, num_threads), strict=True):
+                assert np.array_equal(a, b)
+
+    with pytest.raises(ValueError):
+        mesh.h(tdim, cells, 0)
+    with pytest.raises(ValueError):
+        _mesh.compute_midpoints(mesh, tdim, cells, 0)
+    with pytest.raises(ValueError):
+        _mesh.cell_normals(mesh, tdim, cells, 0)
+
+
 @pytest.fixture(params=["dir1_fixture", "dir2_fixture"])
 def dirname(request):
     return request.getfixturevalue(request.param)
