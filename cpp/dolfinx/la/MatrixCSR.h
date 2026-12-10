@@ -305,26 +305,24 @@ public:
     check_not_finalized();
     auto set_fn = [](value_type& y, const value_type& x) { y = x; };
 
-    std::int32_t num_rows = num_all_rows();
     assert(x.size() == rows.size() * cols.size() * BS0 * BS1);
     if (_bs[0] == BS0 and _bs[1] == BS1)
     {
-      impl::insert_csr<BS0, BS1>(_data, _cols, _row_ptr, x, rows, cols, set_fn,
-                                 num_rows);
+      impl::insert_csr<BS0, BS1>(_data, _cols, _row_ptr, x, rows, cols, set_fn);
     }
     else if (_bs[0] == 1 and _bs[1] == 1)
     {
       // Set blocked data in a regular CSR matrix (_bs[0]=1, _bs[1]=1)
       // with correct sparsity
       impl::insert_blocked_csr<BS0, BS1>(_data, _cols, _row_ptr, x, rows, cols,
-                                         set_fn, num_rows);
+                                         set_fn);
     }
     else
     {
       assert(BS0 == 1 and BS1 == 1);
       // Set non-blocked data in a blocked CSR matrix (BS0=1, BS1=1)
       impl::insert_nonblocked_csr(_data, _cols, _row_ptr, x, rows, cols, set_fn,
-                                  num_rows, _bs[0], _bs[1]);
+                                  _bs[0], _bs[1]);
     }
   }
 
@@ -350,25 +348,23 @@ public:
     check_not_finalized();
     auto add_fn = [](value_type& y, const value_type& x) { y += x; };
 
-    std::int32_t num_rows = num_all_rows();
     assert(x.size() == rows.size() * cols.size() * BS0 * BS1);
     if (_bs[0] == BS0 and _bs[1] == BS1)
     {
-      impl::insert_csr<BS0, BS1>(_data, _cols, _row_ptr, x, rows, cols, add_fn,
-                                 num_rows);
+      impl::insert_csr<BS0, BS1>(_data, _cols, _row_ptr, x, rows, cols, add_fn);
     }
     else if (_bs[0] == 1 and _bs[1] == 1)
     {
       // Add blocked data to a regular CSR matrix (_bs[0]=1, _bs[1]=1)
       impl::insert_blocked_csr<BS0, BS1>(_data, _cols, _row_ptr, x, rows, cols,
-                                         add_fn, num_rows);
+                                         add_fn);
     }
     else
     {
       assert(BS0 == 1 and BS1 == 1);
       // Add non-blocked data to a blocked CSR matrix (BS0=1, BS1=1)
       impl::insert_nonblocked_csr(_data, _cols, _row_ptr, x, rows, cols, add_fn,
-                                  num_rows, _bs[0], _bs[1]);
+                                  _bs[0], _bs[1]);
     }
   }
 
@@ -966,11 +962,10 @@ MatrixCSR<U, V, W, X>::MatrixCSR(const SparsityType& p, BlockMode mode)
       local_col = it->second;
     }
     // Find position of column index and insert data
-    std::size_t row_begin = _row_ptr[local_row];
     std::size_t row_end = _row_ptr[local_row + 1];
-    std::size_t d = impl::csr_position(_cols, row_begin, row_end, local_col);
+    std::size_t d
+        = impl::csr_position(_cols, _row_ptr[local_row], row_end, local_col);
     assert(d != row_end);
-    assert(_cols[d] == local_col);
     _unpack_pos.push_back(d);
   }
 

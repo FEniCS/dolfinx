@@ -380,46 +380,32 @@ void test_matrix()
                           std::vector<std::int32_t>{0}),
                     "Local row out of range");
 
-  // A blocked insertion writes rows [row, row + BS0), so the last block
-  // row must be rejected when the row count is not a multiple of BS0
+  // A blocked insertion writes rows [row, row + BS0) and columns [col,
+  // col + BS1), so all of them must be in range and in the sparsity, not
+  // just the first. Every row has columns {0, 2}.
   {
     auto map1 = std::make_shared<common::IndexMap>(MPI_COMM_WORLD, 5);
     la::SparsityPattern p1(MPI_COMM_WORLD, {map1, map1}, {1, 1});
-    for (std::int32_t i = 0; i < 5; ++i)
-      for (std::int32_t j = 0; j < 5; ++j)
-        p1.insert(i, j);
+    p1.insert(std::array<std::int32_t, 5>{0, 1, 2, 3, 4},
+              std::array<std::int32_t, 2>{0, 2});
     p1.finalize();
     la::MatrixCSR<T> B(p1);
-    CHECK_THROWS_WITH(
-        (B.add<2, 2>(std::vector<T>{1, 2, 3, 4}, std::vector<std::int32_t>{2},
-                     std::vector<std::int32_t>{0})),
-        "Local row out of range");
-  }
+    const std::vector<T> x{1, 2, 3, 4};
 
-  // A blocked insertion writes columns [col, col + BS1), so every one of
-  // them must be in the sparsity, not just the first
-  {
-    auto map1 = std::make_shared<common::IndexMap>(MPI_COMM_WORLD, 4);
-    la::SparsityPattern p1(MPI_COMM_WORLD, {map1, map1}, {1, 1});
-    for (std::int32_t i = 0; i < 2; ++i)
-    {
-      p1.insert(i, 0);
-      p1.insert(i, 2);
-    }
-    p1.finalize();
-    la::MatrixCSR<T> B(p1);
+    // Last block row is incomplete: 5 rows is not a multiple of 2
+    CHECK_THROWS_WITH((B.add<2, 2>(x, std::vector<std::int32_t>{2},
+                                   std::vector<std::int32_t>{0})),
+                      "Local row out of range");
 
     // Column 1 is missing, column 2 follows column 0
-    CHECK_THROWS_WITH(
-        (B.add<2, 2>(std::vector<T>{1, 2, 3, 4}, std::vector<std::int32_t>{0},
-                     std::vector<std::int32_t>{0})),
-        "Entry not in sparsity");
+    CHECK_THROWS_WITH((B.add<2, 2>(x, std::vector<std::int32_t>{0},
+                                   std::vector<std::int32_t>{0})),
+                      "Entry not in sparsity");
 
     // Column 3 is missing, column 2 ends the row
-    CHECK_THROWS_WITH(
-        (B.add<2, 2>(std::vector<T>{1, 2, 3, 4}, std::vector<std::int32_t>{0},
-                     std::vector<std::int32_t>{1})),
-        "Entry not in sparsity");
+    CHECK_THROWS_WITH((B.add<2, 2>(x, std::vector<std::int32_t>{0},
+                                   std::vector<std::int32_t>{1})),
+                      "Entry not in sparsity");
   }
 #endif
 
