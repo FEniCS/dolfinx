@@ -99,7 +99,7 @@ __all__ = [
 ]
 
 
-@dataclasses.dataclass(frozen=True, slots=True)
+@dataclasses.dataclass(frozen=True, slots=True, eq=False)
 class BlockMatrixBCData:
     """Boundary-condition data for PETSc matrix assembly.
 
@@ -536,8 +536,9 @@ def assemble_matrix(
         a: Bilinear form(s) to assembled into a matrix.
         bcs: Dirichlet boundary conditions, or data from
             :func:`prepare_matrix_bcs`.
-        diag: Deprecated. Pass ``prepare_matrix_bcs(A, a, bcs, diag)``
-            as ``bcs`` instead. Cannot be combined with prepared data.
+        diag: Deprecated. Create ``A = create_matrix(a, kind)`` and
+            pass ``prepare_matrix_bcs(A, a, bcs, diag)`` as ``bcs``
+            instead. Cannot be combined with prepared data.
         constants: Constants appearing in the form.
         coeffs: Coefficients appearing in the form.
         kind: PETSc matrix type (``MatType``).
@@ -768,6 +769,8 @@ def prepare_matrix_bcs(
         with no constrained dofs.
     """
     _check_diagonal_dtype(diag, PETSc.ScalarType)
+    # A scalar copy, so freezing arrays below cannot touch the caller's
+    diag = PETSc.ScalarType(diag)
     V0, V1 = _form_block_spaces(a)
     row_markers, column_markers = _matrix_bc_data(V0, V1, bcs)
     ghosts = _diag_on_ghost_rows(A, a)
@@ -1684,54 +1687,53 @@ class LinearProblem(typing.Generic[_U]):
         Returns:
             The solution function(s).
         """
-        # Assemble lhs
-        self.A.zeroEntries()
-        _assemble_matrix_petsc(self.A, self.a, self._a_bcs)
-        self.A.assemblyBegin()
+        with contextlib.ExitStack() as finish:
+            # Assemble lhs
+            self.A.zeroEntries()
+            _assemble_matrix_petsc(self.A, self.a, self._a_bcs)
+            self.A.assemblyBegin()
+            # Finish assembly after the rhs work, even if it raises
+            finish.callback(self.A.assemblyEnd)
 
-        # Assemble preconditioner
-        if self.preconditioner is not None:
-            assert self.P_mat is not None
-            self.P_mat.zeroEntries()
-            # Built from the same 'kind' as A and forced onto the same
-            # spaces, so the preconditioner constrains the same dofs and
-            # writes the same diagonal
-            _assemble_matrix_petsc(self.P_mat, self.preconditioner, self._a_bcs)
-            self.P_mat.assemblyBegin()
+            # Assemble preconditioner
+            if self.preconditioner is not None:
+                assert self.P_mat is not None
+                self.P_mat.zeroEntries()
+                # Built from the same 'kind' as A and forced onto the
+                # same spaces, so the preconditioner constrains the same
+                # dofs and writes the same diagonal
+                _assemble_matrix_petsc(self.P_mat, self.preconditioner, self._a_bcs)
+                self.P_mat.assemblyBegin()
+                finish.callback(self.P_mat.assemblyEnd)
 
-        # Assemble rhs
-        dolfinx.la.petsc._zero_vector(self.b)
-        _assemble_vector_petsc(self.b, self.L)
+            # Assemble rhs
+            dolfinx.la.petsc._zero_vector(self.b)
+            _assemble_vector_petsc(self.b, self.L)
 
-        # Apply boundary conditions to the rhs
-        a, L = self.a, self.L
-        block = isinstance(self.u, Sequence)  # block or nest
-        if block and not (isinstance(a, Sequence) and isinstance(L, Sequence)):
-            raise ValueError("Expected a sequence of forms for a block/nest problem.")
-        elif not block and isinstance(a, Sequence):
-            raise ValueError("Expected a single form for a non-block/nest problem.")
-        _apply_lifting_petsc(
-            self.b,
-            a if block else [a],  # type: ignore[arg-type]
-            self._a_bcs.column_markers,
-            _bc_lifting_values(self._a_bcs.column_spaces, self._bcs1, PETSc.ScalarType),
-        )
-        dolfinx.la.petsc._ghost_update(
-            self.b,
-            PETSc.InsertMode.ADD,  # type: ignore[arg-type]
-            PETSc.ScatterMode.REVERSE,  # type: ignore[arg-type]
-        )
-        if block:
-            assert self._bcs0 is not None
-            set_bc(self.b, self._bcs0)
-        else:
-            for bc in self.bcs:
-                bc.set(self.b.array_w)
-
-        self.A.assemblyEnd()
-        if self.preconditioner is not None:
-            assert self.P_mat is not None
-            self.P_mat.assemblyEnd()
+            # Apply boundary conditions to the rhs
+            a, L = self.a, self.L
+            block = isinstance(self.u, Sequence)  # block or nest
+            if block and not (isinstance(a, Sequence) and isinstance(L, Sequence)):
+                raise ValueError("Expected a sequence of forms for a block/nest problem.")
+            elif not block and isinstance(a, Sequence):
+                raise ValueError("Expected a single form for a non-block/nest problem.")
+            _apply_lifting_petsc(
+                self.b,
+                a if block else [a],  # type: ignore[arg-type]
+                self._a_bcs.column_markers,
+                _bc_lifting_values(self._a_bcs.column_spaces, self._bcs1, PETSc.ScalarType),
+            )
+            dolfinx.la.petsc._ghost_update(
+                self.b,
+                PETSc.InsertMode.ADD,  # type: ignore[arg-type]
+                PETSc.ScatterMode.REVERSE,  # type: ignore[arg-type]
+            )
+            if block:
+                assert self._bcs0 is not None
+                set_bc(self.b, self._bcs0)
+            else:
+                for bc in self.bcs:
+                    bc.set(self.b.array_w)
 
         # Solve linear system and update ghost values in the solution
         self.solver.solve(self.b, self.x)
@@ -2070,21 +2072,20 @@ def _assemble_jacobian(
     dolfinx.la.petsc._ghost_update(x, PETSc.InsertMode.INSERT, PETSc.ScatterMode.FORWARD)  # type: ignore[arg-type]
     assign(x, u)  # type: ignore
 
-    # Assemble Jacobian
+    # Assemble Jacobian, finishing it even if the preconditioner raises
     J.zeroEntries()
     _assemble_matrix_petsc(J, jacobian, bcs)
     J.assemblyBegin()
-    if preconditioner is not None:
-        # Assembled with the same markers, rows and values, which
-        # requires it to be over the spaces of the Jacobian and into a
-        # matrix of the same type
-        P_mat.zeroEntries()
-        _assemble_matrix_petsc(P_mat, preconditioner, bcs)
-        P_mat.assemblyBegin()
-
-    J.assemblyEnd()
-    if preconditioner is not None:
-        P_mat.assemblyEnd()
+    with contextlib.ExitStack() as finish:
+        finish.callback(J.assemblyEnd)
+        if preconditioner is not None:
+            # Assembled with the same markers, rows and values, which
+            # requires it to be over the spaces of the Jacobian and into
+            # a matrix of the same type
+            P_mat.zeroEntries()
+            _assemble_matrix_petsc(P_mat, preconditioner, bcs)
+            P_mat.assemblyBegin()
+            finish.callback(P_mat.assemblyEnd)
 
 
 class NonlinearProblem(typing.Generic[_U]):

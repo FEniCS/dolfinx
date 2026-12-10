@@ -418,7 +418,7 @@ def _owned_unrolled_size(V: FunctionSpace) -> int:
     return dofmap.index_map_bs * dofmap.index_map.size_local
 
 
-@dataclasses.dataclass(frozen=True, slots=True)
+@dataclasses.dataclass(frozen=True, slots=True, eq=False)
 class MatrixBCData:
     """Boundary-condition data for assembling a bilinear form.
 
