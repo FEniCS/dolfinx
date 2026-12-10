@@ -16,9 +16,8 @@
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/common/Timer.h>
 #include <dolfinx/common/log.h>
-#include <dolfinx/common/parallel.h>
 #include <dolfinx/common/sort.h>
-#include <dolfinx/common/utils.h>
+#include <dolfinx/common/threading.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <format>
 #include <functional>
@@ -242,18 +241,11 @@ graph::AdjacencyList<int> create_adj_list(U& data, std::int32_t size)
 int get_ownership(std::span<const int> processes,
                   std::span<const std::int64_t> vertices)
 {
-  // Deterministic selection from the global vertex indices, ensuring
-  // all processes get the same answer. A plain FNV-1a hash of the
-  // vertices is used instead of a seeded std::mt19937: this function
-  // is called once per shared entity (so up to millions of times for
-  // a large, highly-ghosted mesh), and re-seeding a std::mt19937 (~2.5
-  // kB of internal state) via std::seed_seq on every call - needed
-  // only to extract a single index - was the dominant cost of entity
-  // ownership determination at scale.
+  // FNV-1a hash of the global vertices, so all ranks agree
   std::uint64_t h = 0xcbf29ce484222325ULL; // FNV-1a offset basis
   for (std::int64_t v : vertices)
   {
-    // Preserve the ownership hash used with 32-bit adjacency entries.
+    // Truncated to int, as in earlier releases, to keep ownership
     h ^= static_cast<std::uint64_t>(static_cast<int>(v));
     h *= 0x100000001b3ULL; // FNV-1a prime
   }
@@ -311,13 +303,12 @@ build_candidates(std::int32_t e0, std::int32_t e1,
     // Build list of neighbourhood ranks that share vertices of the
     // entity, and sort
     entity_ranks.clear();
-    for (auto v : entity)
+    for (std::int32_t v : entity)
     {
-      auto v_ranks = vertex_ranks.links(v);
+      std::span<const int> v_ranks = vertex_ranks.links(v);
       entity_ranks.insert(entity_ranks.end(), v_ranks.begin(), v_ranks.end());
     }
-    if (!entity_ranks.empty())
-      std::ranges::sort(entity_ranks);
+    std::ranges::sort(entity_ranks);
 
     // If the number of vertices shared with a rank is
     // 'num_vertices_per_e', then add entity data to the send buffer.
@@ -327,8 +318,7 @@ build_candidates(std::int32_t e0, std::int32_t e1,
     auto it = entity_ranks.begin();
     while (it != entity_ranks.end())
     {
-      auto it1 = std::find_if(it, entity_ranks.end(),
-                              [r0 = *it](auto r1) { return r1 != r0; });
+      auto it1 = std::upper_bound(it, entity_ranks.end(), *it);
       if (std::ranges::distance(it, it1) == num_vertices_per_e)
       {
         if (!have_vglobal)
@@ -432,7 +422,7 @@ get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
         num_threads, std::vector<std::vector<std::int64_t>>(all_ranks.size()));
     std::vector<std::vector<std::vector<std::int32_t>>> send_index_t(
         num_threads, std::vector<std::vector<std::int32_t>>(all_ranks.size()));
-    common::parallel_for(
+    common::for_each_range(
         entity_count, num_threads,
         [&first_instance, &entity_list, num_vertices_per_e, &vertex_ranks,
          &vertex_map, ghost_status, &e2l_t, &send_entities_t,
@@ -465,8 +455,8 @@ get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
       }
     }
 
-    // entity_to_local_idx rows are [vglobal..., id]; id depends only on
-    // vglobal, so only the vertex columns enter the sort key.
+    // Rows are [vglobal..., id] and unique by vglobal, so sort by the
+    // vertex columns only
     perm = dolfinx::sort_by_perm<std::int64_t>(
         std::span<const std::int64_t>(entity_to_local_idx),
         num_vertices_per_e + 1, num_vertices_per_e);
@@ -741,7 +731,10 @@ label_entities(std::span<const std::int32_t> sort_order, std::size_t p0,
 }
 //-----------------------------------------------------------------------------
 
-/// @brief Place oriented vertex rows in final local entity order.
+/// @brief Place the oriented vertex rows of entities `[e0, e1)` in
+/// final local entity order.
+/// @param[in] e0 First entity to place.
+/// @param[in] e1 One past the last entity to place.
 /// @param[in] representatives Row of each entity in `entity_list`, or
 /// empty if rows are already in initial entity index order.
 /// @param[in] local_index Remap from initial to final entity indices.
@@ -749,13 +742,14 @@ label_entities(std::span<const std::int32_t> sort_order, std::size_t p0,
 /// @param[in] num_vertices_per_entity Number of vertices per entity.
 /// @param[out] ev Entity-vertex connectivity, flattened, indexed by
 /// local entity index.
-void build_entity_vertices(std::span<const std::int32_t> representatives,
+void build_entity_vertices(std::size_t e0, std::size_t e1,
+                           std::span<const std::int32_t> representatives,
                            std::span<const std::int32_t> local_index,
                            std::span<const std::int32_t> entity_list,
                            int num_vertices_per_entity,
                            std::span<std::int32_t> ev)
 {
-  for (std::size_t e = 0; e < local_index.size(); ++e)
+  for (std::size_t e = e0; e < e1; ++e)
   {
     const std::size_t idx = representatives.empty() ? e : representatives[e];
     const std::size_t output = local_index[e];
@@ -848,11 +842,7 @@ compute_entities_by_key_matching(
   // of them describes the entity (see ::label_entities)
   std::vector<std::int32_t> first_instance;
   {
-    // Scratch array used only for sorting and matching entities below
-    // (entity_list, not this, carries vertex data forward afterwards).
-    // Stored column-major, one span per vertex, so the sort needs no
-    // per-column extraction copy and the matching loop below can compare
-    // a single column directly instead of via a contiguous row span.
+    // Sorted vertex keys, column-major (one span per vertex)
     std::unique_ptr<std::int32_t[]> entity_list_sorted_storage
         = std::make_unique_for_overwrite<std::int32_t[]>(entity_list_size);
     std::vector<std::span<std::int32_t>> entity_list_sorted(
@@ -886,7 +876,7 @@ compute_entities_by_key_matching(
       std::span<const std::int32_t> entities_k = cell_type_entities[k];
       if (defer_orientation)
       {
-        common::parallel_for(
+        common::for_each_range(
             num_cells, num_threads,
             [offset_k, num_entities_per_cell, &entity_list_sorted, cells,
              num_vertices_per_cell, &e_vertices,
@@ -901,7 +891,7 @@ compute_entities_by_key_matching(
       }
       else
       {
-        common::parallel_for(
+        common::for_each_range(
             num_cells, num_threads,
             [offset_k, num_vertices_per_entity, num_entities_per_cell,
              entity_list, &entity_list_sorted, cells, num_vertices_per_cell,
@@ -934,12 +924,9 @@ compute_entities_by_key_matching(
         std::span<const std::span<std::int32_t>>(entity_list_sorted),
         num_threads);
 
-    // Label uniquely. Each range numbers the entities starting in it
-    // from zero, then a second pass shifts its labels past those found
-    // by the ranges before it. Counting first instead would need a
-    // second pass over the randomly accessed keys; the shift pass
-    // touches only the labels.
-    common::parallel_for(
+    // Label uniquely. Each range labels its entities from zero; a
+    // second pass adds the counts of the preceding ranges.
+    common::for_each_range(
         sort_order.size(), num_threads,
         [&sort_order, &entity_list_sorted, entity_index,
          &representatives](int i, std::size_t p0, std::size_t p1)
@@ -949,24 +936,23 @@ compute_entities_by_key_matching(
         });
 
     std::vector<std::int32_t> label_offsets(num_threads + 1, 0);
-    std::ranges::transform(
-        representatives, std::next(label_offsets.begin()),
+    std::transform_inclusive_scan(
+        representatives.begin(), representatives.end(),
+        std::next(label_offsets.begin()), std::plus<std::int32_t>(),
         [](const std::vector<std::int32_t>& r) -> std::int32_t
         { return r.size(); });
-    std::partial_sum(std::next(label_offsets.begin()), label_offsets.end(),
-                     std::next(label_offsets.begin()));
 
     // Range 0 is already numbered from zero, so needs no shift
-    common::parallel_for(sort_order.size(), num_threads,
-                         [&sort_order, &label_offsets,
-                          entity_index](int i, std::size_t p0, std::size_t p1)
-                         {
-                           const std::int32_t offset = label_offsets[i];
-                           if (offset == 0)
-                             return;
-                           for (std::size_t p = p0; p < p1; ++p)
-                             entity_index[sort_order[p]] += offset;
-                         });
+    common::for_each_range(sort_order.size(), num_threads,
+                           [&sort_order, &label_offsets,
+                            entity_index](int i, std::size_t p0, std::size_t p1)
+                           {
+                             const std::int32_t offset = label_offsets[i];
+                             if (offset == 0)
+                               return;
+                             for (std::size_t p = p0; p < p1; ++p)
+                               entity_index[sort_order[p]] += offset;
+                           });
 
     first_instance = common::concatenate(std::move(representatives));
     if (defer_orientation)
@@ -976,7 +962,7 @@ compute_entities_by_key_matching(
       entity_list_storage
           = std::make_unique_for_overwrite<std::int32_t[]>(size);
       entity_list = {entity_list_storage.get(), size};
-      common::parallel_for(
+      common::for_each_range(
           first_instance.size(), num_threads,
           [&entity_list_sorted, &first_instance, &vertex_index_map, entity_list,
            width](int, std::size_t e0, std::size_t e1)
@@ -1038,21 +1024,13 @@ compute_entities_by_key_matching(
 
   // Place each oriented vertex row at its final local entity index.
   std::vector<std::int32_t> ev_array(entity_count * num_vertices_per_entity);
-  common::parallel_for(
+  common::for_each_range(
       entity_count, num_threads,
       [representative_rows, &local_index, entity_list, num_vertices_per_entity,
        &ev_array](int, std::size_t e0, std::size_t e1)
       {
-        build_entity_vertices(
-            representative_rows.empty()
-                ? representative_rows
-                : representative_rows.subspan(e0, e1 - e0),
-            std::span<const std::int32_t>(local_index).subspan(e0, e1 - e0),
-            representative_rows.empty()
-                ? entity_list.subspan(e0 * num_vertices_per_entity,
-                                      (e1 - e0) * num_vertices_per_entity)
-                : entity_list,
-            num_vertices_per_entity, ev_array);
+        build_entity_vertices(e0, e1, representative_rows, local_index,
+                              entity_list, num_vertices_per_entity, ev_array);
       });
   graph::AdjacencyList ev = graph::regular_adjacency_list(
       std::move(ev_array), num_vertices_per_entity);
@@ -1067,16 +1045,16 @@ compute_entities_by_key_matching(
           cell_type_offsets[k],
           cell_type_offsets[k + 1] - cell_type_offsets[k]);
       std::vector<std::int32_t> cell_entities(instances.size());
-      common::parallel_for(instances.size(), num_threads,
-                           [instances, &local_index,
-                            &cell_entities](int, std::size_t i0, std::size_t i1)
-                           {
-                             std::ranges::transform(
-                                 instances.subspan(i0, i1 - i0),
-                                 std::next(cell_entities.begin(), i0),
-                                 [&local_index](std::int32_t e)
-                                 { return local_index[e]; });
-                           });
+      common::for_each_range(
+          instances.size(), num_threads,
+          [instances, &local_index, &cell_entities](int, std::size_t i0,
+                                                    std::size_t i1)
+          {
+            std::ranges::transform(instances.subspan(i0, i1 - i0),
+                                   std::next(cell_entities.begin(), i0),
+                                   [&local_index](std::int32_t e)
+                                   { return local_index[e]; });
+          });
       ce[k] = std::make_shared<graph::AdjacencyList<std::int32_t>>(
           graph::regular_adjacency_list(std::move(cell_entities),
                                         cell_type_entities[k].size()));

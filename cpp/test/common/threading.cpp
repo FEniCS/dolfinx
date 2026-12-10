@@ -4,11 +4,16 @@
 //
 // SPDX-License-Identifier:    LGPL-3.0-or-later
 
+#include <algorithm>
+#include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/threading.h>
+#include <mutex>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 TEST_CASE("for_each_range covers the range once", "[threading]")
@@ -44,4 +49,59 @@ TEST_CASE("for_each_range rethrows", "[threading]")
   CHECK_THROWS_AS(
       dolfinx::common::for_each_range(10, 0, [](std::int64_t, std::int64_t) {}),
       std::invalid_argument);
+}
+
+TEST_CASE("for_each_range passes increasing sub-range indices", "[threading]")
+{
+  const std::int64_t n = GENERATE(0, 1, 2, 17, 1000);
+  const int num_threads = GENERATE(1, 2, 3, 8, 64);
+
+  std::mutex mutex;
+  std::vector<std::array<std::int64_t, 3>> ranges;
+  dolfinx::common::for_each_range(
+      n, num_threads,
+      [&ranges, &mutex](int t, std::int64_t i0, std::int64_t i1)
+      {
+        std::scoped_lock lock(mutex);
+        ranges.push_back({t, i0, i1});
+      });
+
+  // Indices are 0, 1, ..., and sub-ranges tile [0, n) in index order
+  std::ranges::sort(ranges);
+  std::int64_t end = 0;
+  for (std::size_t t = 0; t < ranges.size(); ++t)
+  {
+    CHECK(ranges[t][0] == static_cast<std::int64_t>(t));
+    CHECK(ranges[t][1] == end);
+    end = ranges[t][2];
+  }
+  CHECK(end == n);
+  CHECK(ranges.size()
+        <= static_cast<std::size_t>(std::max<std::int64_t>(1, n)));
+  CHECK(ranges.size() <= static_cast<std::size_t>(num_threads));
+}
+
+TEST_CASE("Concatenate sub-range buffers", "[threading]")
+{
+  SECTION("No buffers")
+  {
+    CHECK(
+        dolfinx::common::concatenate(std::vector<std::vector<int>>{}).empty());
+  }
+
+  SECTION("A single buffer retains its storage")
+  {
+    std::vector<std::vector<int>> chunks{{1, 2, 3}};
+    const int* storage = chunks.front().data();
+    std::vector<int> joined = dolfinx::common::concatenate(std::move(chunks));
+    CHECK(joined.data() == storage);
+    CHECK(joined == std::vector<int>{1, 2, 3});
+  }
+
+  SECTION("Order is kept, including empty buffers")
+  {
+    std::vector<std::vector<int>> chunks{{}, {1, 2}, {}, {3}, {}};
+    CHECK(dolfinx::common::concatenate(std::move(chunks))
+          == std::vector<int>{1, 2, 3});
+  }
 }

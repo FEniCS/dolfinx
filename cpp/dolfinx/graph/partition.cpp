@@ -16,8 +16,8 @@
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/common/Timer.h>
 #include <dolfinx/common/log.h>
-#include <dolfinx/common/parallel.h>
 #include <dolfinx/common/sort.h>
+#include <dolfinx/common/threading.h>
 #include <iterator>
 #include <memory>
 #include <numeric>
@@ -141,17 +141,17 @@ DistributionPlan compute_distribution_plan(
 /// @param[in] i0 First position in `dest_to_index` to pack.
 /// @param[in] i1 One past the last position in `dest_to_index` to pack.
 /// @param[in] list Rows to distribute, flattened row-major.
-/// @param[in] shape1 Number of entries per row of `list`.
-/// @param[in] buffer_shape1 Number of entries per buffer row, i.e.
-/// `shape1` plus the owning rank and the original global index.
+/// @param[in] shape1 Number of entries per row of `list`. Buffer rows
+/// append the owning rank and the original global index.
 /// @param[in] offset_global Global index of this rank's first row.
 /// @param[out] send_buffer Packed rows.
 void pack_send_rows(std::span<const std::array<int, 3>> dest_to_index,
                     std::size_t i0, std::size_t i1,
                     std::span<const std::int64_t> list, std::size_t shape1,
-                    std::size_t buffer_shape1, std::int64_t offset_global,
+                    std::int64_t offset_global,
                     std::span<std::int64_t> send_buffer)
 {
+  const std::size_t buffer_shape1 = shape1 + 2;
   for (std::size_t i = i0; i < i1; ++i)
   {
     const std::array<int, 3>& dest_data = dest_to_index[i];
@@ -174,8 +174,8 @@ void pack_send_rows(std::span<const std::array<int, 3>> dest_to_index,
 /// disjoint output.
 ///
 /// @param[in] recv_buffer Received rows, flattened row-major.
-/// @param[in] buffer_shape1 Number of entries per received row.
-/// @param[in] shape1 Number of entries per output row.
+/// @param[in] shape1 Number of entries per output row. Received rows
+/// have two more: the owning rank and the original global index.
 /// @param[in] q0 First received row to unpack.
 /// @param[in] q1 One past the last received row to unpack.
 /// @param[in] rank This rank.
@@ -189,15 +189,15 @@ void pack_send_rows(std::span<const std::array<int, 3>> dest_to_index,
 /// @param[out] src_ranks Source rank of each row.
 /// @param[out] ghost_index_owner Owning rank of each ghost row.
 void unpack_recv_rows(std::span<const std::int64_t> recv_buffer,
-                      std::size_t buffer_shape1, std::size_t shape1,
-                      std::size_t q0, std::size_t q1, int rank,
-                      std::span<const std::int32_t> recv_disp,
+                      std::size_t shape1, std::size_t q0, std::size_t q1,
+                      int rank, std::span<const std::int32_t> recv_disp,
                       std::span<const int> src, std::int32_t owned_pos,
                       std::int32_t num_owned, std::span<std::int64_t> data,
                       std::span<std::int64_t> global_indices,
                       std::span<int> src_ranks,
                       std::span<int> ghost_index_owner)
 {
+  const std::size_t buffer_shape1 = shape1 + 2;
   const std::int32_t row0 = q0;
   std::int32_t ghost_pos = row0 - owned_pos;
 
@@ -434,14 +434,14 @@ graph::build::distribute(MPI_Comm comm, std::span<const std::int64_t> list,
     const std::vector<std::array<int, 3>> dest_to_index
         = std::move(plan.dest_to_index);
     assert(plan.send_disp.back() == std::ssize(dest_to_index));
-    common::parallel_for(
-        dest_to_index.size(), num_threads,
-        [&dest_to_index, list, shape, buffer_shape1, offset_global,
-         send_buffer](int, std::size_t i0, std::size_t i1)
-        {
-          pack_send_rows(dest_to_index, i0, i1, list, shape[1], buffer_shape1,
-                         offset_global, send_buffer);
-        });
+    common::for_each_range(dest_to_index.size(), num_threads,
+                           [&dest_to_index, list, shape, offset_global,
+                            send_buffer](int, std::size_t i0, std::size_t i1)
+                           {
+                             pack_send_rows(dest_to_index, i0, i1, list,
+                                            shape[1], offset_global,
+                                            send_buffer);
+                           });
   }
 
   // Prepare receive displacement
@@ -472,7 +472,7 @@ graph::build::distribute(MPI_Comm comm, std::span<const std::int64_t> list,
   // Count owned rows to size the outputs before unpacking.
   const std::size_t num_recv = recv_disp.back();
   std::vector<std::int32_t> owned_offsets(num_threads + 1, 0);
-  common::parallel_for(
+  common::for_each_range(
       num_recv, num_threads,
       [recv_buffer, buffer_shape1, rank, &owned_offsets](int i, std::size_t q0,
                                                          std::size_t q1)
@@ -497,15 +497,15 @@ graph::build::distribute(MPI_Comm comm, std::span<const std::int64_t> list,
   std::vector<std::int64_t> global_indices(num_recv);
   std::vector<int> src_ranks(num_recv);
   std::vector<int> ghost_index_owner(num_recv - num_owned_rows);
-  common::parallel_for(
+  common::for_each_range(
       num_recv, num_threads,
-      [recv_buffer, buffer_shape1, shape, rank, &recv_disp, &plan,
-       &owned_offsets, num_owned_rows, &data, &global_indices, &src_ranks,
+      [recv_buffer, shape, rank, &recv_disp, &plan, &owned_offsets,
+       num_owned_rows, &data, &global_indices, &src_ranks,
        &ghost_index_owner](int i, std::size_t q0, std::size_t q1)
       {
-        unpack_recv_rows(recv_buffer, buffer_shape1, shape[1], q0, q1, rank,
-                         recv_disp, plan.src, owned_offsets[i], num_owned_rows,
-                         data, global_indices, src_ranks, ghost_index_owner);
+        unpack_recv_rows(recv_buffer, shape[1], q0, q1, rank, recv_disp,
+                         plan.src, owned_offsets[i], num_owned_rows, data,
+                         global_indices, src_ranks, ghost_index_owner);
       });
 
   return {std::move(data), std::move(src_ranks), std::move(global_indices),

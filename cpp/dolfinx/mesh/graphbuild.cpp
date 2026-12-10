@@ -13,9 +13,8 @@
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/common/Timer.h>
 #include <dolfinx/common/log.h>
-#include <dolfinx/common/parallel.h>
 #include <dolfinx/common/sort.h>
-#include <dolfinx/common/utils.h>
+#include <dolfinx/common/threading.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <functional>
 #include <iterator>
@@ -731,7 +730,7 @@ mesh::build_local_dual_graph(
   timer0.flush();
 
   // 2) Build facet keys (sorted vertex indices with padding for mixed
-  // topology) in columns for radix sorting. Store attached cells separately.
+  // topology) in columns for sorting. Store attached cells separately.
   common::Timer timer1("Compute local part of mesh dual graph: 1");
 
   auto build_facets_fn
@@ -824,7 +823,7 @@ mesh::build_local_dual_graph(
         = mesh::get_entity_vertices(cell_type, tdim - 1);
     std::span _cells = cells[j];
     std::size_t num_cells_j = _cells.size() / num_cell_vertices;
-    common::parallel_for(
+    common::for_each_range(
         num_cells_j, num_threads,
         [&build_facets_fn, max_vertices_per_facet, num_cell_vertices, j,
          &cell_offsets, facet_offset, &cell_facets, _cells, &facets,
@@ -865,23 +864,22 @@ mesh::build_local_dual_graph(
   std::vector<std::vector<std::int64_t>> unmatched_facets_t(num_threads);
   std::vector<std::vector<std::int32_t>> local_cells_t(num_threads);
   std::vector<std::vector<std::array<std::int32_t, 2>>> edges_t(num_threads);
-  common::parallel_for(perm.size(), num_threads,
-                       [&perm, &facets, facet_cells, max_facet_to_cell_links,
-                        &unmatched_facets_t, &local_cells_t,
-                        &edges_t](int i, std::size_t p0, std::size_t p1)
-                       {
-                         std::tie(unmatched_facets_t[i], local_cells_t[i],
-                                  edges_t[i])
-                             = match_facets(perm, p0, p1, facets, facet_cells,
-                                            max_facet_to_cell_links);
-                       });
+  common::for_each_range(perm.size(), num_threads,
+                         [&perm, &facets, facet_cells, max_facet_to_cell_links,
+                          &unmatched_facets_t, &local_cells_t,
+                          &edges_t](int i, std::size_t p0, std::size_t p1)
+                         {
+                           std::tie(unmatched_facets_t[i], local_cells_t[i],
+                                    edges_t[i])
+                               = match_facets(perm, p0, p1, facets, facet_cells,
+                                              max_facet_to_cell_links);
+                         });
 
   facets_storage.reset();
   cell_storage.reset();
 
-  // Concatenate the unmatched facets. The dual graph edges are left
-  // as they are and consumed range by range below, which needs no
-  // copy at all.
+  // Concatenate the unmatched facets. Edges are consumed per range
+  // below, not joined.
   std::vector<std::int64_t> unmatched_facets
       = common::concatenate(std::move(unmatched_facets_t));
   std::vector<std::int32_t> local_cells

@@ -100,7 +100,6 @@ add_executable(
   common/index_map.cpp
   common/move_semantics.cpp
   common/mpi.cpp
-  common/parallel.cpp
   common/sort.cpp
   common/threading.cpp
   fem/assembly_kernels.cpp
