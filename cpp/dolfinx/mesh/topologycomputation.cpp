@@ -111,8 +111,7 @@ auto build_entity_list
       for (std::size_t j = 0; j < ev.size(); ++j)
         entity_vertices[j] = vertices[ev[j]];
 
-      // Orient the entities. Simply sort according to global
-      // vertex index for simplices.
+      // Orient by global vertex index.
       assert(entity_vertices.size() == global_vertices.size());
       vertex_index_map.local_to_global(entity_vertices, global_vertices);
 
@@ -120,129 +119,63 @@ auto build_entity_list
       auto elist_sorted
           = std::span(row_sorted_storage.data(), num_vertices_per_entity);
 
-      // Edges and triangles (by far the most common entity types, and
-      // never subject to the quadrilateral re-orientation rule below)
-      // are hand-unrolled: a generic std::ranges::sort of a 2- or
-      // 3-element array is disproportionately expensive when called
-      // once per entity instance over a very large mesh.
-      if (num_vertices_per_entity == 2)
+      std::iota(perm.begin(), perm.end(), 0);
+      if (perm.size() == 4)
       {
-        std::int32_t l0 = entity_vertices[0], l1 = entity_vertices[1];
-        if (global_vertices[0] <= global_vertices[1])
+        // Sort the four distinct global indices with a sorting network.
+        auto cmpswap = [&perm, &global_vertices](std::size_t a, std::size_t b)
         {
-          elist[0] = l0;
-          elist[1] = l1;
-        }
-        else
-        {
-          elist[0] = l1;
-          elist[1] = l0;
-        }
-        elist_sorted[0] = std::min(elist[0], elist[1]);
-        elist_sorted[1] = std::max(elist[0], elist[1]);
-      }
-      else if (num_vertices_per_entity == 3)
-      {
-        std::int32_t l0 = entity_vertices[0], l1 = entity_vertices[1],
-                     l2 = entity_vertices[2];
-        std::int64_t g0 = global_vertices[0], g1 = global_vertices[1],
-                     g2 = global_vertices[2];
-        if (g0 > g1)
-        {
-          std::swap(g0, g1);
-          std::swap(l0, l1);
-        }
-        if (g1 > g2)
-        {
-          std::swap(g1, g2);
-          std::swap(l1, l2);
-        }
-        if (g0 > g1)
-        {
-          std::swap(g0, g1);
-          std::swap(l0, l1);
-        }
-        elist[0] = l0;
-        elist[1] = l1;
-        elist[2] = l2;
-
-        std::int32_t s0 = l0, s1 = l1, s2 = l2;
-        if (s0 > s1)
-          std::swap(s0, s1);
-        if (s1 > s2)
-          std::swap(s1, s2);
-        if (s0 > s1)
-          std::swap(s0, s1);
-        elist_sorted[0] = s0;
-        elist_sorted[1] = s1;
-        elist_sorted[2] = s2;
+          if (global_vertices[perm[a]] > global_vertices[perm[b]])
+            std::swap(perm[a], perm[b]);
+        };
+        cmpswap(0, 1);
+        cmpswap(2, 3);
+        cmpswap(0, 2);
+        cmpswap(1, 3);
+        cmpswap(1, 2);
       }
       else
       {
-        std::iota(perm.begin(), perm.end(), 0);
-        if (perm.size() == 4)
-        {
-          // Quadrilaterals: a 5-compare-exchange sorting network,
-          // equivalent to std::ranges::sort below for the always-distinct
-          // keys here (proven equivalent by exhaustive random-trial
-          // testing), avoiding the overhead of the general-purpose
-          // algorithm in this hot loop. Only the sort step itself is
-          // replaced; the quadrilateral re-orientation logic below is
-          // unchanged.
-          auto cmpswap = [&perm, &global_vertices](std::size_t a, std::size_t b)
-          {
-            if (global_vertices[perm[a]] > global_vertices[perm[b]])
-              std::swap(perm[a], perm[b]);
-          };
-          cmpswap(0, 1);
-          cmpswap(2, 3);
-          cmpswap(0, 2);
-          cmpswap(1, 3);
-          cmpswap(1, 2);
-        }
-        else
-        {
-          std::ranges::sort(
-              perm, [&global_vertices](auto i0, auto i1)
-              { return global_vertices[i0] < global_vertices[i1]; });
-        }
-
-        // For quadrilaterals, the vertex opposite the lowest
-        // vertex should be last
-        if (entity_type == mesh::CellType::quadrilateral)
-        {
-          std::size_t min_vertex_idx = perm[0];
-          std::size_t opposite_vertex_index = 3 - min_vertex_idx;
-          auto it = std::find(perm.begin(), perm.end(), opposite_vertex_index);
-          assert(it != perm.end());
-          std::rotate(it, it + 1, perm.end());
-        }
-
-        for (std::size_t j = 0; j < ev.size(); ++j)
-          elist[j] = entity_vertices[perm[j]];
-
-        std::ranges::copy(elist, elist_sorted.begin());
-
-        // No supported CellType has an entity with more than 4
-        // vertices, so `row_sorted_storage` (fixed-size, avoiding a
-        // heap allocation per entity) is sized accordingly -- guard
-        // against a future entity type silently overflowing it,
-        // rather than relying on the sorting network below to be
-        // reached only for size 4.
-        if (elist_sorted.size() != row_sorted_storage.size())
-          throw std::runtime_error("Unsupported entity vertex count.");
-
-        auto cmpswap_val = [&elist_sorted](std::size_t a, std::size_t b)
-        {
-          if (elist_sorted[a] > elist_sorted[b])
-            std::swap(elist_sorted[a], elist_sorted[b]);
-        };
-        cmpswap_val(0, 1);
-        cmpswap_val(2, 3);
-        cmpswap_val(0, 2);
-        cmpswap_val(1, 3);
-        cmpswap_val(1, 2);
+        std::ranges::sort(
+            perm, [&global_vertices](auto i0, auto i1)
+            { return global_vertices[i0] < global_vertices[i1]; });
       }
+
+      // For quadrilaterals, the vertex opposite the lowest
+      // vertex should be last
+      if (entity_type == mesh::CellType::quadrilateral)
+      {
+        std::size_t min_vertex_idx = perm[0];
+        std::size_t opposite_vertex_index = 3 - min_vertex_idx;
+        auto it = std::find(perm.begin(), perm.end(), opposite_vertex_index);
+        assert(it != perm.end());
+        std::rotate(it, it + 1, perm.end());
+      }
+
+      for (std::size_t j = 0; j < ev.size(); ++j)
+        elist[j] = entity_vertices[perm[j]];
+
+      std::ranges::copy(elist, elist_sorted.begin());
+
+      // No supported CellType has an entity with more than 4
+      // vertices, so `row_sorted_storage` (fixed-size, avoiding a
+      // heap allocation per entity) is sized accordingly -- guard
+      // against a future entity type silently overflowing it,
+      // rather than relying on the sorting network below to be
+      // reached only for size 4.
+      if (elist_sorted.size() != row_sorted_storage.size())
+        throw std::runtime_error("Unsupported entity vertex count.");
+
+      auto cmpswap_val = [&elist_sorted](std::size_t a, std::size_t b)
+      {
+        if (elist_sorted[a] > elist_sorted[b])
+          std::swap(elist_sorted[a], elist_sorted[b]);
+      };
+      cmpswap_val(0, 1);
+      cmpswap_val(2, 3);
+      cmpswap_val(0, 2);
+      cmpswap_val(1, 3);
+      cmpswap_val(1, 2);
 
       // Scatter the sorted key row out to its column-major positions.
       for (int k = 0; k < num_vertices_per_entity; ++k)
@@ -580,7 +513,7 @@ get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
               vertex_map, ghost_status, send_entities_t[i], send_index_t[i]);
         });
 
-    entity_to_local_idx = common::concatenate(e2l_t);
+    entity_to_local_idx = common::concatenate(std::move(e2l_t));
     for (std::size_t r = 0; r < all_ranks.size(); ++r)
     {
       for (int i = 0; i < num_threads; ++i)
@@ -1148,7 +1081,7 @@ compute_entities_by_key_matching(
                              entity_index[sort_order[p]] += offset;
                          });
 
-    first_instance = common::concatenate(representatives);
+    first_instance = common::concatenate(std::move(representatives));
     if (defer_orientation)
     {
       const std::size_t width = num_vertices_per_entity;
@@ -1186,22 +1119,28 @@ compute_entities_by_key_matching(
   // `entity_index`, so a thread-safe split has to walk `sort_order`
   // instead, which costs a random read per instance and is slower than
   // this loop even at high thread counts.
-  std::vector<std::int8_t> ghost_status(entity_count, 1);
-  for (std::size_t k = 0; k < cell_lists.size(); ++k)
+  const bool has_ghost_cells = std::ranges::any_of(
+      cell_lists, [](const auto& cells)
+      { return std::get<2>(cells).get().num_ghosts() > 0; });
+  std::vector<std::int8_t> ghost_status(entity_count, has_ghost_cells ? 1 : 0);
+  if (has_ghost_cells)
   {
-    // Tag all entities in local cells with 0, leaving entities which
-    // only appear in ghost cells tagged.
-    const common::IndexMap& cell_map = std::get<2>(cell_lists[k]);
-    assert(std::size_t(cell_map.size_local() + cell_map.num_ghosts())
-           == std::get<1>(cell_lists[k]).size()
-                  / mesh::num_cell_vertices(std::get<0>(cell_lists[k])));
-    std::int32_t ghost_offset = cell_map.size_local();
-    int num_entities_per_cell = cell_type_entities[k].size();
-    std::size_t offset = cell_type_offsets[k];
-    for (std::int32_t i = 0; i < ghost_offset * num_entities_per_cell; ++i)
+    for (std::size_t k = 0; k < cell_lists.size(); ++k)
     {
-      std::int32_t idx = entity_index[i + offset];
-      ghost_status[idx] = 0;
+      // Tag all entities in local cells with 0, leaving entities which
+      // only appear in ghost cells tagged.
+      const common::IndexMap& cell_map = std::get<2>(cell_lists[k]);
+      assert(std::size_t(cell_map.size_local() + cell_map.num_ghosts())
+             == std::get<1>(cell_lists[k]).size()
+                    / mesh::num_cell_vertices(std::get<0>(cell_lists[k])));
+      std::int32_t ghost_offset = cell_map.size_local();
+      int num_entities_per_cell = cell_type_entities[k].size();
+      std::size_t offset = cell_type_offsets[k];
+      for (std::int32_t i = 0; i < ghost_offset * num_entities_per_cell; ++i)
+      {
+        std::int32_t idx = entity_index[i + offset];
+        ghost_status[idx] = 0;
+      }
     }
   }
 

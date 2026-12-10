@@ -25,22 +25,22 @@ namespace dolfinx::common
 /// @brief Concatenate per-chunk buffers, in chunk order.
 ///
 /// @param[in] chunks Buffers to join, e.g. one per thread of a
-/// ::parallel_for.
+/// ::parallel_for. A single buffer is moved into the result.
 /// @return The buffers, joined end to end.
-template <std::ranges::input_range R>
-  requires std::ranges::sized_range<std::ranges::range_value_t<R>>
-auto concatenate(const R& chunks)
-    -> std::vector<std::ranges::range_value_t<std::ranges::range_value_t<R>>>
+template <typename T>
+std::vector<T> concatenate(std::vector<std::vector<T>>&& chunks)
 {
-  using T = std::ranges::range_value_t<std::ranges::range_value_t<R>>;
+  if (chunks.size() == 1)
+    return std::move(chunks.front());
+
   std::size_t size = 0;
-  for (const auto& c : chunks)
-    size += std::ranges::size(c);
+  for (const std::vector<T>& c : chunks)
+    size += c.size();
 
   std::vector<T> joined;
   joined.reserve(size);
-  for (const auto& c : chunks)
-    joined.insert(joined.end(), std::ranges::begin(c), std::ranges::end(c));
+  for (const std::vector<T>& c : chunks)
+    joined.insert(joined.end(), c.begin(), c.end());
   return joined;
 }
 

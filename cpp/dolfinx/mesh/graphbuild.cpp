@@ -908,8 +908,9 @@ mesh::build_local_dual_graph(
   // as they are and consumed range by range below, which needs no
   // copy at all.
   std::vector<std::int64_t> unmatched_facets
-      = common::concatenate(unmatched_facets_t);
-  std::vector<std::int32_t> local_cells = common::concatenate(local_cells_t);
+      = common::concatenate(std::move(unmatched_facets_t));
+  std::vector<std::int32_t> local_cells
+      = common::concatenate(std::move(local_cells_t));
 
   timer4.stop();
   timer4.flush();

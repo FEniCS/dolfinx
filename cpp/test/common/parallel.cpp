@@ -11,12 +11,15 @@
 // chunk order.
 
 #include <algorithm>
+#include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/parallel.h>
+#include <dolfinx/common/utils.h>
 #include <mutex>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 using namespace dolfinx;
@@ -64,4 +67,27 @@ TEST_CASE("parallel_for rejects num_threads < 1", "[parallel_for]")
   auto noop = [](int, std::size_t, std::size_t) {};
   CHECK_THROWS_AS(common::parallel_for(10, 0, noop), std::invalid_argument);
   CHECK_THROWS_AS(common::parallel_for(10, -1, noop), std::invalid_argument);
+}
+
+TEST_CASE("Concatenate chunk buffers", "[concatenate]")
+{
+  SECTION("No chunks")
+  {
+    CHECK(common::concatenate(std::vector<std::vector<int>>{}).empty());
+  }
+
+  SECTION("A single chunk retains its storage")
+  {
+    std::vector<std::vector<int>> chunks{{1, 2, 3}};
+    const int* storage = chunks.front().data();
+    std::vector<int> joined = common::concatenate(std::move(chunks));
+    CHECK(joined.data() == storage);
+    CHECK(joined == std::vector<int>{1, 2, 3});
+  }
+
+  SECTION("Multiple chunks retain their order, including empty chunks")
+  {
+    std::vector<std::vector<int>> chunks{{}, {1, 2}, {}, {3}, {}};
+    CHECK(common::concatenate(std::move(chunks)) == std::vector<int>{1, 2, 3});
+  }
 }
