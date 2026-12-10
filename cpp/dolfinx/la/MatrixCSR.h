@@ -12,6 +12,9 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cmath>
+#include <complex>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
@@ -112,9 +115,8 @@ public:
   /// rows (in the ghost region of the row `IndexMap`) is permitted, so long as
   /// there are correct entries in the sparsity pattern.
   ///
-  /// @note Using rows or columns which are not in the sparsity will
-  /// result in undefined behaviour (or an assert failure in Debug
-  /// mode).
+  /// @note Using rows or columns which are not in the sparsity is
+  /// undefined behaviour. Debug builds throw `std::out_of_range`.
   ///
   /// @note Matrix block size may be (1, 1) or (BS0, BS1)
   /// @note Data block size may be (1, 1) or (BS0, BS1)
@@ -159,9 +161,8 @@ public:
   /// rows (in the ghost region of the row `IndexMap`) is permitted, so long as
   /// there are correct entries in the sparsity pattern.
   ///
-  /// @note Using rows or columns which are not in the sparsity will
-  /// result in undefined behaviour (or an assert failure in Debug
-  /// mode).
+  /// @note Using rows or columns which are not in the sparsity is
+  /// undefined behaviour. Debug builds throw `std::out_of_range`.
   ///
   /// @note Matrix block size may be (1, 1) or (BS0, BS1)
   /// @note Data block size may be (1, 1) or (BS0, BS1)

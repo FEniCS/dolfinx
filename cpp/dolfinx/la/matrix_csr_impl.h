@@ -101,7 +101,7 @@ void insert_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
     const T* xr = x.data() + r * nc * BS0 * BS1;
 
 #ifndef NDEBUG
-    if (row + 1 >= std::ssize(row_ptr))
+    if (row < 0 or row + 1 >= std::ssize(row_ptr))
       throw std::out_of_range("Local row out of range");
 #endif
     // Columns indices for row
@@ -158,7 +158,7 @@ void insert_blocked_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
     auto row = xrows[r] * BS0;
 #ifndef NDEBUG
     // Rows [row, row + BS0) are accessed below
-    if (row + BS0 >= std::ssize(row_ptr))
+    if (row < 0 or row + BS0 >= std::ssize(row_ptr))
       throw std::out_of_range("Local row out of range");
 #endif
 
@@ -183,7 +183,7 @@ void insert_blocked_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
           throw std::out_of_range("Entry not in sparsity");
 #endif
 
-        assert(d < data.size());
+        assert(d + BS1 <= data.size());
         std::size_t xi = c * BS1;
         for (int j = 0; j < BS1; ++j)
           op(data[d + j], xr[xi + j]);
@@ -226,7 +226,8 @@ void insert_nonblocked_csr(U&& data, const V& cols, const W& row_ptr,
     const T* xr = x.data() + r * nc;
 
 #ifndef NDEBUG
-    if (rdiv.quot + 1 >= std::ssize(row_ptr))
+    // std::div truncates, so a negative row can give quot == 0
+    if (xrows[r] < 0 or rdiv.quot + 1 >= std::ssize(row_ptr))
       throw std::out_of_range("Local row out of range");
 #endif
     // Columns indices for row
@@ -238,6 +239,11 @@ void insert_nonblocked_csr(U&& data, const V& cols, const W& row_ptr,
       std::size_t d = csr_position(cols, row_begin, row_end, cdiv.quot);
       if (d == row_end)
         throw std::out_of_range("Entry not in sparsity");
+#ifndef NDEBUG
+      // A negative column can give quot == 0 and a negative rem
+      if (xcols[c] < 0)
+        throw std::out_of_range("Entry not in sparsity");
+#endif
 
       std::size_t di = d * nbs + rdiv.rem * bs1 + cdiv.rem;
       assert(di < data.size());

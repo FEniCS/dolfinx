@@ -379,6 +379,30 @@ void test_matrix()
                           std::vector<std::int32_t>{A.num_all_rows()},
                           std::vector<std::int32_t>{0}),
                     "Local row out of range");
+  CHECK_THROWS_WITH(A.add(std::vector<T>{1}, std::vector<std::int32_t>{-1},
+                          std::vector<std::int32_t>{0}),
+                    "Local row out of range");
+
+  // Non-blocked insertion into a blocked matrix checks the block row,
+  // and a negative row must not be truncated to block row 0
+  {
+    auto map1 = std::make_shared<common::IndexMap>(MPI_COMM_WORLD, 5);
+    la::SparsityPattern p1(MPI_COMM_WORLD, {map1, map1}, {2, 2});
+    p1.insert(std::array<std::int32_t, 5>{0, 1, 2, 3, 4},
+              std::array<std::int32_t, 1>{0});
+    p1.finalize();
+    la::MatrixCSR<T> B(p1);
+    CHECK_THROWS_WITH(B.add(std::vector<T>{1},
+                            std::vector<std::int32_t>{2 * B.num_all_rows()},
+                            std::vector<std::int32_t>{0}),
+                      "Local row out of range");
+    CHECK_THROWS_WITH(B.add(std::vector<T>{1}, std::vector<std::int32_t>{-1},
+                            std::vector<std::int32_t>{0}),
+                      "Local row out of range");
+    CHECK_THROWS_WITH(B.add(std::vector<T>{1}, std::vector<std::int32_t>{0},
+                            std::vector<std::int32_t>{-1}),
+                      "Entry not in sparsity");
+  }
 
   // A blocked insertion writes rows [row, row + BS0) and columns [col,
   // col + BS1), so all of them must be in range and in the sparsity, not
