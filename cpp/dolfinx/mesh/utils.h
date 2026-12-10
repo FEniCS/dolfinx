@@ -17,17 +17,21 @@
 #include <basix/mdspan.hpp>
 #include <boost/unordered/unordered_flat_map.hpp>
 #include <cassert>
+#include <cmath>
 #include <concepts>
 #include <cstdint>
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/common/Timer.h>
 #include <dolfinx/common/log.h>
+#include <dolfinx/common/math.h>
 #include <dolfinx/common/sort.h>
+#include <dolfinx/common/threading.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <dolfinx/graph/ordering.h>
 #include <dolfinx/graph/partition.h>
 #include <exception>
 #include <format>
+#include <functional>
 #include <iterator>
 #include <memory>
 #include <mpi.h>
@@ -283,6 +287,39 @@ std::vector<std::int64_t> extract_topology(CellType cell_type,
 bool is_vertex_dof_layout(CellType cell_type,
                           const fem::ElementDofLayout& layout);
 
+namespace impl
+{
+/// @brief Apply a kernel to contiguous chunks of entities, using
+/// multiple threads.
+///
+/// `f(xdofs_chunk, out_chunk)` is called once per thread with
+/// non-overlapping chunks. See common::for_each_range.
+///
+/// @param[in] xdofs Geometry dofs of each entity, shape `(out.size() /
+/// bs, num_xdofs)`.
+/// @param[in] num_xdofs Number of geometry dofs per entity.
+/// @param[in,out] out Output, `bs` values per entity.
+/// @param[in] bs Number of output values per entity.
+/// @param[in] num_threads Maximum number of threads to use. Must be
+/// >= 1.
+/// @param[in] f Kernel. Must be safe to call concurrently on
+/// non-overlapping chunks.
+template <typename T,
+          std::invocable<std::span<const std::int32_t>, std::span<T>> F>
+void for_each_chunk(std::span<const std::int32_t> xdofs, std::size_t num_xdofs,
+                    std::span<T> out, std::size_t bs, int num_threads,
+                    const F& f)
+{
+  common::for_each_range(
+      out.size() / bs, num_threads,
+      [xdofs, num_xdofs, out, bs, &f](std::int64_t e0, std::int64_t e1)
+      {
+        f(xdofs.subspan(e0 * num_xdofs, (e1 - e0) * num_xdofs),
+          out.subspan(e0 * bs, (e1 - e0) * bs));
+      });
+}
+} // namespace impl
+
 /// @brief Compute greatest distance between any two geometry nodes of
 /// the mesh entities (`h`).
 ///
@@ -294,12 +331,16 @@ bool is_vertex_dof_layout(CellType cell_type,
 /// @param[in] entities Indices (local to process) of entities to
 /// compute `h` for.
 /// @param[in] dim Topological dimension of the entities.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
 /// @returns Greatest distance between any two geometry nodes, `h[i]`
 /// corresponds to the entity `entities[i]`.
 template <std::floating_point T>
 std::vector<T> h(const Mesh<T>& mesh, std::span<const std::int32_t> entities,
-                 int dim)
+                 int dim, int num_threads = 1)
 {
+  if (num_threads < 1)
+    throw std::invalid_argument("num_threads must be >= 1.");
+
   if (entities.empty())
     return std::vector<T>();
   if (dim == 0)
@@ -307,51 +348,59 @@ std::vector<T> h(const Mesh<T>& mesh, std::span<const std::int32_t> entities,
 
   // Get the geometry dofs for the vertices of each entity
   const auto [vertex_xdofs, xdof_shape]
-      = entities_to_geometry(mesh, dim, entities, false);
+      = entities_to_geometry(mesh, dim, entities, false, num_threads);
 
-  // Get the  geometry coordinate
-  std::span<const T> x = mesh.geometry().x();
-
-  // Function to compute the length of (p0 - p1)
-  auto delta_norm = [](auto&& p0, auto&& p1)
+  // Compute greatest distance between any two nodes of each entity.
+  // Takes the sqrt of the greatest squared distance, which is the
+  // same value as the greatest sqrt.
+  auto compute_h
+      = [x = mesh.geometry().x(), num_xdofs = xdof_shape[1]](
+            std::span<const std::int32_t> xdofs, std::span<T> h_chunk)
   {
-    T norm = 0;
-    for (std::size_t i = 0; i < 3; ++i)
-      norm += (p0[i] - p1[i]) * (p0[i] - p1[i]);
-    return std::sqrt(norm);
+    for (std::size_t e = 0; e < h_chunk.size(); ++e)
+    {
+      std::span<const std::int32_t> e_xdofs
+          = xdofs.subspan(e * num_xdofs, num_xdofs);
+      T d2_max = 0;
+      for (std::size_t i = 0; i < e_xdofs.size(); ++i)
+      {
+        std::span<const T, 3> p0(x.data() + 3 * e_xdofs[i], 3);
+        for (std::size_t j = i + 1; j < e_xdofs.size(); ++j)
+        {
+          std::span<const T, 3> p1(x.data() + 3 * e_xdofs[j], 3);
+          T d2 = 0;
+          for (std::size_t k = 0; k < 3; ++k)
+            d2 += (p0[k] - p1[k]) * (p0[k] - p1[k]);
+          d2_max = std::max(d2_max, d2);
+        }
+      }
+      h_chunk[e] = std::sqrt(d2_max);
+    }
   };
 
-  // Compute greatest distance between any to vertices
   assert(dim > 0);
-  std::vector<T> h(entities.size(), 0);
-  for (std::size_t e = 0; e < entities.size(); ++e)
-  {
-    // Get geometry 'dof' for each vertex of entity e
-    std::span<const std::int32_t> e_vertices(
-        vertex_xdofs.data() + e * xdof_shape[1], xdof_shape[1]);
-
-    // Compute maximum distance between any two vertices
-    for (std::size_t i = 0; i < e_vertices.size(); ++i)
-    {
-      std::span<const T, 3> p0(x.data() + 3 * e_vertices[i], 3);
-      for (std::size_t j = i + 1; j < e_vertices.size(); ++j)
-      {
-        std::span<const T, 3> p1(x.data() + 3 * e_vertices[j], 3);
-        h[e] = std::max(h[e], delta_norm(p0, p1));
-      }
-    }
-  }
-
+  std::vector<T> h(entities.size());
+  impl::for_each_chunk(vertex_xdofs, xdof_shape[1], std::span(h), 1,
+                       num_threads, compute_h);
   return h;
 }
 
 /// @brief Compute normal to given cell (viewed as embedded in 3D).
+/// @param[in] mesh Mesh that the entities belong to.
+/// @param[in] dim Topological dimension of the entities.
+/// @param[in] entities Indices (local to process) of entities to
+/// compute normals for.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
 /// @returns The entity normals. The shape is `(entities.size(), 3)` and
 /// the storage is row-major.
 template <std::floating_point T>
 std::vector<T> cell_normals(const Mesh<T>& mesh, int dim,
-                            std::span<const std::int32_t> entities)
+                            std::span<const std::int32_t> entities,
+                            int num_threads = 1)
 {
+  if (num_threads < 1)
+    throw std::invalid_argument("num_threads must be >= 1.");
+
   if (entities.empty())
     return std::vector<T>();
 
@@ -363,103 +412,62 @@ std::vector<T> cell_normals(const Mesh<T>& mesh, int dim,
         "Cell normal computation for prism cells not yet supported.");
   }
 
-  const int gdim = mesh.geometry().dim();
   const CellType type = cell_entity_type(topology->cell_type(), dim, 0);
-
-  // Find geometry nodes for topology entities
-  std::span<const T> x = mesh.geometry().x();
-  const auto [geometry_entities, eshape]
-      = entities_to_geometry(mesh, dim, entities, false);
-
-  std::vector<T> n(entities.size() * 3);
-  switch (type)
+  if (type == CellType::interval and mesh.geometry().dim() > 2)
+    throw std::invalid_argument("Interval cell normal undefined in 3D.");
+  if (type != CellType::interval and type != CellType::triangle
+      and type != CellType::quadrilateral)
   {
-  case CellType::interval:
-  {
-    if (gdim > 2)
-      throw std::invalid_argument("Interval cell normal undefined in 3D.");
-    for (std::size_t i = 0; i < entities.size(); ++i)
-    {
-      // Get the two vertices as points
-      std::array vertices{geometry_entities[i * eshape[1]],
-                          geometry_entities[i * eshape[1] + 1]};
-      std::array p = {std::span<const T, 3>(x.data() + 3 * vertices[0], 3),
-                      std::span<const T, 3>(x.data() + 3 * vertices[1], 3)};
-
-      // Define normal by rotating tangent counter-clockwise
-      std::array<T, 3> t;
-      std::ranges::transform(p[1], p[0], t.begin(),
-                             [](auto x, auto y) { return x - y; });
-
-      T norm = std::sqrt(t[0] * t[0] + t[1] * t[1]);
-      std::span<T, 3> ni(n.data() + 3 * i, 3);
-      ni[0] = -t[1] / norm;
-      ni[1] = t[0] / norm;
-      ni[2] = 0.0;
-    }
-    return n;
-  }
-  case CellType::triangle:
-  {
-    for (std::size_t i = 0; i < entities.size(); ++i)
-    {
-      // Get the three vertices as points
-      std::array vertices = {geometry_entities[i * eshape[1] + 0],
-                             geometry_entities[i * eshape[1] + 1],
-                             geometry_entities[i * eshape[1] + 2]};
-      std::array p = {std::span<const T, 3>(x.data() + 3 * vertices[0], 3),
-                      std::span<const T, 3>(x.data() + 3 * vertices[1], 3),
-                      std::span<const T, 3>(x.data() + 3 * vertices[2], 3)};
-
-      // Compute (p1 - p0) and (p2 - p0)
-      std::array<T, 3> dp1, dp2;
-      std::ranges::transform(p[1], p[0], dp1.begin(),
-                             [](auto x, auto y) { return x - y; });
-      std::ranges::transform(p[2], p[0], dp2.begin(),
-                             [](auto x, auto y) { return x - y; });
-
-      // Define cell normal via cross product of first two edges
-      std::array<T, 3> ni = math::cross(dp1, dp2);
-      T norm = std::sqrt(ni[0] * ni[0] + ni[1] * ni[1] + ni[2] * ni[2]);
-      std::ranges::transform(ni, std::next(n.begin(), 3 * i),
-                             [norm](auto x) { return x / norm; });
-    }
-
-    return n;
-  }
-  case CellType::quadrilateral:
-  {
-    // TODO: check
-    for (std::size_t i = 0; i < entities.size(); ++i)
-    {
-      // Get the three vertices as points
-      std::array vertices = {geometry_entities[i * eshape[1] + 0],
-                             geometry_entities[i * eshape[1] + 1],
-                             geometry_entities[i * eshape[1] + 2]};
-      std::array p = {std::span<const T, 3>(x.data() + 3 * vertices[0], 3),
-                      std::span<const T, 3>(x.data() + 3 * vertices[1], 3),
-                      std::span<const T, 3>(x.data() + 3 * vertices[2], 3)};
-
-      // Compute (p1 - p0) and (p2 - p0)
-      std::array<T, 3> dp1, dp2;
-      std::ranges::transform(p[1], p[0], dp1.begin(),
-                             [](auto x, auto y) { return x - y; });
-      std::ranges::transform(p[2], p[0], dp2.begin(),
-                             [](auto x, auto y) { return x - y; });
-
-      // Define cell normal via cross product of first two edges
-      std::array<T, 3> ni = math::cross(dp1, dp2);
-      T norm = std::sqrt(ni[0] * ni[0] + ni[1] * ni[1] + ni[2] * ni[2]);
-      std::ranges::transform(ni, std::next(n.begin(), 3 * i),
-                             [norm](auto x) { return x / norm; });
-    }
-
-    return n;
-  }
-  default:
     throw std::invalid_argument(
         "cell_normal not supported for this cell type.");
   }
+
+  // Find geometry nodes for topology entities
+  const auto [geometry_entities, eshape]
+      = entities_to_geometry(mesh, dim, entities, false, num_threads);
+
+  // Compute normal of each entity: the tangent rotated
+  // counter-clockwise for intervals, otherwise the cross product of the
+  // first two edges.
+  // TODO: check the quadrilateral case
+  auto compute_normals
+      = [x = mesh.geometry().x(), type, num_xdofs = eshape[1]](
+            std::span<const std::int32_t> xdofs, std::span<T> n_chunk)
+  {
+    for (std::size_t i = 0; i < n_chunk.size() / 3; ++i)
+    {
+      std::span<const std::int32_t> e_xdofs
+          = xdofs.subspan(i * num_xdofs, num_xdofs);
+      std::span<const T, 3> p0(x.data() + 3 * e_xdofs[0], 3);
+      std::span<const T, 3> p1(x.data() + 3 * e_xdofs[1], 3);
+      std::array<T, 3> dp1;
+      std::ranges::transform(p1, p0, dp1.begin(), std::minus<T>());
+
+      std::span<T, 3> ni(n_chunk.data() + 3 * i, 3);
+      if (type == CellType::interval)
+      {
+        T norm = std::sqrt(dp1[0] * dp1[0] + dp1[1] * dp1[1]);
+        ni[0] = -dp1[1] / norm;
+        ni[1] = dp1[0] / norm;
+        ni[2] = 0;
+      }
+      else
+      {
+        std::span<const T, 3> p2(x.data() + 3 * e_xdofs[2], 3);
+        std::array<T, 3> dp2;
+        std::ranges::transform(p2, p0, dp2.begin(), std::minus<T>());
+        std::array<T, 3> c = math::cross(dp1, dp2);
+        T norm = std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
+        std::ranges::transform(c, ni.begin(),
+                               [norm](T a) -> T { return a / norm; });
+      }
+    }
+  };
+
+  std::vector<T> n(entities.size() * 3);
+  impl::for_each_chunk(geometry_entities, eshape[1], std::span(n), 3,
+                       num_threads, compute_normals);
+  return n;
 }
 
 /// @brief Compute the midpoints for mesh entities of a given dimension.
@@ -469,12 +477,21 @@ std::vector<T> cell_normals(const Mesh<T>& mesh, int dim,
 /// curved (higher-order) mesh it also includes the non-vertex geometry
 /// nodes.
 ///
+/// @param[in] mesh Mesh that the entities belong to.
+/// @param[in] dim Topological dimension of the entities.
+/// @param[in] entities Indices (local to process) of entities to
+/// compute midpoints for.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
 /// @returns The entity midpoints. The shape is `(entities.size(), 3)`
 /// and the storage is row-major.
 template <std::floating_point T>
 std::vector<T> compute_midpoints(const Mesh<T>& mesh, int dim,
-                                 std::span<const std::int32_t> entities)
+                                 std::span<const std::int32_t> entities,
+                                 int num_threads = 1)
 {
+  if (num_threads < 1)
+    throw std::invalid_argument("num_threads must be >= 1.");
+
   if (entities.empty())
     return std::vector<T>();
 
@@ -482,22 +499,28 @@ std::vector<T> compute_midpoints(const Mesh<T>& mesh, int dim,
 
   // Build map from entity -> geometry dof
   const auto [e_to_g, eshape]
-      = entities_to_geometry(mesh, dim, entities, false);
+      = entities_to_geometry(mesh, dim, entities, false, num_threads);
+
+  // Compute midpoints of the entities in xdofs
+  auto compute_midpoints_chunk
+      = [x, num_xdofs = eshape[1], size = static_cast<T>(eshape[1])](
+            std::span<const std::int32_t> xdofs, std::span<T> x_mid_chunk)
+  {
+    for (std::size_t e = 0; e < x_mid_chunk.size() / 3; ++e)
+    {
+      std::span<T, 3> p(x_mid_chunk.data() + 3 * e, 3);
+      for (std::int32_t row : xdofs.subspan(e * num_xdofs, num_xdofs))
+      {
+        std::span<const T, 3> xg(x.data() + 3 * row, 3);
+        std::ranges::transform(p, xg, p.begin(),
+                               [size](T a, T b) -> T { return a + b / size; });
+      }
+    }
+  };
 
   std::vector<T> x_mid(entities.size() * 3, 0);
-  for (std::size_t e = 0; e < entities.size(); ++e)
-  {
-    std::span<T, 3> p(x_mid.data() + 3 * e, 3);
-    std::span<const std::int32_t> rows(e_to_g.data() + e * eshape[1],
-                                       eshape[1]);
-    for (auto row : rows)
-    {
-      std::span<const T, 3> xg(x.data() + 3 * row, 3);
-      std::ranges::transform(p, xg, p.begin(),
-                             [size = rows.size()](auto x, auto y)
-                             { return x + y / size; });
-    }
-  }
+  impl::for_each_chunk(e_to_g, eshape[1], std::span(x_mid), 3, num_threads,
+                       compute_midpoints_chunk);
 
   return x_mid;
 }
@@ -754,6 +777,7 @@ std::vector<std::int32_t> locate_entities_boundary(const Mesh<T>& mesh, int dim,
 /// @param[in] entities Entity indices (local to process).
 /// @param[in] permute If `true`, permute the DOFs such that they are
 /// consistent with the orientation of `dim`-dimensional mesh entities.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
 /// @return Geometry DOFs associated with the closure of each entity in
 /// `entities` and the shape. The shape is `(num_entities,
 /// num_xdofs_per_entity)` and the storage is row-major. The index
@@ -773,8 +797,11 @@ template <std::floating_point T>
 std::pair<std::vector<std::int32_t>, std::array<std::size_t, 2>>
 entities_to_geometry(const Mesh<T>& mesh, int dim,
                      std::span<const std::int32_t> entities,
-                     bool permute = false)
+                     bool permute = false, int num_threads = 1)
 {
+  if (num_threads < 1)
+    throw std::invalid_argument("num_threads must be >= 1.");
+
   auto topology = mesh.topology();
   assert(topology);
   CellType cell_type = topology->cell_type();
@@ -801,8 +828,7 @@ entities_to_geometry(const Mesh<T>& mesh, int dim,
 
   const fem::ElementDofLayout layout = coord_ele.create_dof_layout();
   const std::size_t num_entity_dofs = layout.entity_closure_dofs(dim, 0).size();
-  std::vector<std::int32_t> entity_xdofs;
-  entity_xdofs.reserve(entities.size() * num_entity_dofs);
+  std::vector<std::int32_t> entity_xdofs(entities.size() * num_entity_dofs);
   std::array<std::size_t, 2> eshape{entities.size(), num_entity_dofs};
 
   // Get the element's closure DOFs
@@ -812,13 +838,21 @@ entities_to_geometry(const Mesh<T>& mesh, int dim,
   // Special case when dim == tdim (cells)
   if (dim == tdim)
   {
-    for (std::int32_t c : entities)
-    {
-      // Extract degrees of freedom
-      auto x_c = md::submdspan(xdofs, c, md::full_extent);
-      for (std::int32_t entity_dof : closure_dofs_all[tdim][0])
-        entity_xdofs.push_back(x_c[entity_dof]);
-    }
+    std::span<const int> cell_dofs = closure_dofs_all[tdim][0];
+    common::for_each_range(
+        entities.size(), num_threads,
+        [&entity_xdofs, entities, xdofs, cell_dofs](std::int64_t i0,
+                                                    std::int64_t i1)
+        {
+          for (std::int64_t i = i0; i < i1; ++i)
+          {
+            auto x_c = md::submdspan(xdofs, entities[i], md::full_extent);
+            std::span<std::int32_t> e_xdofs(
+                entity_xdofs.data() + i * cell_dofs.size(), cell_dofs.size());
+            std::ranges::transform(cell_dofs, e_xdofs.begin(),
+                                   [&x_c](int d) { return x_c[d]; });
+          }
+        });
 
     return {std::move(entity_xdofs), eshape};
   }
@@ -848,42 +882,52 @@ entities_to_geometry(const Mesh<T>& mesh, int dim,
   if (permute)
     cell_info = std::span(mesh.topology()->get_cell_permutation_info());
 
-  // Closure DOF count is the same for every local entity of dimension
-  // `dim` (the one case where it isn't, prism/pyramid facets, is
-  // rejected above), so size once and reuse across entities.
-  std::vector<std::int32_t> closure_dofs(num_entity_dofs);
-  for (std::int32_t e : entities)
+  auto compute_xdofs
+      = [&entity_xdofs, &closure_dofs_all, &e_to_c, &c_to_e, &coord_ele,
+         entities, xdofs, cell_info, cell_type, dim, permute,
+         num_entity_dofs](std::int64_t i0, std::int64_t i1)
   {
-    // Get a cell connected to the entity
-    if (e_to_c->links(e).empty())
-      throw std::runtime_error("No cell incident to entity.");
-    std::int32_t c = e_to_c->links(e).front();
-
-    // Get the local index of the entity
-    std::span<const std::int32_t> cell_entities = c_to_e->links(c);
-    auto it = std::find(cell_entities.begin(), cell_entities.end(), e);
-    assert(it != cell_entities.end());
-    std::size_t local_entity = std::ranges::distance(cell_entities.begin(), it);
-
-    // Cell sub-entities must be permuted so that their local
-    // orientation agrees with their global orientation
-    const std::vector<int>& e_closure_dofs
-        = closure_dofs_all[dim][local_entity];
-    assert(e_closure_dofs.size() == closure_dofs.size());
-    std::ranges::copy(e_closure_dofs, closure_dofs.begin());
-    if (permute)
+    // Closure DOF count is the same for every local entity of dimension
+    // `dim` (prism/pyramid facets, where it isn't, are rejected above)
+    std::vector<std::int32_t> closure_dofs(num_entity_dofs);
+    for (std::int64_t i = i0; i < i1; ++i)
     {
-      mesh::CellType entity_type
-          = mesh::cell_entity_type(cell_type, dim, local_entity);
-      coord_ele.permute_subentity_closure(closure_dofs, cell_info[c],
-                                          entity_type, local_entity);
-    }
+      // Get a cell connected to the entity
+      std::int32_t e = entities[i];
+      if (e_to_c->links(e).empty())
+        throw std::runtime_error("No cell incident to entity.");
+      std::int32_t c = e_to_c->links(e).front();
 
-    // Extract degrees of freedom
-    auto x_c = md::submdspan(xdofs, c, md::full_extent);
-    for (std::int32_t entity_dof : closure_dofs)
-      entity_xdofs.push_back(x_c[entity_dof]);
-  }
+      // Get the local index of the entity
+      std::span<const std::int32_t> cell_entities = c_to_e->links(c);
+      auto it = std::ranges::find(cell_entities, e);
+      assert(it != cell_entities.end());
+      std::size_t local_entity
+          = std::ranges::distance(cell_entities.begin(), it);
+
+      // Cell sub-entities must be permuted so that their local
+      // orientation agrees with their global orientation
+      const std::vector<int>& e_closure_dofs
+          = closure_dofs_all[dim][local_entity];
+      assert(e_closure_dofs.size() == closure_dofs.size());
+      std::ranges::copy(e_closure_dofs, closure_dofs.begin());
+      if (permute)
+      {
+        mesh::CellType entity_type
+            = mesh::cell_entity_type(cell_type, dim, local_entity);
+        coord_ele.permute_subentity_closure(closure_dofs, cell_info[c],
+                                            entity_type, local_entity);
+      }
+
+      // Extract degrees of freedom
+      auto x_c = md::submdspan(xdofs, c, md::full_extent);
+      std::span<std::int32_t> e_xdofs(entity_xdofs.data() + i * num_entity_dofs,
+                                      num_entity_dofs);
+      std::ranges::transform(closure_dofs, e_xdofs.begin(),
+                             [&x_c](std::int32_t d) { return x_c[d]; });
+    }
+  };
+  common::for_each_range(entities.size(), num_threads, compute_xdofs);
 
   return {std::move(entity_xdofs), eshape};
 }
