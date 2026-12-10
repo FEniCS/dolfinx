@@ -6,8 +6,13 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cassert>
 #include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <iterator>
 #include <numeric>
 #include <span>
 #include <stdexcept>
