@@ -438,10 +438,10 @@ get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
          &vertex_map, ghost_status, &e2l_t, &send_entities_t,
          &send_index_t](int i, std::size_t e0, std::size_t e1)
         {
-          e2l_t[i] = build_candidates(
-              static_cast<std::int32_t>(e0), static_cast<std::int32_t>(e1),
-              first_instance, entity_list, num_vertices_per_e, vertex_ranks,
-              vertex_map, ghost_status, send_entities_t[i], send_index_t[i]);
+          e2l_t[i] = build_candidates(e0, e1, first_instance, entity_list,
+                                      num_vertices_per_e, vertex_ranks,
+                                      vertex_map, ghost_status,
+                                      send_entities_t[i], send_index_t[i]);
         });
 
     entity_to_local_idx = common::concatenate(std::move(e2l_t));
@@ -949,9 +949,10 @@ compute_entities_by_key_matching(
         });
 
     std::vector<std::int32_t> label_offsets(num_threads + 1, 0);
-    std::ranges::transform(representatives, std::next(label_offsets.begin()),
-                           [](const std::vector<std::int32_t>& r)
-                           { return static_cast<std::int32_t>(r.size()); });
+    std::ranges::transform(
+        representatives, std::next(label_offsets.begin()),
+        [](const std::vector<std::int32_t>& r) -> std::int32_t
+        { return r.size(); });
     std::partial_sum(std::next(label_offsets.begin()), label_offsets.end(),
                      std::next(label_offsets.begin()));
 
@@ -990,8 +991,7 @@ compute_entities_by_key_matching(
     }
   }
 
-  const std::int32_t entity_count
-      = static_cast<std::int32_t>(first_instance.size());
+  const std::int32_t entity_count = first_instance.size();
 
   //---------
   // Set ghost status array values
@@ -1002,8 +1002,8 @@ compute_entities_by_key_matching(
   // Serial: a threaded split must walk `sort_order`, and its random
   // reads make it slower than this loop.
   const bool has_ghost_cells = std::ranges::any_of(
-      cell_lists, [](const auto& cells)
-      { return std::get<2>(cells).get().num_ghosts() > 0; });
+      cell_lists | std::views::elements<2>,
+      [](const common::IndexMap& map) { return map.num_ghosts() > 0; });
   std::vector<std::int8_t> ghost_status(entity_count, has_ghost_cells ? 1 : 0);
   if (has_ghost_cells)
   {

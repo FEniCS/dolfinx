@@ -198,14 +198,14 @@ void unpack_recv_rows(std::span<const std::int64_t> recv_buffer,
                       std::span<int> src_ranks,
                       std::span<int> ghost_index_owner)
 {
-  std::int32_t ghost_pos = static_cast<std::int32_t>(q0) - owned_pos;
+  const std::int32_t row0 = q0;
+  std::int32_t ghost_pos = row0 - owned_pos;
 
   // Index of the source rank that sent row q0
   assert(recv_disp.front() == 0);
   std::size_t p
-      = std::ranges::distance(
-            recv_disp.begin(),
-            std::ranges::upper_bound(recv_disp, static_cast<std::int32_t>(q0)))
+      = std::ranges::distance(recv_disp.begin(),
+                              std::ranges::upper_bound(recv_disp, row0))
         - 1;
 
   for (std::size_t q = q0; q < q1; ++q)
@@ -215,7 +215,7 @@ void unpack_recv_rows(std::span<const std::int64_t> recv_buffer,
 
     std::span row = recv_buffer.subspan(q * buffer_shape1, buffer_shape1);
     auto info = row.last(2);
-    int owner = static_cast<int>(info[0]);
+    int owner = info[0];
     std::int32_t pos;
     if (owner == rank)
       pos = owned_pos++;
