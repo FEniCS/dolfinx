@@ -553,15 +553,16 @@ def write_shell_vtkhdf(filename: Path, displacement: fem.Function, coordinates: 
     vtkhdf.write_point_data(filename, output_mesh, values.ravel(), 0.0)
 
 
+output_element = element(
+    "DG",
+    msh.basix_cell(),
+    3,
+    lagrange_variant=basix.LagrangeVariant.equispaced,
+    shape=(3,),
+    dtype=default_real_type,
+)
+out_folder = Path("out_shell")
 if has_hdf5:
-    output_element = element(
-        "DG",
-        msh.basix_cell(),
-        3,
-        lagrange_variant=basix.LagrangeVariant.equispaced,
-        shape=(3,),
-        dtype=default_real_type,
-    )
     V_out = fem.functionspace(msh, output_element)
     displacement = fem.Function(V_out, dtype=PETSc.ScalarType)
     displacement.interpolate(solution.sub(0))
@@ -569,7 +570,6 @@ if has_hdf5:
     reference_position.interpolate(
         fem.Expression(position, V_out.element.interpolation_points, dtype=default_real_type)
     )
-    out_folder = Path("out_shell")
     out_folder.mkdir(exist_ok=True)
     write_shell_vtkhdf(
         out_folder / "shell.vtkhdf", displacement, reference_position.x.array.reshape(-1, 3)
