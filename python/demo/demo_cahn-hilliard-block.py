@@ -214,6 +214,7 @@
 
 # +
 import os
+from contextlib import nullcontext
 from pathlib import Path
 
 from mpi4py import MPI
@@ -222,7 +223,7 @@ from petsc4py import PETSc
 import numpy as np
 
 import ufl
-from dolfinx import default_real_type, fem, io, mesh
+from dolfinx import default_real_type, fem, has_hdf5, io, mesh
 from dolfinx.fem.petsc import (
     assemble_matrix,
     assemble_vector,
@@ -550,7 +551,8 @@ snes.setConvergenceHistory(reset=True)
 # Step in time, reporting the work each step took. The solution of the
 # previous step is kept as well as the current one for extrapolation.
 #
-# The XDMF context manager closes the file when the loop exits.
+# When HDF5 is available, write the concentration to XDMF. The context
+# manager closes the file when the loop exits.
 # PETSc destruction can be collective, so the `finally` block releases
 # the solver objects even if SNES reports a failure. Releasing the
 # Schur PC calls `MatchedSchur.destroy`. `PETSc.garbage_cleanup`
@@ -561,11 +563,17 @@ t = 0.0
 newton_total, krylov_total = 0, 0
 c_prev, mu_prev = np.zeros_like(c.x.array), np.zeros_like(mu.x.array)
 try:
-    out = Path("demo_ch_block" if matched else "demo_ch_block_selfp")
-    out.mkdir(parents=True, exist_ok=True)
-    with io.XDMFFile(msh.comm, out / "output.xdmf", "w") as file:
-        file.write_mesh(msh)
-        file.write_function(c, 0.0)
+    if has_hdf5:
+        out = Path("demo_ch_block" if matched else "demo_ch_block_selfp")
+        out.mkdir(parents=True, exist_ok=True)
+        writer = io.XDMFFile(msh.comm, out / "output.xdmf", "w")
+    else:
+        writer = nullcontext()
+
+    with writer as file:
+        if file is not None:
+            file.write_mesh(msh)
+            file.write_function(c, 0.0)
 
         for step in range(num_steps):
             t += dt
@@ -598,7 +606,8 @@ try:
                     f"step {step + 1:3d}  t = {t:.2e}  Newton {num_newton}  "
                     f"Krylov {num_krylov} ({per_step})"
                 )
-            file.write_function(c, t)
+            if file is not None:
+                file.write_function(c, t)
 finally:
     for obj in (pc, ksp, snes, A, b, x):
         obj.destroy()
