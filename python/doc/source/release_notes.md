@@ -11,11 +11,11 @@ See the [full diff from v0.11.0 to v0.12.0](https://github.com/FEniCS/dolfinx/co
 **Authors**: [Jack S. Hale](https://github.com/jhale) and [Garth N.
 Wells](https://github.com/garth-wells)
 
-Test PyPI now carries development binary wheels of `fenics-dolfinx` for CPython
-3.12 and later on Linux, macOS and Windows. The wheels include SuperLU_DIST for
-sparse direct solves and are built without PETSc. Follow the platform-specific
-instructions to install a compatible MPI runtime alongside the wheel.
-[Per-platform pip
+[Test PyPI](https://test.pypi.org) now carries development binary wheels of
+`fenics-dolfinx` for CPython 3.12 and later on Linux, macOS and Windows. The
+wheels include SuperLU_DIST for sparse direct solves and are built without
+PETSc. Follow the platform-specific instructions to install a compatible MPI
+runtime alongside the wheel. [Per-platform pip
 commands](https://github.com/FEniCS/dolfinx/blob/f867adaac6/README.md#pip-beta),
 [wheels on Test PyPI](https://test.pypi.org/project/fenics-dolfinx/),
 [#4248](https://github.com/FEniCS/dolfinx/pull/4248),
@@ -251,7 +251,8 @@ which every entry has magnitude at most that value.
 SuperLU_DIST now accepts blocked matrices, including different row and column
 block sizes. The default column ordering is ParMETIS. Parallel symbolic
 factorization is enabled by default and can be controlled with `ParSymbFact`.
-Various bugs have been found and fixed upstream in SuperLU_DIST.
+Various bugs have been found and fixed upstream in SuperLU_DIST, and so we
+require SuperLU_DIST 9.3.2 and above.
 [#4252](https://github.com/FEniCS/dolfinx/pull/4252),
 [#4665](https://github.com/FEniCS/dolfinx/pull/4665).
 
@@ -347,10 +348,11 @@ an individual demo against an installed DOLFINx.
 
 **Authors**: [Paul T. Kühner](https://github.com/schnellerhase)
 
-CMake detects HDF5 by default, and `DOLFINX_ENABLE_HDF5=ON` or `OFF` explicitly
-requires or disables it. XDMF and VTKHDF I/O require an HDF5-enabled build.
-Python applications can check `dolfinx.has_hdf5` before using either format.
-[#4727](https://github.com/FEniCS/dolfinx/pull/4727).
+HDF5 is now optional. CMake detects HDF5 by default, and
+`DOLFINX_ENABLE_HDF5=ON` or `OFF` explicitly requires or disables it. XDMF and
+VTKHDF I/O require an HDF5-enabled build. Python applications can check
+`dolfinx.has_hdf5` before using either format and C++ applications can check
+`HAS_HDF5` [#4727](https://github.com/FEniCS/dolfinx/pull/4727).
 
 ### Entity permutations by dimension
 
@@ -404,7 +406,8 @@ entities. [#3904](https://github.com/FEniCS/dolfinx/pull/3904),
 ### Bug fixes
 
 Bug fixes cover assembly, interpolation, mesh refinement, parallel
-communication, solver interfaces, file I/O, and memory handling.
+communication, solver interfaces, file I/O, memory handling, and many other
+areas.
 
 [#4258](https://github.com/FEniCS/dolfinx/pull/4258),
 [#4281](https://github.com/FEniCS/dolfinx/pull/4281),
