@@ -1100,6 +1100,36 @@ def test_mixed_dom_codim_2(k, ghost_mode) -> None:
 
 
 @pytest.mark.parametrize("ghost_mode", [GhostMode.none, GhostMode.shared_facet])
+def test_mixed_dom_codim_2_discontinuous(ghost_mode) -> None:
+    """Discontinuous data on a codim-2 submesh is single-valued on each ridge.
+
+    The ridges are the submesh's cells, so a DG function on the submesh is
+    not ambiguous in a ridge integral and must not be rejected.
+    """
+    msh, smsh, entity_map = _ridge_submesh(3, ghost_mode)
+
+    Vbar = fem.functionspace(smsh, ("DG", 1))
+    g = fem.Function(Vbar)
+    g.interpolate(lambda x: np.sin(np.pi * x[0]) + x[1] * x[2] ** 2)
+    ubar, vbar = ufl.TrialFunction(Vbar), ufl.TestFunction(Vbar)
+
+    dr = ufl.Measure("dr", domain=msh)
+    dx_sub = ufl.Measure("dx", domain=smsh)
+
+    reference = smsh.comm.allreduce(fem.assemble_scalar(fem.form(g * dx_sub)), op=MPI.SUM)
+    value = msh.comm.allreduce(
+        fem.assemble_scalar(fem.form(g * dr, entity_maps=[entity_map])), op=MPI.SUM
+    )
+    assert np.isclose(reference, value)
+
+    A = fem.assemble_matrix(fem.form(g * ufl.inner(ubar, vbar) * dx_sub))
+    A.scatter_reverse()
+    A1 = fem.assemble_matrix(fem.form(g * ufl.inner(ubar, vbar) * dr, entity_maps=[entity_map]))
+    A1.scatter_reverse()
+    assert np.isclose(A.squared_norm(), A1.squared_norm())
+
+
+@pytest.mark.parametrize("ghost_mode", [GhostMode.none, GhostMode.shared_facet])
 def test_mixed_dom_codim_2_arguments(ghost_mode) -> None:
     """Arguments, not just coefficients, may live on a codim-2 submesh."""
     msh, smsh, entity_map = _ridge_submesh(3, ghost_mode)
@@ -1128,9 +1158,11 @@ def test_mixed_dom_entity_dim_must_match_submesh_dim() -> None:
 
     A ridge integral with data on a codim-1 (facet) submesh cannot be
     expressed: the mapping takes an integration entity to a *cell* of the
-    other mesh, and a ridge is not a facet. FFCx rejects the combination
-    while compiling the kernel, since the ridge quadrature points have
-    the wrong dimension for a facet element; `Form`'s own check is a
+    other mesh, and a ridge is not a facet. With automatically computed
+    integration entities, `fem.form` rejects the integrand as not
+    single-valued on the ridges before compiling. With explicit `(cell,
+    local_ridge)` pairs that check is skipped and FFCx rejects the
+    combination while compiling the kernel; `Form`'s own check is a
     backstop for callers building a form in C++ with a custom kernel.
     """
     msh = create_unit_cube(MPI.COMM_WORLD, 2, 2, 2)
@@ -1143,22 +1175,79 @@ def test_mixed_dom_entity_dim_must_match_submesh_dim() -> None:
     msh.topology.create_connectivity(tdim - 2, tdim)
 
     g = fem.Function(fem.functionspace(smsh, ("Lagrange", 1)))
-    with pytest.raises((RuntimeError, ValueError)):
+    with pytest.raises(ValueError, match="not single-valued on the integration entities"):
         fem.form(g * ufl.Measure("dr", domain=msh), entity_maps=[entity_map])
 
+    ridge_map = msh.topology.index_map(tdim - 2)
+    ridges = np.arange(ridge_map.size_local, dtype=np.int32)
+    entities = compute_integration_domains(fem.IntegralType.ridge, msh.topology, ridges)
+    dr = ufl.Measure("dr", domain=msh, subdomain_data=[(1, entities)], subdomain_id=1)
+    with pytest.raises(ValueError) as excinfo:
+        fem.form(g * dr, entity_maps=[entity_map])
+    if MPI.COMM_WORLD.rank == 0:
+        assert "Cannot integrate over ridges" in str(excinfo.value)
 
-def test_mixed_dom_vertex_integral_unsupported() -> None:
-    """Vertex integrals with data on another mesh are not supported.
 
-    Rejected by FFCx while compiling the kernel; `Form` also refuses the
-    integral type.
+@pytest.mark.parametrize(
+    "cell_type",
+    [CellType.triangle, CellType.quadrilateral, CellType.tetrahedron, CellType.hexahedron],
+)
+@pytest.mark.parametrize("ghost_mode", [GhostMode.none, GhostMode.shared_facet])
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        np.float32,
+        np.float64,
+        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
+        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+    ],
+)
+def test_mixed_dom_vertex_integral_vertex_submesh(cell_type, ghost_mode, dtype) -> None:
+    """A vertex integral with data on the submesh of the vertices.
+
+    The vertices of a 2D mesh are its ridges and those of a 3D mesh its
+    peaks, so the data is on a mesh of codimension 2 or 3. The integral
+    is the sum of the data over the vertices.
     """
-    msh = create_unit_square(MPI.COMM_WORLD, 2, 2)
+    rdtype = np.real(dtype(0)).dtype
+    if cell_type in (CellType.triangle, CellType.quadrilateral):
+        msh = create_unit_square(
+            MPI.COMM_WORLD, 4, 4, cell_type=cell_type, ghost_mode=ghost_mode, dtype=rdtype
+        )
+    else:
+        msh = create_unit_cube(
+            MPI.COMM_WORLD, 3, 3, 3, cell_type=cell_type, ghost_mode=ghost_mode, dtype=rdtype
+        )
     tdim = msh.topology.dim
-    msh.topology.create_connectivity(tdim - 1, tdim)
-    facets = exterior_facet_indices(msh.topology)
-    smsh, entity_map = create_submesh(msh, tdim - 1, facets)[:2]
+    vertex_map = msh.topology.index_map(0)
+    vertices = np.arange(vertex_map.size_local + vertex_map.num_ghosts, dtype=np.int32)
+    smsh, entity_map = create_submesh(msh, 0, vertices)[:2]
 
-    g = fem.Function(fem.functionspace(smsh, ("Lagrange", 1)))
-    with pytest.raises((RuntimeError, ValueError)):
-        fem.form(g * ufl.Measure("dP", domain=msh), entity_maps=[entity_map])
+    def f(x):
+        return x[0] + 2 * x[1] + 3 * x[2]
+
+    g = fem.Function(fem.functionspace(smsh, ("Lagrange", 0)), dtype=dtype)
+    g.interpolate(f)
+    dm = ufl.Measure({2: "dr", 3: "dp"}[tdim], domain=msh)
+
+    msh.topology.create_connectivity(0, tdim)
+    x = msh.geometry.x[entities_to_geometry(msh, 0, vertices).reshape(-1)]
+    tol = float(500 * np.finfo(rdtype).eps)
+
+    J = fem.assemble_scalar(fem.form(g * dm, entity_maps=[entity_map], dtype=dtype))
+    J_ref = np.sum(f(x[: vertex_map.size_local].T))
+    assert msh.comm.allreduce(J) == pytest.approx(msh.comm.allreduce(J_ref), rel=tol)
+
+    # Linear form: g at the dof of each vertex of a P1 space
+    V = fem.functionspace(msh, ("Lagrange", 1))
+    v = ufl.TestFunction(V)
+    b = fem.assemble_vector(fem.form(ufl.inner(g, v) * dm, entity_maps=[entity_map], dtype=dtype))
+    b.scatter_reverse(la.InsertMode.add)
+    u_ref = fem.Function(V, dtype=dtype)
+    u_ref.interpolate(f)
+    num_owned = V.dofmap.index_map.size_local
+    all_ok = msh.comm.allreduce(
+        np.allclose(b.array[:num_owned], u_ref.x.array[:num_owned], atol=tol), MPI.LAND
+    )
+    np.testing.assert_allclose(b.array[:num_owned], u_ref.x.array[:num_owned], atol=tol)
+    assert all_ok

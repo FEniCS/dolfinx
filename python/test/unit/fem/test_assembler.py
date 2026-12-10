@@ -17,7 +17,7 @@ import scipy.sparse
 import basix
 import dolfinx
 import ufl
-from basix.ufl import element, mixed_element
+from basix.ufl import element, mixed_element, quadrature_element
 from dolfinx import default_real_type, default_scalar_type, fem, graph, la, mesh
 from dolfinx.fem import (
     Constant,
@@ -48,7 +48,7 @@ from dolfinx.mesh import (
     locate_entities_boundary,
     meshtags,
 )
-from ufl import derivative, dP, dr, dS, ds, dx, inner
+from ufl import derivative, dp, dr, dS, ds, dx, inner
 from ufl.geometry import SpatialCoordinate
 
 dtype_parametrize = pytest.mark.parametrize(
@@ -228,8 +228,9 @@ class TestPETScAssemblers:
         assert np.sqrt(A0.squared_norm()) == pytest.approx(A1.norm(), rel=1.0e-8, abs=1.0e-5)
         A1.destroy()
 
+    @pytest.mark.parametrize("tdim", [2, 3])
     @pytest.mark.parametrize("mode", [GhostMode.none, GhostMode.shared_facet])
-    def test_assembly_bcs(self, mode):
+    def test_assembly_bcs(self, mode, tdim):
         """Test assembly with boundary conditions and lifting."""
         from petsc4py import PETSc
 
@@ -238,7 +239,10 @@ class TestPETScAssemblers:
         from dolfinx.fem.petsc import assemble_vector as petsc_assemble_vector
         from dolfinx.fem.petsc import set_bc as petsc_set_bc
 
-        mesh = create_unit_square(MPI.COMM_WORLD, 12, 12, ghost_mode=mode)
+        if tdim == 2:
+            mesh = create_unit_square(MPI.COMM_WORLD, 12, 12, ghost_mode=mode)
+        else:
+            mesh = create_unit_cube(MPI.COMM_WORLD, 6, 6, 6, ghost_mode=mode)
         V = functionspace(mesh, ("Lagrange", 1))
         u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
 
@@ -252,21 +256,18 @@ class TestPETScAssemblers:
             np.ones_like(exterior_ridges, dtype=np.int32),
         )
         dr_exterior = dr(subdomain_data=ridge_tags, subdomain_id=1)
-        exterior_vertices = locate_entities_boundary(
-            mesh, 0, lambda x: np.isclose(x[0], 0.0) | np.isclose(x[1], 1.0)
-        )
-        vertex_tags = dolfinx.mesh.meshtags(
-            mesh, 0, exterior_vertices, np.ones_like(exterior_vertices, dtype=np.int32)
-        )
-        dP_exterior = dP(subdomain_data=vertex_tags, subdomain_id=1)
         x = ufl.SpatialCoordinate(mesh)
         f = ufl.exp(x[0] + x[1])
-        a = form(
-            inner(u, v) * dx
-            + inner(u, v) * ds
-            - inner(u, v) * dr_exterior
-            + f * inner(u, v) * dP_exterior
-        )
+        a = inner(u, v) * dx + inner(u, v) * ds - inner(u, v) * dr_exterior
+        if tdim == 3:
+            exterior_vertices = locate_entities_boundary(
+                mesh, 0, lambda x: np.isclose(x[0], 0.0) | np.isclose(x[1], 1.0)
+            )
+            vertex_tags = dolfinx.mesh.meshtags(
+                mesh, 0, exterior_vertices, np.ones_like(exterior_vertices, dtype=np.int32)
+            )
+            a += f * inner(u, v) * dp(subdomain_data=vertex_tags, subdomain_id=1)
+        a = form(a)
         L = form(inner(1.0, v) * dx)
 
         bdofsV = locate_dofs_geometrical(V, lambda x: np.isclose(x[0], 0.0) | np.isclose(x[0], 1.0))
@@ -1653,7 +1654,16 @@ def vertex_to_dof_map(V):
     return vertex_to_dof_map
 
 
-@pytest.mark.parametrize(
+# Measure integrating over the vertices of a mesh, by topological
+# dimension. In 1D, `ds` integrates over exterior vertices only.
+vertex_measures = {1: "ds", 2: "dr", 3: "dp"}
+vertex_integral_types = {
+    1: fem.IntegralType.exterior_facet,
+    2: fem.IntegralType.ridge,
+    3: fem.IntegralType.peak,
+}
+
+vertex_integral_parametrize = pytest.mark.parametrize(
     "cell_type",
     [
         mesh.CellType.interval,
@@ -1665,325 +1675,273 @@ def vertex_to_dof_map(V):
         mesh.CellType.hexahedron,
     ],
 )
+
+
+def create_vertex_integral_mesh(cell_type, ghost_mode, dtype):
+    """Unit interval, square or cube of `cell_type`."""
+    comm = MPI.COMM_WORLD
+    match mesh.cell_dim(cell_type):
+        case 1:
+            return mesh.create_unit_interval(comm, 8, ghost_mode=ghost_mode, dtype=dtype)
+        case 2:
+            return mesh.create_unit_square(
+                comm, 4, 4, cell_type=cell_type, ghost_mode=ghost_mode, dtype=dtype
+            )
+        case _:
+            return mesh.create_unit_cube(
+                comm, 4, 4, 4, cell_type=cell_type, ghost_mode=ghost_mode, dtype=dtype
+            )
+
+
+def vertex_x(msh):
+    """x-coordinate of every vertex (owned and ghost) of `msh`."""
+    msh.topology.create_connectivity(0, msh.topology.dim)
+    vertex_map = msh.topology.index_map(0)
+    vertices = np.arange(vertex_map.size_local + vertex_map.num_ghosts, dtype=np.int32)
+    return msh.geometry.x[mesh.entities_to_geometry(msh, 0, vertices).reshape(-1), 0]
+
+
+def integrated_vertices(msh, vertices):
+    """Owned vertices of `vertices` that the vertex measure of `msh` integrates over."""
+    vertices = vertices[vertices < msh.topology.index_map(0).size_local]
+    if msh.topology.dim == 1:
+        msh.topology.create_connectivity(0, 1)
+        vertices = np.intersect1d(vertices, exterior_facet_indices(msh.topology))
+    return vertices
+
+
+def vertex_tags(msh):
+    """Tag owned vertices with x <= 0.5 by 1 and the others by 2."""
+    num_vertices = msh.topology.index_map(0).size_local
+    vertices = np.arange(num_vertices, dtype=np.int32)
+    tags = np.where(vertex_x(msh)[:num_vertices] <= 0.5, 1, 2).astype(np.int32)
+    return mesh.meshtags(msh, 0, vertices, tags)
+
+
+def vertex_integration_entities(msh):
+    """(cell, local vertex) pair of every owned vertex, interior ones included in 1D."""
+    tdim = msh.topology.dim
+    vertices = np.arange(msh.topology.index_map(0).size_local, dtype=np.int32)
+    msh.topology.create_connectivity(0, tdim)
+    msh.topology.create_connectivity(tdim, 0)
+    return fem.compute_integration_domains(vertex_integral_types[tdim], msh.topology, vertices)
+
+
+def expected_vertex_vector(V, vertices, values):
+    """Owned part of the vector holding `values` at the dofs of `vertices`."""
+    b = la.vector(V.dofmap.index_map, V.dofmap.index_map_bs, dtype=values.dtype)
+    b.array[vertex_to_dof_map(V)[vertices]] = values
+    b.scatter_reverse(la.InsertMode.add)
+    return b.array[: V.dofmap.index_map.size_local]
+
+
+@vertex_integral_parametrize
 @pytest.mark.parametrize("ghost_mode", [mesh.GhostMode.none, mesh.GhostMode.shared_facet])
-@pytest.mark.parametrize(
-    "dtype",
-    [
-        np.float32,
-        np.float64,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-    ],
-)
+@dtype_parametrize
 def test_vertex_integral_rank_0(cell_type, ghost_mode, dtype):
-    comm = MPI.COMM_WORLD
+    """Functionals over the vertices of a mesh against a sum over the vertices."""
     rdtype = np.real(dtype(0)).dtype
-
-    msh = None
-    cell_dim = mesh.cell_dim(cell_type)
-    if cell_dim == 1:
-        msh = mesh.create_unit_interval(comm, 4, dtype=rdtype, ghost_mode=ghost_mode)
-    elif cell_dim == 2:
-        msh = mesh.create_unit_square(
-            comm, 4, 4, cell_type=cell_type, dtype=rdtype, ghost_mode=ghost_mode
-        )
-    elif cell_dim == 3:
-        msh = mesh.create_unit_cube(
-            comm, 4, 4, 4, cell_type=cell_type, dtype=rdtype, ghost_mode=ghost_mode
-        )
-    else:
-        raise RuntimeError("Bad dimension")
-
+    msh = create_vertex_integral_mesh(cell_type, ghost_mode, rdtype)
+    tdim = msh.topology.dim
     vertex_map = msh.topology.index_map(0)
+    num_vertices = vertex_map.size_local
+    xv = vertex_x(msh)
+    tol = float(5e4 * np.finfo(rdtype).eps)
 
-    def check_vertex_integral_against_sum(form, vertices, weighted=False):
-        """Weighting assumes the vertex integral to be weighted by a P1 function, each vertex value
-        corresponding to its global index.
-        """
-        weights = vertex_map.local_to_global(vertices) if weighted else np.ones_like(vertices)
-        expected_value_l = np.sum(msh.geometry.x[vertices, 0] * weights)
+    def check(form, vertices, weights=None):
+        """Compare a functional with the sum of x[0] * weights over `vertices`."""
+        w = np.ones(xv.size) if weights is None else weights
+        expected_l = np.sum(xv[vertices] * w[vertices])
         value_l = fem.assemble_scalar(fem.form(form, dtype=dtype))
-        assert expected_value_l == pytest.approx(value_l, abs=float(5e4 * np.finfo(rdtype).eps))
+        value, expected = msh.comm.allreduce(value_l), msh.comm.allreduce(expected_l)
+        assert value_l == pytest.approx(expected_l, abs=tol)
+        assert value == pytest.approx(expected, abs=tol)
 
-        expected_value = comm.allreduce(expected_value_l)
-        value = comm.allreduce(value_l)
-        assert expected_value == pytest.approx(value, abs=float(5e4 * np.finfo(rdtype).eps))
-
-    num_vertices = vertex_map.size_local
     x = ufl.SpatialCoordinate(msh)
+    all_vertices = np.arange(num_vertices, dtype=np.int32)
+    mt = vertex_tags(msh)
+    vertices_1 = integrated_vertices(msh, mt.find(1))
+    vertices_2 = integrated_vertices(msh, mt.find(2))
+    dm = ufl.Measure(vertex_measures[tdim], domain=msh, subdomain_data=mt)
 
-    # Full domain
-    check_vertex_integral_against_sum(x[0] * ufl.dP, np.arange(num_vertices))
+    check(x[0] * dm, integrated_vertices(msh, all_vertices))
+    check(x[0] * dm(1), vertices_1)
+    check(x[0] * dm(2), vertices_2)
+    check(x[0] * (dm(1) + dm(2)), np.union1d(vertices_1, vertices_2))
+    check(x[0] * dm((1, 2)), np.union1d(vertices_1, vertices_2))
 
-    # Split domain into left half of vertices (1) and right half of vertices (2)
-    vertices_1 = mesh.locate_entities(msh, 0, lambda x: x[0] <= 0.5)
-    vertices_1 = vertices_1[vertices_1 < num_vertices]
-    vertices_2 = mesh.locate_entities(msh, 0, lambda x: x[0] > 0.5)
-    vertices_2 = vertices_2[vertices_2 < num_vertices]
-
-    tags = np.full(num_vertices, 1)
-    tags[vertices_2] = 2
-    vertices = np.arange(0, num_vertices, dtype=np.int32)
-    meshtags = mesh.meshtags(msh, 0, vertices, tags)
-
-    dP = ufl.Measure("dP", domain=msh, subdomain_data=meshtags)
-
-    # Combinations of sub domains
-    check_vertex_integral_against_sum(x[0] * dP(1), vertices_1)
-    check_vertex_integral_against_sum(x[0] * dP(2), vertices_2)
-    check_vertex_integral_against_sum(x[0] * (dP(1) + dP(2)), np.arange(num_vertices))
-
+    # Weight by a P1 function holding the global index of each vertex
     V = fem.functionspace(msh, ("P", 1))
     u = fem.Function(V, dtype=dtype)
-    vertex_to_dof = vertex_to_dof_map(V)
-    vertices = np.arange(num_vertices + vertex_map.num_ghosts)
-    u.x.array[vertex_to_dof[vertices]] = vertex_map.local_to_global(vertices)
+    local_vertices = np.arange(num_vertices + vertex_map.num_ghosts, dtype=np.int32)
+    weights = vertex_map.local_to_global(local_vertices)
+    u.x.array[vertex_to_dof_map(V)[local_vertices]] = weights
+    check(u * x[0] * dm, integrated_vertices(msh, all_vertices), weights)
+    check(u * x[0] * dm(1), vertices_1, weights)
+    check(u * x[0] * dm(2), vertices_2, weights)
 
-    check_vertex_integral_against_sum(u * x[0] * ufl.dP, np.arange(num_vertices), True)
-    check_vertex_integral_against_sum(u * x[0] * dP(1), vertices_1, True)
-    check_vertex_integral_against_sum(u * x[0] * dP(2), vertices_2, True)
-    check_vertex_integral_against_sum(u * x[0] * (dP(1) + dP(2)), np.arange(num_vertices), True)
-
-    # Check custom packing
-    if cell_type is mesh.CellType.prism:
-        return
-
-    msh.topology.create_entities(1)
-    msh.topology.create_connectivity(cell_dim - 1, cell_dim)
-
-    v_to_c = msh.topology.connectivity(0, cell_dim)
-    c_to_v = msh.topology.connectivity(cell_dim, 0)
-
-    cell_vertex_pairs = np.array([], dtype=np.int32)
-    for v in range(num_vertices):
-        c = v_to_c.links(v)[0]
-        v_l = np.where(c_to_v.links(c) == v)[0]
-        cell_vertex_pairs = np.append(cell_vertex_pairs, [c, *v_l])
-
-    # a) With subdomain_data
-    check_vertex_integral_against_sum(
-        x[0] * ufl.dP(domain=msh, subdomain_data=[(1, cell_vertex_pairs)], subdomain_id=1),
-        np.arange(num_vertices),
+    # Explicit (cell, local vertex) pairs, which reach interior vertices in 1D
+    entities = vertex_integration_entities(msh)
+    dm_custom = ufl.Measure(
+        vertex_measures[tdim], domain=msh, subdomain_data=[(3, entities)], subdomain_id=3
     )
-
-    # b) With create_form
-    vertices = np.arange(num_vertices)
-    fem.compute_integration_domains(fem.IntegralType.exterior_facet, msh.topology, vertices)
-    subdomains = {fem.IntegralType.exterior_facet: [(0, cell_vertex_pairs)]}
+    check(x[0] * dm_custom, all_vertices)
+    check(u * x[0] * dm_custom, all_vertices, weights)
 
     compiled_form = fem.compile_form(
-        comm, x[0] * ufl.dP, form_compiler_options={"scalar_type": dtype}
+        msh.comm,
+        x[0] * ufl.Measure(vertex_measures[tdim], domain=msh, subdomain_id=0),
+        form_compiler_options={"scalar_type": dtype},
     )
+    subdomains = {vertex_integral_types[tdim]: [(0, entities)]}
     form = fem.create_form(compiled_form, [], msh, subdomains, {}, {}, [])
-    expected_value_l = np.sum(msh.geometry.x[vertices, 0])
-    value_l = fem.assemble_scalar(form)
-    assert expected_value_l == pytest.approx(value_l, abs=float(5e4 * np.finfo(rdtype).eps))
+    assert fem.assemble_scalar(form) == pytest.approx(np.sum(xv[all_vertices]), abs=tol)
 
 
-@pytest.mark.parametrize(
-    "cell_type",
-    [
-        mesh.CellType.interval,
-        mesh.CellType.triangle,
-        mesh.CellType.quadrilateral,
-        mesh.CellType.tetrahedron,
-        # mesh.CellType.pyramid,
-        mesh.CellType.prism,
-        mesh.CellType.hexahedron,
-    ],
-)
+@vertex_integral_parametrize
 @pytest.mark.parametrize("ghost_mode", [mesh.GhostMode.none, mesh.GhostMode.shared_facet])
-@pytest.mark.parametrize(
-    "dtype",
-    [
-        np.float32,
-        np.float64,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-    ],
-)
+@dtype_parametrize
 def test_vertex_integral_rank_1(cell_type, ghost_mode, dtype):
-    comm = MPI.COMM_WORLD
+    """Linear forms over the vertices of a mesh hold the integrand at the vertex dofs."""
     rdtype = np.real(dtype(0)).dtype
-
-    msh = None
-    cell_dim = mesh.cell_dim(cell_type)
-    if cell_dim == 1:
-        msh = mesh.create_unit_interval(comm, 4, ghost_mode=ghost_mode, dtype=rdtype)
-    elif cell_dim == 2:
-        msh = mesh.create_unit_square(
-            comm, 4, 4, cell_type=cell_type, ghost_mode=ghost_mode, dtype=rdtype
-        )
-    elif cell_dim == 3:
-        msh = mesh.create_unit_cube(
-            comm, 4, 4, 4, cell_type=cell_type, ghost_mode=ghost_mode, dtype=rdtype
-        )
-    else:
-        raise RuntimeError("Bad dimension")
-
+    msh = create_vertex_integral_mesh(cell_type, ghost_mode, rdtype)
+    tdim = msh.topology.dim
     vertex_map = msh.topology.index_map(0)
     num_vertices = vertex_map.size_local
+    xv = vertex_x(msh)
+    tol = float(5e4 * np.finfo(rdtype).eps)
 
-    def check_vertex_integral_against_sum(form, vertices, weighted=False):
-        """Weighting assumes the vertex integral to be weighted by a P1 function, each vertex value
-        corresponding to its global index.
-        """
-        weights = vertex_map.local_to_global(vertices) if weighted else np.ones_like(vertices)
-        expected_value_l = np.zeros(num_vertices, dtype=rdtype)
-        expected_value_l[vertices] = msh.geometry.x[vertices, 0] * weights
-        value_l = fem.assemble_vector(fem.form(form, dtype=dtype))
-        equal_l = np.allclose(
-            expected_value_l, np.real(value_l.array[:num_vertices]), atol=1e3 * np.finfo(rdtype).eps
+    V = fem.functionspace(msh, ("P", 1))
+    v = ufl.conj(ufl.TestFunction(V))
+
+    def check(form, vertices, weights=None):
+        """Compare a vector with x[0] * weights at the dofs of `vertices`."""
+        w = np.ones(xv.size) if weights is None else weights
+        expected = expected_vertex_vector(V, vertices, (xv[vertices] * w[vertices]).astype(dtype))
+        b = fem.assemble_vector(fem.form(form, dtype=dtype))
+        b.scatter_reverse(la.InsertMode.add)
+        # Reduce before asserting so that a failure on one rank cannot hang the others
+        all_ok = msh.comm.allreduce(
+            np.allclose(b.array[: expected.size], expected, atol=tol), MPI.LAND
         )
-        assert equal_l
-        assert comm.allreduce(equal_l, MPI.BAND)
+        np.testing.assert_allclose(b.array[: expected.size], expected, atol=tol)
+        assert all_ok
 
     x = ufl.SpatialCoordinate(msh)
-    V = fem.functionspace(msh, ("P", 1))
-    v = ufl.conj(ufl.TestFunction(V))
+    all_vertices = np.arange(num_vertices, dtype=np.int32)
+    mt = vertex_tags(msh)
+    vertices_1 = integrated_vertices(msh, mt.find(1))
+    vertices_2 = integrated_vertices(msh, mt.find(2))
+    dm = ufl.Measure(vertex_measures[tdim], domain=msh, subdomain_data=mt)
 
-    # Full domain
-    check_vertex_integral_against_sum(x[0] * v * ufl.dP, np.arange(num_vertices))
+    check(x[0] * v * dm, integrated_vertices(msh, all_vertices))
+    check(x[0] * v * dm(1), vertices_1)
+    check(x[0] * v * dm(2), vertices_2)
+    check(x[0] * v * (dm(1) + dm(2)), np.union1d(vertices_1, vertices_2))
 
-    # Split domain into left half of vertices (1) and right half of vertices (2)
-    vertices_1 = mesh.locate_entities(msh, 0, lambda x: x[0] <= 0.5)
-    vertices_1 = vertices_1[vertices_1 < num_vertices]
-    vertices_2 = mesh.locate_entities(msh, 0, lambda x: x[0] > 0.5)
-    vertices_2 = vertices_2[vertices_2 < num_vertices]
-
-    tags = np.full(num_vertices, 1)
-    tags[vertices_2] = 2
-    vertices = np.arange(0, num_vertices, dtype=np.int32)
-    meshtags = mesh.meshtags(msh, 0, vertices, tags)
-
-    dP = ufl.Measure("dP", domain=msh, subdomain_data=meshtags)
-
-    check_vertex_integral_against_sum(x[0] * v * dP(1), vertices_1)
-    check_vertex_integral_against_sum(x[0] * v * dP(2), vertices_2)
-    check_vertex_integral_against_sum(x[0] * v * (dP(1) + dP(2)), np.arange(num_vertices))
-
-    V = fem.functionspace(msh, ("P", 1))
     u = fem.Function(V, dtype=dtype)
-    u.x.array[:] = vertex_map.local_to_global(np.arange(num_vertices + vertex_map.num_ghosts))
-    vertex_to_dof = vertex_to_dof_map(V)
-    vertices = np.arange(num_vertices + vertex_map.num_ghosts)
-    u.x.array[vertex_to_dof[vertices]] = vertex_map.local_to_global(vertices)
+    local_vertices = np.arange(num_vertices + vertex_map.num_ghosts, dtype=np.int32)
+    weights = vertex_map.local_to_global(local_vertices)
+    u.x.array[vertex_to_dof_map(V)[local_vertices]] = weights
+    check(u * x[0] * v * dm, integrated_vertices(msh, all_vertices), weights)
+    check(u * x[0] * v * dm(2), vertices_2, weights)
 
-    check_vertex_integral_against_sum(u * x[0] * v * ufl.dP, np.arange(num_vertices), True)
-    check_vertex_integral_against_sum(u * x[0] * v * dP(1), vertices_1, True)
-    check_vertex_integral_against_sum(u * x[0] * v * dP(2), vertices_2, True)
-    check_vertex_integral_against_sum(u * x[0] * v * (dP(1) + dP(2)), np.arange(num_vertices), True)
-
-    # Check custom packing
-    if cell_type is mesh.CellType.prism:
-        return
-
-    msh.topology.create_entities(1)
-    msh.topology.create_connectivity(cell_dim - 1, cell_dim)
-
-    v_to_c = msh.topology.connectivity(0, cell_dim)
-    c_to_v = msh.topology.connectivity(cell_dim, 0)
-
-    cell_vertex_pairs = np.array([], dtype=np.int32)
-    for v in range(num_vertices):
-        c = v_to_c.links(v)[0]
-        v_l = np.where(c_to_v.links(c) == v)[0]
-        cell_vertex_pairs = np.append(cell_vertex_pairs, [c, *v_l])
-
-    # a) With subdomain_data
-    v = ufl.conj(ufl.TestFunction(V))
-    check_vertex_integral_against_sum(
-        x[0] * v * ufl.dP(domain=msh, subdomain_data=[(1, cell_vertex_pairs)], subdomain_id=1),
-        np.arange(num_vertices),
+    entities = vertex_integration_entities(msh)
+    dm_custom = ufl.Measure(
+        vertex_measures[tdim], domain=msh, subdomain_data=[(3, entities)], subdomain_id=3
     )
-
-    # b) With create_form
-    vertices = np.arange(num_vertices)
-    fem.compute_integration_domains(fem.IntegralType.exterior_facet, msh.topology, vertices)
-    subdomains = {fem.IntegralType.exterior_facet: [(0, cell_vertex_pairs)]}
-
-    compiled_form = fem.compile_form(
-        comm, x[0] * v * ufl.dP, form_compiler_options={"scalar_type": dtype}
-    )
-    form = fem.create_form(compiled_form, [V], msh, subdomains, {}, {}, [])
-    expected_value_l = np.zeros(num_vertices, dtype=rdtype)
-    expected_value_l[vertices] = msh.geometry.x[vertices, 0]
-    value_l = fem.assemble_vector(form)
-    assert expected_value_l == pytest.approx(
-        value_l.array[: expected_value_l.size], abs=float(5e4 * np.finfo(rdtype).eps)
-    )
+    check(x[0] * v * dm_custom, all_vertices)
 
 
-@pytest.mark.parametrize(
-    "cell_type",
-    [
-        mesh.CellType.triangle,
-        mesh.CellType.quadrilateral,
-    ],
-)
+@vertex_integral_parametrize
 @pytest.mark.parametrize("ghost_mode", [mesh.GhostMode.none, mesh.GhostMode.shared_facet])
-@pytest.mark.parametrize(
-    "dtype",
-    [
-        np.float32,
-        np.float64,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-    ],
-)
-def test_ridge_integrals_rank1_2D(cell_type, ghost_mode, dtype) -> None:
-    comm = MPI.COMM_WORLD
+@dtype_parametrize
+def test_vertex_integral_rank_2(cell_type, ghost_mode, dtype):
+    """Bilinear forms over the vertices of a mesh are diagonal in a P1 space."""
     rdtype = np.real(dtype(0)).dtype
+    msh = create_vertex_integral_mesh(cell_type, ghost_mode, rdtype)
+    tdim = msh.topology.dim
+    num_vertices = msh.topology.index_map(0).size_local
+    xv = vertex_x(msh)
+    tol = float(5e4 * np.finfo(rdtype).eps)
 
-    msh = mesh.create_unit_square(
-        comm, 4, 4, cell_type=cell_type, ghost_mode=ghost_mode, dtype=rdtype
-    )
-    gdim = msh.geometry.dim
-    V = dolfinx.fem.functionspace(msh, ("Lagrange", 3))
+    V = fem.functionspace(msh, ("P", 1))
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+
+    def check(form, vertices):
+        """Compare a matrix with the diagonal matrix of x[0] at the dofs of `vertices`."""
+        diagonal = expected_vertex_vector(V, vertices, xv[vertices].astype(dtype))
+        A = fem.assemble_matrix(fem.form(form, dtype=dtype))
+        A.scatter_reverse()
+        # Owned rows, global columns
+        A_dense = A.to_dense()[: diagonal.size]
+        expected = np.zeros_like(A_dense)
+        rows = np.arange(diagonal.size)
+        expected[rows, V.dofmap.index_map.local_range[0] + rows] = diagonal
+        all_ok = msh.comm.allreduce(np.allclose(A_dense, expected, atol=tol), MPI.LAND)
+        np.testing.assert_allclose(A_dense, expected, atol=tol)
+        assert all_ok
 
     x = ufl.SpatialCoordinate(msh)
-    u = ufl.TestFunction(V)
+    all_vertices = np.arange(num_vertices, dtype=np.int32)
+    mt = vertex_tags(msh)
+    dm = ufl.Measure(vertex_measures[tdim], domain=msh, subdomain_data=mt)
 
-    integrand = ufl.conj(u) * x[gdim - 1]
-    dr = ufl.Measure("dr", domain=msh)
-    F = dolfinx.fem.form(integrand * dr, dtype=dtype)
-    b = dolfinx.fem.assemble_vector(F)
+    check(x[0] * ufl.inner(u, v) * dm, integrated_vertices(msh, all_vertices))
+    check(x[0] * ufl.inner(u, v) * dm(2), integrated_vertices(msh, mt.find(2)))
 
-    dP = ufl.Measure("dP", domain=msh)
-    Fp = dolfinx.fem.form(integrand * dP, dtype=dtype)
-    b_p = dolfinx.fem.assemble_vector(Fp)
-    tol = np.finfo(rdtype).eps
-    np.testing.assert_allclose(b.array, b_p.array, atol=tol, rtol=tol)
+    entities = vertex_integration_entities(msh)
+    dm_custom = ufl.Measure(
+        vertex_measures[tdim], domain=msh, subdomain_data=[(3, entities)], subdomain_id=3
+    )
+    check(x[0] * ufl.inner(u, v) * dm_custom, all_vertices)
+
+
+@vertex_integral_parametrize
+@pytest.mark.parametrize("ghost_mode", [mesh.GhostMode.none, mesh.GhostMode.shared_facet])
+@dtype_parametrize
+def test_vertex_integral_discontinuous(cell_type, ghost_mode, dtype):
+    """Vertex integrals of discontinuous fields use the cell of each (cell, local vertex) pair."""
+    rdtype = np.real(dtype(0)).dtype
+    msh = create_vertex_integral_mesh(cell_type, ghost_mode, rdtype)
+    tdim = msh.topology.dim
+    xv = vertex_x(msh)
+    tol = float(5e4 * np.finfo(rdtype).eps)
+
+    entities = vertex_integration_entities(msh).reshape(-1, 2)
+    cells, local_vertices = entities[:, 0], entities[:, 1]
+    cell_vertices = msh.topology.connectivity(tdim, 0).array.reshape(
+        -1, mesh.cell_num_vertices(cell_type)
+    )
+    vertices = cell_vertices[cells, local_vertices]
+    dm = ufl.Measure(
+        vertex_measures[tdim], domain=msh, subdomain_data=[(3, entities.ravel())], subdomain_id=3
+    )
+
+    # x[0] plus the global index of the cell: discontinuous across cells
+    V = fem.functionspace(msh, ("DG", 1))
+    cell_map = msh.topology.index_map(tdim)
+    num_cells = cell_map.size_local + cell_map.num_ghosts
+    cell_values = cell_map.local_to_global(np.arange(num_cells, dtype=np.int32))
+    g = fem.Function(V, dtype=dtype)
+    g.interpolate(lambda x: x[0])
+    g.x.array[V.dofmap.list] += cell_values[:num_cells, np.newaxis]
+
+    value = msh.comm.allreduce(fem.assemble_scalar(fem.form(g * dm, dtype=dtype)))
+    expected = msh.comm.allreduce(np.sum(xv[vertices] + cell_values[cells]))
+    assert value == pytest.approx(expected, abs=tol * abs(expected))
+
+    # A discontinuous test function: the entry goes to the dof of the given cell only
+    x = ufl.SpatialCoordinate(msh)
+    b = fem.assemble_vector(fem.form(x[0] * ufl.conj(ufl.TestFunction(V)) * dm, dtype=dtype))
+    b.scatter_reverse(la.InsertMode.add)
+    b_expected = la.vector(V.dofmap.index_map, V.dofmap.index_map_bs, dtype=dtype)
+    np.add.at(b_expected.array, V.dofmap.list[cells, local_vertices], xv[vertices])
+    b_expected.scatter_reverse(la.InsertMode.add)
+    n = V.dofmap.index_map.size_local
+    all_ok = msh.comm.allreduce(np.allclose(b.array[:n], b_expected.array[:n], atol=tol), MPI.LAND)
+    np.testing.assert_allclose(b.array[:n], b_expected.array[:n], atol=tol)
+    assert all_ok
 
 
 @pytest.mark.parametrize(
@@ -2179,3 +2137,187 @@ def test_ridge_integrals_rank1_3D(cell_type, ghost_mode, dtype, coefficient) -> 
     b_ref.scatter_forward()
     tol = 10 * np.finfo(rdtype).eps
     assert np.isclose(la.norm(b), la.norm(b_ref), rtol=tol, atol=tol)
+
+
+def _unit_mesh(tdim, dtype):
+    if tdim == 2:
+        return mesh.create_unit_square(MPI.COMM_WORLD, 3, 3, dtype=dtype)
+    else:
+        return mesh.create_unit_cube(MPI.COMM_WORLD, 2, 2, 2, dtype=dtype)
+
+
+def _weight(f):
+    """UFL weight of the same shape as ``f``, for a linear integrand."""
+    x = ufl.SpatialCoordinate(f.ufl_function_space().mesh)
+    return x[0] if f.ufl_shape == () else ufl.as_vector([x[0]] * f.ufl_shape[0])
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("tagged", [False, True], ids=["everywhere", "meshtags"])
+@pytest.mark.parametrize("as_argument", [False, True], ids=["coefficient", "argument"])
+@pytest.mark.parametrize("tdim, measure", [(2, dr), (3, dr), (3, dp)], ids=["dr2D", "dr3D", "dp3D"])
+@pytest.mark.parametrize(
+    "make_element",
+    [
+        lambda cell, dtype: element("DG", cell, 1, dtype=dtype),
+        lambda cell, dtype: element("Lagrange", cell, 2, discontinuous=True, dtype=dtype),
+        lambda cell, dtype: element("N1curl", cell, 1, dtype=dtype),
+        lambda cell, dtype: element("RT", cell, 1, dtype=dtype),
+        lambda cell, dtype: mixed_element(
+            [element("Lagrange", cell, 1, dtype=dtype), element("DG", cell, 0, dtype=dtype)]
+        ),
+        lambda cell, dtype: quadrature_element(cell, degree=2, dtype=dtype),
+    ],
+    ids=["DG1", "dLagrange2", "N1curl", "RT", "mixed", "quadrature"],
+)
+def test_ridge_peak_integral_rejects_multi_valued(
+    make_element, tdim, measure, as_argument, tagged, dtype
+):
+    """Reject ridge/peak integrals of functions not single-valued at the entity.
+
+    Integration entities computed automatically attach each ridge/peak
+    to an arbitrary cell, so the value of a non-H1-conforming function
+    there is ambiguous. Reject before kernel compilation.
+    """
+    msh = _unit_mesh(tdim, dtype)
+    V = fem.functionspace(msh, make_element(msh.basix_cell(), dtype))
+    f = ufl.TestFunction(V) if as_argument else fem.Function(V, dtype=dtype)
+    if tagged:
+        edim = tdim - (2 if measure is dr else 3)
+        msh.topology.create_entities(edim)
+        entities = np.arange(msh.topology.index_map(edim).size_local, dtype=np.int32)
+        tags = mesh.meshtags(msh, edim, entities, np.ones_like(entities))
+        dm = measure(domain=msh, subdomain_data=tags, subdomain_id=1)
+    else:
+        dm = measure(domain=msh)
+    with pytest.raises(ValueError, match="not single-valued on the integration entities"):
+        fem.form(inner(_weight(f), f) * dm, dtype=dtype)
+
+
+@pytest.mark.parametrize("as_argument", [False, True], ids=["coefficient", "argument"])
+@pytest.mark.parametrize("tdim, measure", [(2, dr), (3, dr), (3, dp)], ids=["dr2D", "dr3D", "dp3D"])
+@pytest.mark.parametrize(
+    "make_element",
+    [
+        lambda cell: element("Lagrange", cell, 1, dtype=default_real_type),
+        lambda cell: element("Lagrange", cell, 2, shape=(2,), dtype=default_real_type),
+        lambda cell: mixed_element(
+            [
+                element("Lagrange", cell, 1, dtype=default_real_type),
+                element("Lagrange", cell, 2, dtype=default_real_type),
+            ]
+        ),
+    ],
+    ids=["P1", "P2vec", "mixed"],
+)
+def test_ridge_peak_integral_accepts_single_valued(make_element, tdim, measure, as_argument):
+    """H1-conforming functions are single-valued at ridges/peaks and accepted."""
+    msh = _unit_mesh(tdim, default_real_type)
+    V = fem.functionspace(msh, make_element(msh.basix_cell()))
+    f = ufl.TestFunction(V) if as_argument else fem.Function(V)
+    F = fem.form(inner(_weight(f), f) * measure(domain=msh))
+    if as_argument:
+        fem.assemble_vector(F)
+    else:
+        fem.assemble_scalar(F)
+
+
+@pytest.mark.parametrize("as_argument", [False, True], ids=["coefficient", "argument"])
+@pytest.mark.parametrize("tdim, measure", [(2, dr), (3, dr), (3, dp)], ids=["dr2D", "dr3D", "dp3D"])
+@pytest.mark.parametrize(
+    "integrand",
+    [
+        lambda f, msh: ufl.grad(f)[0],
+        lambda f, msh: ufl.CellDiameter(msh) * f,
+        lambda f, msh: ufl.FacetNormal(msh)[0] * f,
+    ],
+    ids=["grad", "cell_diameter", "facet_normal"],
+)
+def test_ridge_peak_integral_rejects_multi_valued_expression(integrand, tdim, measure, as_argument):
+    """Reject ridge/peak integrands that depend on the cell, even of H1 functions.
+
+    A derivative or a cell/facet geometric quantity takes a different
+    value in each cell attached to the entity.
+    """
+    msh = _unit_mesh(tdim, default_real_type)
+    V = fem.functionspace(msh, ("Lagrange", 1))
+    f = ufl.TestFunction(V) if as_argument else fem.Function(V)
+    with pytest.raises(ValueError, match="not single-valued on the integration entities"):
+        fem.form(integrand(f, msh) * measure(domain=msh))
+
+
+@pytest.mark.parametrize("tdim, measure", [(2, dr), (3, dr), (3, dp)], ids=["dr2D", "dr3D", "dp3D"])
+def test_ridge_peak_integral_submesh(tdim, measure):
+    """A function on a submesh of the integration mesh is multi-valued.
+
+    The cell a ridge/peak of the parent mesh is evaluated in may lie
+    outside the submesh. Conversely, a function on the parent mesh is
+    single-valued on the ridges/peaks of the submesh.
+    """
+    msh = _unit_mesh(tdim, default_real_type)
+    cells = locate_entities(msh, tdim, lambda x: x[0] <= 0.5)
+    smsh, entity_map, _, _ = mesh.create_submesh(msh, tdim, cells)
+
+    def expr(x):
+        return x[0] + 2 * x[1]
+
+    f = fem.Function(fem.functionspace(msh, ("Lagrange", 1)))
+    f.interpolate(expr)
+    f_sub = fem.Function(fem.functionspace(smsh, ("Lagrange", 1)))
+    f_sub.interpolate(expr)
+
+    # Parent function over submesh entities matches the submesh function
+    F = fem.form(f * measure(domain=smsh), entity_maps=[entity_map])
+    F_sub = fem.form(f_sub * measure(domain=smsh))
+    value = msh.comm.allreduce(fem.assemble_scalar(F), op=MPI.SUM)
+    expected = msh.comm.allreduce(fem.assemble_scalar(F_sub), op=MPI.SUM)
+    assert value == pytest.approx(expected)
+
+    # Submesh function over parent entities is rejected
+    with pytest.raises(ValueError, match="not single-valued on the integration entities"):
+        fem.form(f_sub * measure(domain=msh), entity_maps=[entity_map])
+
+
+@pytest.mark.parametrize("tdim, measure", [(2, dr), (3, dr), (3, dp)], ids=["dr2D", "dr3D", "dp3D"])
+def test_ridge_peak_integral_explicit_entities_discontinuous(tdim, measure):
+    """A DG function is accepted when the integration entities fix the cell.
+
+    With explicit ``(cell, local_entity)`` pairs the cell each entity is
+    evaluated in is the user's choice, so the one-sided value is well
+    defined: a DG0 function holding the cell index integrates to the sum
+    of the chosen cell indices weighted by the entity sizes.
+    """
+    msh = _unit_mesh(tdim, default_real_type)
+    edim = tdim - (2 if measure is dr else 3)
+    top = msh.topology
+    top.create_entities(edim)
+    top.create_connectivity(edim, tdim)
+    top.create_connectivity(tdim, edim)
+    e_to_c, c_to_e = top.connectivity(edim, tdim), top.connectivity(tdim, edim)
+
+    V = fem.functionspace(msh, ("DG", 0))
+    u = fem.Function(V)
+    num_cells = top.index_map(tdim).size_local + top.index_map(tdim).num_ghosts
+    for c in range(num_cells):
+        u.x.array[V.dofmap.cell_dofs(c)] = c
+
+    # Entity sizes: 1 for vertices, the length for edges
+    entities = np.arange(top.index_map(edim).size_local, dtype=np.int32)
+    if edim == 0:
+        sizes = np.ones(entities.size)
+    else:
+        nodes = mesh.entities_to_geometry(msh, edim, entities)
+        x = msh.geometry.x
+        sizes = np.linalg.norm(x[nodes[:, 1]] - x[nodes[:, 0]], axis=1)
+
+    # Choose the last attached cell for each owned entity, which is not
+    # the cell the automatic computation would pick for a shared entity
+    pairs, expected = [], 0.0
+    for e in entities:
+        c = e_to_c.links(e)[-1]
+        pairs += [c, int(np.flatnonzero(c_to_e.links(c) == e)[0])]
+        expected += c * sizes[e]
+    dm = measure(domain=msh, subdomain_data=[(1, np.array(pairs, dtype=np.int32))], subdomain_id=1)
+
+    value = fem.assemble_scalar(fem.form(u * dm))
+    assert value == pytest.approx(expected)

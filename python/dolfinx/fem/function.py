@@ -19,6 +19,7 @@ import numpy.typing as npt
 import basix.ufl
 import ufl.algorithms
 import ufl.argument
+import ufl.classes
 import ufl.core.expr
 from dolfinx import cpp as _cpp
 from dolfinx import default_scalar_type, jit, la

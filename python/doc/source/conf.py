@@ -254,7 +254,9 @@ nitpicky = True
 nitpick_ignore = [
     ("py:attr", "ufl.Mesh.geometric_dimension"),
     ("py:obj", "ufl.dP"),
+    ("py:obj", "ufl.dp"),
     ("py:obj", "ufl.dr"),
+    ("py:func", "ufl.algorithms.check_single_valued"),
     ("py:class", "ufl.MixedFunctionSpace"),
     ("py:func", "ufl.TrialFunctions"),
     ("py:data", "dolfinx.has_parmetis"),

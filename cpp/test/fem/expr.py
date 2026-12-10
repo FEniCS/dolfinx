@@ -24,8 +24,8 @@ expressions = [(Q6_P1, pts), (Q6_P2, pts)]
 v1, v2 = ufl.TestFunction(V1), ufl.TestFunction(V2)
 L1 = ufl.inner(1, v1) * ufl.dx
 L2 = ufl.inner(1, v2) * ufl.dx
-# A functional over facets, ridges and vertices, each with a default
+# A functional over facets, ridges and peaks, each with a default
 # kernel
 x = ufl.SpatialCoordinate(mesh1)
-M_entities = x[0] * ufl.ds + ufl.avg(x[0]) * ufl.dS + x[0] * ufl.dr + x[0] * ufl.dP
+M_entities = x[0] * ufl.ds + ufl.avg(x[0]) * ufl.dS + x[0] * ufl.dr + x[0] * ufl.dp
 forms = [L1, L2, M_entities]

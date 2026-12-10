@@ -68,7 +68,7 @@ get_cell_entity_pairs(std::int32_t e, std::span<const std::int32_t> cells,
 /// - `IntegralType::interior_facet`: `(cell0, local_facet0, cell1,
 ///   local_facet1)` for the two cells of the facet,
 /// - `IntegralType::exterior_facet`, `IntegralType::ridge` and
-///   `IntegralType::vertex`: `(cell, local_entity)` for the first cell
+///   `IntegralType::peak`: `(cell, local_entity)` for the first cell
 ///   of the entity.
 ///
 /// Cell and entity indices are local to the process. `local_facet` and
@@ -79,10 +79,16 @@ get_cell_entity_pairs(std::int32_t e, std::span<const std::int32_t> cells,
 /// so are facets with one cell. The data is typically passed to
 /// fem::create_form.
 ///
+/// @note For ridge and peak integrals each entity is paired with the
+/// first cell attached to it. Only a function single-valued on the
+/// entity (H1-conforming) is then well defined; for a discontinuous
+/// function build the `(cell, local_entity)` pairs explicitly to fix
+/// the cell it is evaluated in.
+///
 /// @param[in] integral_type Integral type.
 /// @param[in] topology Mesh topology.
 /// @param[in] entities Indices (local to the process) of the cells,
-/// facets, ridges or vertices to integrate over, depending on
+/// facets, ridges or peaks to integrate over, depending on
 /// `integral_type`.
 /// @return Flattened integration data of the owned entities, in the
 /// order of `entities`.

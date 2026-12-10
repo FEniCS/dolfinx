@@ -196,13 +196,13 @@ def get_integration_domains(
                 topology.create_connectivity(tdim - 1, tdim)
                 topology.create_connectivity(tdim, tdim - 1)
 
-            if integral_type is IntegralType.vertex:
-                topology.create_connectivity(0, tdim)
-                topology.create_connectivity(tdim, 0)
-
             if integral_type is IntegralType.ridge:
                 topology.create_connectivity(tdim - 2, tdim)
                 topology.create_connectivity(tdim, tdim - 2)
+
+            if integral_type is IntegralType.peak:
+                topology.create_connectivity(tdim - 3, tdim)
+                topology.create_connectivity(tdim, tdim - 3)
 
             # Special handling for exterior facets, compared to other
             # one-sided entity integrals
@@ -271,9 +271,57 @@ _ufl_to_dolfinx_domain = {
     "cell": IntegralType.cell,
     "exterior_facet": IntegralType.exterior_facet,
     "interior_facet": IntegralType.interior_facet,
-    "vertex": IntegralType.vertex,
     "ridge": IntegralType.ridge,
+    "peak": IntegralType.peak,
 }
+
+
+def _check_single_valued_on_ridges_and_peaks(
+    form: ufl.Form, msh: Mesh, entity_maps: Sequence[_EntityMap]
+) -> None:
+    """Reject ridge/peak integrals whose integrand is multi-valued.
+
+    Integration entities for ``dr``/``dp`` integrals computed from a
+    :class:`MeshTags <dolfinx.mesh.MeshTags>` or from no subdomain data
+    attach each ridge/peak to one arbitrary cell, so the integrand must
+    be single-valued on the entity, see
+    :func:`ufl.algorithms.check_single_valued`. A quantity on a submesh
+    of the integration mesh (a sub-topology in ``entity_maps``) is
+    multi-valued, as the chosen cell may lie outside the submesh. A
+    quantity on a mesh the integration mesh is a submesh of (a parent
+    topology in ``entity_maps``) has a cell wherever the integration
+    mesh has one, so it is judged by its element.
+
+    Integrals whose subdomain data is an explicit list of ``(cell,
+    local_entity)`` pairs fix the cell and are not checked.
+
+    Args:
+        form: UFL form to check.
+        msh: Integration mesh of ``form``.
+        entity_maps: Entity maps relating the meshes in ``form``.
+
+    Raises:
+        ValueError: If a ridge/peak integral with automatically computed
+            integration entities has an integrand that is not
+            single-valued on the integration entities.
+    """
+    from dolfinx.mesh import _mesh_from_ufl_domain
+
+    parent_topologies = [em.topology for em in entity_maps if em.sub_topology == msh.topology]
+    for integral_type, codim in (("ridge", 2), ("peak", 3)):
+        for integral in form.integrals_by_type(integral_type):
+            if isinstance(integral.subdomain_data(), list):
+                continue
+            integrand = integral.integrand()
+            domain = integral.ufl_domain()
+            complete_domains = [
+                d
+                for d in ufl.domain.extract_domains(integrand)
+                if isinstance(d, ufl.Mesh)
+                and _mesh_from_ufl_domain(d).topology in parent_topologies
+            ]
+            entity_dim = domain.topological_dimension - codim
+            ufl.algorithms.check_single_valued(integrand, domain, entity_dim, complete_domains)
 
 
 def mixed_topology_form(
@@ -436,6 +484,19 @@ def form(
     Returns:
         Compiled finite element Form.
 
+    Raises:
+        ValueError: If a ridge (``dr``) or peak (``dp``) integral whose
+            integration entities are computed automatically (from a
+            :class:`MeshTags <dolfinx.mesh.MeshTags>` or no subdomain
+            data) has an integrand that is not single-valued on the
+            integration entities, e.g. a function not in an
+            H1-conforming space, a derivative, cell geometry, or a
+            function on a submesh of the integration mesh. See
+            :func:`ufl.algorithms.check_single_valued`. Each ridge/peak
+            is evaluated in one arbitrary attached cell. Pass explicit
+            ``(cell, local_entity)`` integration entities as subdomain
+            data to fix the cell instead.
+
     Note:
         This function is responsible for the compilation of a UFL form
         (using FFCx) and attaching coefficients and domains specific
@@ -467,6 +528,7 @@ def form(
         from dolfinx.mesh import _mesh_from_ufl_domain
 
         msh = _mesh_from_ufl_domain(domain)
+        _check_single_valued_on_ridges_and_peaks(form, msh, entity_maps or [])
         comm = msh.comm if jit_comm is None else jit_comm
 
         # Geometry type is fixed by the mesh

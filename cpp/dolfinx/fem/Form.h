@@ -42,8 +42,8 @@ enum class IntegralType : std::int8_t
   cell = 0,           ///< Cell
   exterior_facet = 1, ///< Exterior facet
   interior_facet = 2, ///< Interior facet
-  vertex = 3,         ///< Vertex
-  ridge = 4           ///< Ridge
+  ridge = 3,          ///< Ridge
+  peak = 4,           ///< Peak
 };
 
 /// @brief Topological dimension of the mesh entities an integral of the
@@ -61,8 +61,8 @@ constexpr int integral_entity_dim(IntegralType type, int tdim)
     return tdim - 1;
   case IntegralType::ridge:
     return tdim - 2;
-  case IntegralType::vertex:
-    return 0;
+  case IntegralType::peak:
+    return tdim - 3;
   case IntegralType::cell:
     return tdim;
   }
@@ -216,14 +216,6 @@ public:
         return mesh::extract_cells_from_entities(
             topology0, topology, md::mdspan(entities.data(), entities.size()),
             std::cref(emap));
-      }
-
-      if (type == IntegralType::vertex)
-      {
-        throw std::invalid_argument(
-            "Vertex integrals are not supported for a form with an argument "
-            "or coefficient on another mesh. Supported types are cell, "
-            "exterior facet, interior facet and ridge.");
       }
 
       mesh::check_entity_cell_mapping(topology0, topology,

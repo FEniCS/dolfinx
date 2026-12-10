@@ -234,7 +234,7 @@ def compute_integration_domains(
     - ``IntegralType.interior_facet``: ``(cell0, local_facet0, cell1,
       local_facet1)`` for the two cells of the facet,
     - ``IntegralType.exterior_facet``, ``IntegralType.ridge`` and
-      ``IntegralType.vertex``: ``(cell, local_entity)`` for the first
+      ``IntegralType.peak``: ``(cell, local_entity)`` for the first
       cell of the entity.
 
     Cell and entity indices are local to the process. ``local_facet``

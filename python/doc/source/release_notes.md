@@ -103,8 +103,54 @@ The resulting mesh retains the original topology, and forms can be assembled usi
 
 `fem.Expression.eval` can now evaluate on ridges and peaks using `(cell, local entity index)` pairs and points on the reference entity.
 The new `entity_dim` and `num_points` properties describe the evaluation domain and point count.
-Forms integrated over ridges with `ufl.dR` can also take an argument or coefficient defined on a codimension-two submesh.
-[#4562](https://github.com/FEniCS/dolfinx/pull/4562), [#4501](https://github.com/FEniCS/dolfinx/pull/4501).
+Forms integrated over ridges with `ufl.dr` or peaks with `ufl.dp` can also take an argument or coefficient defined on a codimension-two or codimension-three submesh.
+[#4562](https://github.com/FEniCS/dolfinx/pull/4562), [#4501](https://github.com/FEniCS/dolfinx/pull/4501), [#4706](https://github.com/FEniCS/dolfinx/pull/4706).
+
+### Peak integrals replace vertex integrals
+
+**Authors**: [Paul T. Kühner](https://github.com/schnellerhase) and [Jørgen S. Dokken](https://github.com/jorgensd)
+
+An integral over the vertices of a mesh, previously written with `ufl.dP`, now uses the measure for the codimension of those vertices: {py:obj}`ufl.dp` for peaks (codimension 3) on a tetrahedral or hexahedral mesh, and {py:obj}`ufl.dr` for ridges (codimension 2) on a triangular or quadrilateral mesh.
+For example, on a 3D mesh,
+
+```python
+L = f * v * ufl.dP(1, domain=mesh, subdomain_data=tags)
+```
+
+becomes
+
+```python
+L = f * v * ufl.dp(1, domain=mesh, subdomain_data=tags)
+```
+
+On an interval mesh, `ufl.ds` covers only the boundary vertices.
+To integrate over every vertex of an interval mesh, pass `(cell, local vertex)` pairs to `ufl.ds`:
+
+```python
+vertices = np.arange(mesh.topology.index_map(0).size_local, dtype=np.int32)
+mesh.topology.create_connectivity(0, 1)
+mesh.topology.create_connectivity(1, 0)
+entities = dolfinx.fem.compute_integration_domains(
+    dolfinx.fem.IntegralType.exterior_facet, mesh.topology, vertices
+)
+ds = ufl.Measure("ds", domain=mesh, subdomain_data=[(1, entities)])
+L = f * v * ds(1)
+```
+
+Each ridge or peak is integrated from one of the cells that share it, so without custom integration {py:func}`dolfinx.fem.form` rejects an integrand that is not single-valued there: a discontinuous field, a derivative, cell geometry, or a function on a submesh of the integration mesh (see {py:func}`ufl.algorithms.check_single_valued`).
+With custom integration, a discontinuous field takes its value from the chosen cell.
+To choose the cell, pass the `(cell, local entity)` pairs yourself:
+
+```python
+entities = np.array([[cell_0, local_ridge_0], [cell_1, local_ridge_1]], dtype=np.int32)
+dr = ufl.Measure("dr", domain=mesh, subdomain_data=[(1, entities.ravel())])
+J = g * dr(1)
+```
+
+{py:class}`dolfinx.fem.IntegralType` replaces `vertex` with `peak`.
+In C++, `fem::IntegralType` and `ufcx_integral_type` now order their values by codimension: `ridge` changes from 4 to 3, and `peak` takes the value 4.
+Code that stores or compares these integer values must be updated.
+[#4706](https://github.com/FEniCS/dolfinx/pull/4706).
 
 ### Symmetric tensor interpolation
 
