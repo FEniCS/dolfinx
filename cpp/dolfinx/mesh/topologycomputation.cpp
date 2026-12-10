@@ -304,7 +304,7 @@ graph::AdjacencyList<int> create_adj_list(U& data, std::int32_t size)
 /// @brief Get the ownership of an entity shared over several processes.
 ///
 /// @param processes Set of sharing processes.
-/// @param vertices Global vertex indices of entity.
+/// @param vertices Sorted global vertex indices of entity.
 /// @return Owning rank (process) index.
 template <typename U, typename V>
 int get_ownership(const U& processes, const V& vertices)
@@ -318,10 +318,15 @@ int get_ownership(const U& processes, const V& vertices)
   // only to extract a single index - was the dominant cost of entity
   // ownership determination at scale.
   std::uint64_t h = 0xcbf29ce484222325ULL; // FNV-1a offset basis
-  for (auto v : vertices)
+  auto end = vertices.end();
+  for (auto it = vertices.begin(); it != end;)
   {
-    h ^= static_cast<std::uint64_t>(v);
+    const std::int64_t v = *it++;
+    // Preserve the ownership hash used with 32-bit adjacency entries.
+    h ^= static_cast<std::uint64_t>(static_cast<int>(v));
     h *= 0x100000001b3ULL; // FNV-1a prime
+    while (it != end and *it == v)
+      ++it;
   }
   // Index directly into the (already contiguous/sized) input range,
   // rather than copying it into a fresh vector -- this function is
@@ -576,11 +581,6 @@ get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
                            neighbor_comm);
   }
 
-  // List of (local index, sorted global vertices) pairs received from
-  // other ranks. The list is eventually sorted.
-  std::vector<std::pair<std::int32_t, std::int64_t>>
-      shared_entity_to_global_vertices_data;
-
   // List of (local entity index, global MPI ranks)
   std::vector<std::pair<std::int32_t, int>> shared_entities_data;
 
@@ -617,10 +617,6 @@ get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
           shared_entities_data.push_back({idx, all_ranks[r]});
           shared_entities_data.push_back({idx, mpi_rank});
           recv_index.push_back(idx);
-          std::ranges::transform(
-              entity, std::back_inserter(shared_entity_to_global_vertices_data),
-              [idx](auto v) -> std::pair<std::int32_t, std::int64_t>
-              { return {idx, v}; });
         }
         else
           recv_index.push_back(-1);
@@ -633,10 +629,6 @@ get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
   std::ranges::sort(shared_entities_data);
   const graph::AdjacencyList<int> shared_entities
       = create_adj_list(shared_entities_data, entity_count);
-
-  std::ranges::sort(shared_entity_to_global_vertices_data);
-  const graph::AdjacencyList<int> shared_entities_v
-      = create_adj_list(shared_entity_to_global_vertices_data, entity_count);
 
   timer_li_ex.stop();
   timer_li_ex.flush();
@@ -651,6 +643,9 @@ get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
   {
     // Index non-ghost entities
     std::int32_t c = 0;
+    // The candidate rows are in entity index order, as is this loop.
+    const std::size_t width = num_vertices_per_e + 1;
+    std::span<const std::int64_t> candidates(entity_to_local_idx);
     for (int i = 0; i < entity_count; ++i)
     {
       // Definitely ghost
@@ -666,9 +661,11 @@ get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
       {
         // Shared with another process
         interprocess_entities.push_back(i);
-        auto vertices = shared_entities_v.links(i);
-        assert(!vertices.empty());
-        int owner_rank = get_ownership(shared_ranks, vertices);
+        while (candidates[width - 1] < i)
+          candidates = candidates.subspan(width);
+        assert(candidates[width - 1] == i);
+        int owner_rank
+            = get_ownership(shared_ranks, candidates.first(width - 1));
         if (owner_rank == mpi_rank)
         {
           // Take ownership
