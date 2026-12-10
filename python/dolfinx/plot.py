@@ -72,7 +72,7 @@ def vtk_mesh(
     if entities is None:
         entities = np.arange(msh.topology.index_map(dim).size_local, dtype=np.int32)
 
-    geometry_entities = _cpp.mesh.entities_to_geometry(msh._cpp_object, dim, entities, False)
+    geometry_entities = _cpp.mesh.entities_to_geometry(msh._cpp_object, dim, entities, False, 1)
 
     num_nodes_per_cell = geometry_entities.shape[1]
     map_vtk = np.argsort(_cpp.io.perm_vtk(cell_type, num_nodes_per_cell))

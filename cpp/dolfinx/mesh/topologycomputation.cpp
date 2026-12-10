@@ -18,6 +18,7 @@
 #include <dolfinx/common/Timer.h>
 #include <dolfinx/common/log.h>
 #include <dolfinx/common/sort.h>
+#include <dolfinx/common/threading.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <format>
 #include <functional>
@@ -27,7 +28,6 @@
 #include <numeric>
 #include <span>
 #include <stdexcept>
-#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -811,40 +811,28 @@ compute_entities_by_key_matching(
     int num_entities_per_cell = cell_type_entities[k].size();
     std::size_t num_cells = cells.size() / num_cell_vertices(cell_type);
 
-    std::vector<std::jthread> threads;
-    for (int i = 1; i < num_threads; ++i)
-    {
-      auto [c0, c1] = common::local_range(i, num_cells, num_threads);
-      std::size_t offset
-          = cell_type_offsets[k] * num_vertices_per_entity
-            + c0 * num_vertices_per_entity * num_entities_per_cell;
-      std::size_t count
-          = (c1 - c0) * num_vertices_per_entity * num_entities_per_cell;
-      std::size_t entity_offset
-          = cell_type_offsets[k] + c0 * num_entities_per_cell;
-      auto cells_i = cells.subspan(c0 * num_vertices_per_cell,
-                                   (c1 - c0) * num_vertices_per_cell);
-      threads.emplace_back(
-          build_entity_list, std::span(entity_list.data() + offset, count),
-          entity_offset,
-          std::span<const std::span<std::int32_t>>(entity_list_sorted), cells_i,
-          num_vertices_per_cell, std::cref(e_vertices), entity_type,
-          std::cref(cell_type_entities[k]), std::cref(vertex_index_map));
-    }
-    auto [c0, c1] = common::local_range(0, num_cells, num_threads);
-    std::size_t offset = cell_type_offsets[k] * num_vertices_per_entity
-                         + c0 * num_vertices_per_entity * num_entities_per_cell;
-    std::size_t count
-        = (c1 - c0) * num_vertices_per_entity * num_entities_per_cell;
-    std::size_t entity_offset
-        = cell_type_offsets[k] + c0 * num_entities_per_cell;
-    auto cells_i = cells.subspan(c0 * num_vertices_per_cell,
-                                 (c1 - c0) * num_vertices_per_cell);
-    build_entity_list(
-        std::span(entity_list.data() + offset, count), entity_offset,
-        std::span<const std::span<std::int32_t>>(entity_list_sorted), cells_i,
-        num_vertices_per_cell, std::cref(e_vertices), entity_type,
-        std::cref(cell_type_entities[k]), std::cref(vertex_index_map));
+    common::for_each_range(
+        num_cells, num_threads,
+        [&entity_list, &entity_list_sorted, &cell_type_offsets, &e_vertices,
+         &cell_type_entities, &vertex_index_map, k, num_vertices_per_entity,
+         num_entities_per_cell, num_vertices_per_cell, cells,
+         entity_type](std::int64_t c0, std::int64_t c1)
+        {
+          std::size_t offset
+              = cell_type_offsets[k] * num_vertices_per_entity
+                + c0 * num_vertices_per_entity * num_entities_per_cell;
+          std::size_t count
+              = (c1 - c0) * num_vertices_per_entity * num_entities_per_cell;
+          std::size_t entity_offset
+              = cell_type_offsets[k] + c0 * num_entities_per_cell;
+          std::span<const std::int32_t> cells_i = cells.subspan(
+              c0 * num_vertices_per_cell, (c1 - c0) * num_vertices_per_cell);
+          build_entity_list(
+              std::span(entity_list.data() + offset, count), entity_offset,
+              std::span<const std::span<std::int32_t>>(entity_list_sorted),
+              cells_i, num_vertices_per_cell, e_vertices, entity_type,
+              cell_type_entities[k], vertex_index_map);
+        });
   }
 
   // Start numbering entities

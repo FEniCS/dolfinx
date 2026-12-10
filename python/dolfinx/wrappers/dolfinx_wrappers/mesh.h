@@ -514,13 +514,15 @@ void declare_mesh(nb::module_& m, std::string_view type)
       "entities_to_geometry",
       [](const dolfinx::mesh::Mesh<T>& mesh, int dim,
          nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig> entities,
-         bool permute)
+         bool permute, int num_threads)
       {
         auto [geom_indices, idx_shape] = dolfinx::mesh::entities_to_geometry(
-            mesh, dim, std::span(entities.data(), entities.size()), permute);
+            mesh, dim, std::span(entities.data(), entities.size()), permute,
+            num_threads);
         return as_nbarray(std::move(geom_indices), idx_shape);
       },
-      nb::arg("mesh"), nb::arg("dim"), nb::arg("entities"), nb::arg("permute"));
+      nb::arg("mesh"), nb::arg("dim"), nb::arg("entities"), nb::arg("permute"),
+      nb::arg("num_threads"));
 
   m.def(
       "create_geometry",

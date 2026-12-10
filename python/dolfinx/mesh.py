@@ -1896,7 +1896,11 @@ def create_unit_cube(
 
 
 def entities_to_geometry(
-    msh: Mesh, dim: int, entities: npt.NDArray[np.int32], permute: bool = False
+    msh: Mesh,
+    dim: int,
+    entities: npt.NDArray[np.int32],
+    permute: bool = False,
+    num_threads: int = 1,
 ) -> npt.NDArray[np.int32]:
     """Geometric DOFs associated with the closure of given mesh entities.
 
@@ -1907,12 +1911,13 @@ def entities_to_geometry(
         permute: Permute the DOFs such that they are consistent with the
             orientation of `dim`-dimensional mesh entities. This
             requires `create_cell_permutations` to be called first.
+        num_threads: Number of threads to use. Must be >= 1.
 
     Returns:
         The geometric DOFs associated with the closure of the entities
         in `entities`.
     """
-    return _cpp.mesh.entities_to_geometry(msh._cpp_object, dim, entities, permute)
+    return _cpp.mesh.entities_to_geometry(msh._cpp_object, dim, entities, permute, num_threads)
 
 
 def cell_normals(

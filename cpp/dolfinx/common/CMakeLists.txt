@@ -29,6 +29,7 @@ target_sources(
         math.h
         petsc.h
         sort.h
+        threading.h
         timing.h
         types.h
         utils.h

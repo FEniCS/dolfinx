@@ -20,6 +20,7 @@ from dolfinx.geometry import (
     compute_distances_gjk,
     create_midpoint_tree,
     determine_point_ownership,
+    squared_distance,
 )
 from dolfinx.mesh import (
     CellType,
@@ -374,30 +375,28 @@ def test_compute_closest_entity_3d(dim, dtype) -> None:
 @pytest.mark.parametrize("dim", [1, 2, 3])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_compute_closest_sub_entity(dim, dtype) -> None:
-    """Compute distance from subset of cells in a mesh to a point inside the mesh."""
-    ref_distance = 0.31
-    xc, yc, zc = 0.5, 0.5, 0.5
-    points = np.array([xc + ref_distance, yc, zc], dtype=dtype)
+    """Find a closest entity in a rank-local subset."""
+    xc = 0.5
+    point = np.array([xc + 0.31, 0.5, 0.5], dtype=dtype)
     mesh = create_unit_cube(MPI.COMM_WORLD, 8, 8, 8, dtype=dtype)
     mesh.topology.create_entities(dim)
     left_entities = locate_entities(mesh, dim, lambda x: x[0] <= xc)
     tree = bb_tree(mesh, dim, padding=0.0, entities=left_entities)
     midpoint_tree = create_midpoint_tree(mesh, dim, left_entities)
-    closest_entities = compute_closest_entity(tree, midpoint_tree, mesh, points)
+    closest = compute_closest_entity(tree, midpoint_tree, mesh, point)[0]
 
-    # Find which entity is colliding with known closest point on mesh
-    p_c = np.array([xc, yc, zc], dtype=dtype)
-    colliding_entity_bboxes = compute_collisions_points(tree, p_c)
-
-    # Refine search by checking for actual collision if the entities are
-    # cells
-    if dim == mesh.topology.dim:
-        colliding_cells = compute_colliding_cells(mesh, colliding_entity_bboxes, p_c).array
-        if len(colliding_cells) > 0:
-            assert np.isin(closest_entities[0], colliding_cells)
+    if left_entities.size == 0:
+        assert closest == -1
     else:
-        if len(colliding_entity_bboxes.links(0)) > 0:
-            assert np.isin(closest_entities[0], colliding_entity_bboxes.links(0))
+        chosen = left_entities == closest
+        assert np.any(chosen)
+        # The partition can have several equally close local entities.
+        distances = squared_distance(
+            mesh, dim, left_entities, np.tile(point, (len(left_entities), 1))
+        )
+        np.testing.assert_allclose(
+            distances[chosen][0], distances.min(), rtol=10 * np.finfo(dtype).eps
+        )
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])

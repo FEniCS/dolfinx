@@ -162,6 +162,29 @@ def test_empty_entities_to_geometry(cell_type) -> None:
     assert e_to_g.shape == (0, cell_num_vertices(cell_type))
 
 
+@pytest.mark.parametrize("permute", [False, True])
+@pytest.mark.parametrize("cell_type", [_mesh.CellType.tetrahedron, _mesh.CellType.hexahedron])
+def test_threaded_entities_to_geometry(cell_type, permute) -> None:
+    """Threaded entities_to_geometry matches the single-threaded result."""
+    mesh = _mesh.create_unit_cube(MPI.COMM_WORLD, 3, 2, 4, cell_type=cell_type)
+    tdim = mesh.topology.dim
+    mesh.topology.create_cell_permutations()
+    for dim in range(tdim + 1):
+        mesh.topology.create_connectivity(dim, tdim)
+        mesh.topology.create_connectivity(tdim, dim)
+        imap = mesh.topology.index_map(dim)
+        entities = np.arange(imap.size_local + imap.num_ghosts, dtype=np.int32)
+
+        # Uneven chunks, and more threads than entities
+        for e in (entities, entities[::-1].copy(), entities[:2]):
+            ref = entities_to_geometry(mesh, dim, e, permute)
+            for num_threads in (2, 3, 8):
+                assert np.array_equal(ref, entities_to_geometry(mesh, dim, e, permute, num_threads))
+
+    with pytest.raises(ValueError):
+        entities_to_geometry(mesh, tdim, entities, permute, 0)
+
+
 def mesh_1d(dtype):
     """Create 1D mesh with degenerate cell."""
     mesh1d = create_unit_interval(MPI.COMM_WORLD, 4, dtype=dtype)
