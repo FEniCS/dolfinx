@@ -102,6 +102,7 @@ add_executable(
   common/mpi.cpp
   common/parallel.cpp
   common/sort.cpp
+  common/threading.cpp
   fem/assembly_kernels.cpp
   fem/form.cpp
   fem/functionspace.cpp

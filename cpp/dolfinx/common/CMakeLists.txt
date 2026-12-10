@@ -30,6 +30,7 @@ target_sources(
         parallel.h
         petsc.h
         sort.h
+        threading.h
         timing.h
         types.h
         utils.h

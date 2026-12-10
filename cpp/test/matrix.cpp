@@ -12,6 +12,7 @@
 #include <basix/mdspan.hpp>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
 #include <cmath>
 #include <concepts>
 #include <cstdint>
@@ -372,6 +373,65 @@ void test_matrix()
         std::vector{0});
   A.add(std::vector<decltype(A)::value_type>{2.3}, std::vector{4},
         std::vector{5});
+
+#ifndef NDEBUG
+  CHECK_THROWS_WITH(A.add(std::vector<T>{1},
+                          std::vector<std::int32_t>{A.num_all_rows()},
+                          std::vector<std::int32_t>{0}),
+                    "Local row out of range");
+  CHECK_THROWS_WITH(A.add(std::vector<T>{1}, std::vector<std::int32_t>{-1},
+                          std::vector<std::int32_t>{0}),
+                    "Local row out of range");
+
+  // Non-blocked insertion into a blocked matrix checks the block row,
+  // and a negative row must not be truncated to block row 0
+  {
+    auto map1 = std::make_shared<common::IndexMap>(MPI_COMM_WORLD, 5);
+    la::SparsityPattern p1(MPI_COMM_WORLD, {map1, map1}, {2, 2});
+    p1.insert(std::array<std::int32_t, 5>{0, 1, 2, 3, 4},
+              std::array<std::int32_t, 1>{0});
+    p1.finalize();
+    la::MatrixCSR<T> B(p1);
+    CHECK_THROWS_WITH(B.add(std::vector<T>{1},
+                            std::vector<std::int32_t>{2 * B.num_all_rows()},
+                            std::vector<std::int32_t>{0}),
+                      "Local row out of range");
+    CHECK_THROWS_WITH(B.add(std::vector<T>{1}, std::vector<std::int32_t>{-1},
+                            std::vector<std::int32_t>{0}),
+                      "Local row out of range");
+    CHECK_THROWS_WITH(B.add(std::vector<T>{1}, std::vector<std::int32_t>{0},
+                            std::vector<std::int32_t>{-1}),
+                      "Entry not in sparsity");
+  }
+
+  // A blocked insertion writes rows [row, row + BS0) and columns [col,
+  // col + BS1), so all of them must be in range and in the sparsity, not
+  // just the first. Every row has columns {0, 2}.
+  {
+    auto map1 = std::make_shared<common::IndexMap>(MPI_COMM_WORLD, 5);
+    la::SparsityPattern p1(MPI_COMM_WORLD, {map1, map1}, {1, 1});
+    p1.insert(std::array<std::int32_t, 5>{0, 1, 2, 3, 4},
+              std::array<std::int32_t, 2>{0, 2});
+    p1.finalize();
+    la::MatrixCSR<T> B(p1);
+    const std::vector<T> x{1, 2, 3, 4};
+
+    // Last block row is incomplete: 5 rows is not a multiple of 2
+    CHECK_THROWS_WITH((B.add<2, 2>(x, std::vector<std::int32_t>{2},
+                                   std::vector<std::int32_t>{0})),
+                      "Local row out of range");
+
+    // Column 1 is missing, column 2 follows column 0
+    CHECK_THROWS_WITH((B.add<2, 2>(x, std::vector<std::int32_t>{0},
+                                   std::vector<std::int32_t>{0})),
+                      "Entry not in sparsity");
+
+    // Column 3 is missing, column 2 ends the row
+    CHECK_THROWS_WITH((B.add<2, 2>(x, std::vector<std::int32_t>{0},
+                                   std::vector<std::int32_t>{1})),
+                      "Entry not in sparsity");
+  }
+#endif
 
   const std::vector Adense0 = A.to_dense();
 
