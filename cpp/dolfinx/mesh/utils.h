@@ -22,10 +22,10 @@
 #include <cstdint>
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/common/Timer.h>
-#include <dolfinx/common/local_range.h>
 #include <dolfinx/common/log.h>
 #include <dolfinx/common/math.h>
 #include <dolfinx/common/sort.h>
+#include <dolfinx/common/threading.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <dolfinx/graph/ordering.h>
 #include <dolfinx/graph/partition.h>
@@ -41,7 +41,6 @@
 #include <span>
 #include <stdexcept>
 #include <string_view>
-#include <thread>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -294,7 +293,7 @@ namespace impl
 /// multiple threads.
 ///
 /// `f(xdofs_chunk, out_chunk)` is called once per thread with
-/// non-overlapping chunks. Chunk 0 is computed by the calling thread.
+/// non-overlapping chunks. See common::for_each_range.
 ///
 /// @param[in] xdofs Geometry dofs of each entity, shape `(out.size() /
 /// bs, num_xdofs)`.
@@ -304,28 +303,20 @@ namespace impl
 /// @param[in] num_threads Maximum number of threads to use. Must be
 /// >= 1.
 /// @param[in] f Kernel. Must be safe to call concurrently on
-/// non-overlapping chunks, and must not throw (an exception on a worker
-/// thread calls `std::terminate`).
+/// non-overlapping chunks.
 template <typename T,
           std::invocable<std::span<const std::int32_t>, std::span<T>> F>
 void for_each_chunk(std::span<const std::int32_t> xdofs, std::size_t num_xdofs,
-                    std::span<T> out, std::size_t bs, int num_threads, F f)
+                    std::span<T> out, std::size_t bs, int num_threads,
+                    const F& f)
 {
-  const std::int64_t n = out.size() / bs;
-  num_threads
-      = std::max<std::int64_t>(1, std::min<std::int64_t>(num_threads, n));
-  std::vector<std::jthread> threads;
-  for (int t = num_threads - 1; t >= 0; --t)
-  {
-    auto [e0, e1] = common::local_range(t, n, num_threads);
-    std::span<const std::int32_t> xdofs_t
-        = xdofs.subspan(e0 * num_xdofs, (e1 - e0) * num_xdofs);
-    std::span<T> out_t = out.subspan(e0 * bs, (e1 - e0) * bs);
-    if (t > 0)
-      threads.emplace_back(f, xdofs_t, out_t);
-    else
-      f(xdofs_t, out_t);
-  }
+  common::for_each_range(
+      out.size() / bs, num_threads,
+      [xdofs, num_xdofs, out, bs, &f](std::int64_t e0, std::int64_t e1)
+      {
+        f(xdofs.subspan(e0 * num_xdofs, (e1 - e0) * num_xdofs),
+          out.subspan(e0 * bs, (e1 - e0) * bs));
+      });
 }
 } // namespace impl
 
@@ -357,7 +348,7 @@ std::vector<T> h(const Mesh<T>& mesh, std::span<const std::int32_t> entities,
 
   // Get the geometry dofs for the vertices of each entity
   const auto [vertex_xdofs, xdof_shape]
-      = entities_to_geometry(mesh, dim, entities, false);
+      = entities_to_geometry(mesh, dim, entities, false, num_threads);
 
   // Compute greatest distance between any two nodes of each entity.
   // Takes the sqrt of the greatest squared distance, which is the
@@ -433,7 +424,7 @@ std::vector<T> cell_normals(const Mesh<T>& mesh, int dim,
 
   // Find geometry nodes for topology entities
   const auto [geometry_entities, eshape]
-      = entities_to_geometry(mesh, dim, entities, false);
+      = entities_to_geometry(mesh, dim, entities, false, num_threads);
 
   // Compute normal of each entity: the tangent rotated
   // counter-clockwise for intervals, otherwise the cross product of the
@@ -508,7 +499,7 @@ std::vector<T> compute_midpoints(const Mesh<T>& mesh, int dim,
 
   // Build map from entity -> geometry dof
   const auto [e_to_g, eshape]
-      = entities_to_geometry(mesh, dim, entities, false);
+      = entities_to_geometry(mesh, dim, entities, false, num_threads);
 
   // Compute midpoints of the entities in xdofs
   auto compute_midpoints_chunk
@@ -786,6 +777,7 @@ std::vector<std::int32_t> locate_entities_boundary(const Mesh<T>& mesh, int dim,
 /// @param[in] entities Entity indices (local to process).
 /// @param[in] permute If `true`, permute the DOFs such that they are
 /// consistent with the orientation of `dim`-dimensional mesh entities.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
 /// @return Geometry DOFs associated with the closure of each entity in
 /// `entities` and the shape. The shape is `(num_entities,
 /// num_xdofs_per_entity)` and the storage is row-major. The index
@@ -805,8 +797,11 @@ template <std::floating_point T>
 std::pair<std::vector<std::int32_t>, std::array<std::size_t, 2>>
 entities_to_geometry(const Mesh<T>& mesh, int dim,
                      std::span<const std::int32_t> entities,
-                     bool permute = false)
+                     bool permute = false, int num_threads = 1)
 {
+  if (num_threads < 1)
+    throw std::invalid_argument("num_threads must be >= 1.");
+
   auto topology = mesh.topology();
   assert(topology);
   CellType cell_type = topology->cell_type();
@@ -833,8 +828,7 @@ entities_to_geometry(const Mesh<T>& mesh, int dim,
 
   const fem::ElementDofLayout layout = coord_ele.create_dof_layout();
   const std::size_t num_entity_dofs = layout.entity_closure_dofs(dim, 0).size();
-  std::vector<std::int32_t> entity_xdofs;
-  entity_xdofs.reserve(entities.size() * num_entity_dofs);
+  std::vector<std::int32_t> entity_xdofs(entities.size() * num_entity_dofs);
   std::array<std::size_t, 2> eshape{entities.size(), num_entity_dofs};
 
   // Get the element's closure DOFs
@@ -844,13 +838,21 @@ entities_to_geometry(const Mesh<T>& mesh, int dim,
   // Special case when dim == tdim (cells)
   if (dim == tdim)
   {
-    for (std::int32_t c : entities)
-    {
-      // Extract degrees of freedom
-      auto x_c = md::submdspan(xdofs, c, md::full_extent);
-      for (std::int32_t entity_dof : closure_dofs_all[tdim][0])
-        entity_xdofs.push_back(x_c[entity_dof]);
-    }
+    std::span<const int> cell_dofs = closure_dofs_all[tdim][0];
+    common::for_each_range(
+        entities.size(), num_threads,
+        [&entity_xdofs, entities, xdofs, cell_dofs](std::int64_t i0,
+                                                    std::int64_t i1)
+        {
+          for (std::int64_t i = i0; i < i1; ++i)
+          {
+            auto x_c = md::submdspan(xdofs, entities[i], md::full_extent);
+            std::span<std::int32_t> e_xdofs(
+                entity_xdofs.data() + i * cell_dofs.size(), cell_dofs.size());
+            std::ranges::transform(cell_dofs, e_xdofs.begin(),
+                                   [&x_c](int d) { return x_c[d]; });
+          }
+        });
 
     return {std::move(entity_xdofs), eshape};
   }
@@ -880,42 +882,52 @@ entities_to_geometry(const Mesh<T>& mesh, int dim,
   if (permute)
     cell_info = std::span(mesh.topology()->get_cell_permutation_info());
 
-  // Closure DOF count is the same for every local entity of dimension
-  // `dim` (the one case where it isn't, prism/pyramid facets, is
-  // rejected above), so size once and reuse across entities.
-  std::vector<std::int32_t> closure_dofs(num_entity_dofs);
-  for (std::int32_t e : entities)
+  auto compute_xdofs
+      = [&entity_xdofs, &closure_dofs_all, &e_to_c, &c_to_e, &coord_ele,
+         entities, xdofs, cell_info, cell_type, dim, permute,
+         num_entity_dofs](std::int64_t i0, std::int64_t i1)
   {
-    // Get a cell connected to the entity
-    if (e_to_c->links(e).empty())
-      throw std::runtime_error("No cell incident to entity.");
-    std::int32_t c = e_to_c->links(e).front();
-
-    // Get the local index of the entity
-    std::span<const std::int32_t> cell_entities = c_to_e->links(c);
-    auto it = std::find(cell_entities.begin(), cell_entities.end(), e);
-    assert(it != cell_entities.end());
-    std::size_t local_entity = std::ranges::distance(cell_entities.begin(), it);
-
-    // Cell sub-entities must be permuted so that their local
-    // orientation agrees with their global orientation
-    const std::vector<int>& e_closure_dofs
-        = closure_dofs_all[dim][local_entity];
-    assert(e_closure_dofs.size() == closure_dofs.size());
-    std::ranges::copy(e_closure_dofs, closure_dofs.begin());
-    if (permute)
+    // Closure DOF count is the same for every local entity of dimension
+    // `dim` (prism/pyramid facets, where it isn't, are rejected above)
+    std::vector<std::int32_t> closure_dofs(num_entity_dofs);
+    for (std::int64_t i = i0; i < i1; ++i)
     {
-      mesh::CellType entity_type
-          = mesh::cell_entity_type(cell_type, dim, local_entity);
-      coord_ele.permute_subentity_closure(closure_dofs, cell_info[c],
-                                          entity_type, local_entity);
-    }
+      // Get a cell connected to the entity
+      std::int32_t e = entities[i];
+      if (e_to_c->links(e).empty())
+        throw std::runtime_error("No cell incident to entity.");
+      std::int32_t c = e_to_c->links(e).front();
 
-    // Extract degrees of freedom
-    auto x_c = md::submdspan(xdofs, c, md::full_extent);
-    for (std::int32_t entity_dof : closure_dofs)
-      entity_xdofs.push_back(x_c[entity_dof]);
-  }
+      // Get the local index of the entity
+      std::span<const std::int32_t> cell_entities = c_to_e->links(c);
+      auto it = std::ranges::find(cell_entities, e);
+      assert(it != cell_entities.end());
+      std::size_t local_entity
+          = std::ranges::distance(cell_entities.begin(), it);
+
+      // Cell sub-entities must be permuted so that their local
+      // orientation agrees with their global orientation
+      const std::vector<int>& e_closure_dofs
+          = closure_dofs_all[dim][local_entity];
+      assert(e_closure_dofs.size() == closure_dofs.size());
+      std::ranges::copy(e_closure_dofs, closure_dofs.begin());
+      if (permute)
+      {
+        mesh::CellType entity_type
+            = mesh::cell_entity_type(cell_type, dim, local_entity);
+        coord_ele.permute_subentity_closure(closure_dofs, cell_info[c],
+                                            entity_type, local_entity);
+      }
+
+      // Extract degrees of freedom
+      auto x_c = md::submdspan(xdofs, c, md::full_extent);
+      std::span<std::int32_t> e_xdofs(entity_xdofs.data() + i * num_entity_dofs,
+                                      num_entity_dofs);
+      std::ranges::transform(closure_dofs, e_xdofs.begin(),
+                             [&x_c](std::int32_t d) { return x_c[d]; });
+    }
+  };
+  common::for_each_range(entities.size(), num_threads, compute_xdofs);
 
   return {std::move(entity_xdofs), eshape};
 }
