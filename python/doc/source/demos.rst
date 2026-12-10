@@ -20,8 +20,6 @@ Getting started
 
 * :doc:`demos/demo_poisson` -- the recommended starting point: solve the
   Poisson equation with mixed Dirichlet/Neumann boundary conditions.
-* :doc:`demos/demo_helmholtz` -- solve the Helmholtz equation with both
-  real-valued and complex-valued formulations.
 * :doc:`demos/demo_biharmonic` -- solve the biharmonic equation using an
   interior penalty discontinuous Galerkin method.
 
@@ -79,6 +77,8 @@ Time-dependent and nonlinear problems
 
 * :doc:`demos/demo_cahn-hilliard` -- solve the time-dependent, nonlinear
   Cahn-Hilliard equation with a Newton solver.
+* :doc:`demos/demo_cahn-hilliard-block` -- solve the same equation with
+  a Schur complement block preconditioner, driving PETSc's ``SNES`` directly.
 * :doc:`demos/demo_snap-through` -- trace the snap-through buckling of a
   hyperelastic arch past a limit point, using PETSc's ``SNESNEWTONAL``
   arc-length continuation solver.
@@ -101,6 +101,10 @@ Linear solvers, preconditioners and matrix-free methods
 * :doc:`demos/demo_mixed-poisson` -- see *Mixed and hybridised
   formulations*: a block-preconditioned solver, including a Hypre AMS
   preconditioner for :math:`H(\mathrm{div})`.
+* :doc:`demos/demo_cahn-hilliard-block` -- see *Time-dependent and
+  nonlinear problems*: a Schur complement block preconditioner for the
+  Cahn-Hilliard equation, with a user-supplied PETSc Python
+  preconditioner.
 * :doc:`demos/demo_dd-solvers` -- solve the Poisson, linearised
   elasticity and curl-curl equations with BDDC and PCHPDDM domain
   decomposition preconditioners, using PETSc's unassembled ``MATIS``
@@ -139,6 +143,18 @@ Mesh generation, partitioning and parallel data
   boundary of a Gmsh volume mesh as a submesh.
 * :doc:`demos/demo_mobius` -- see *Problems on manifolds*: build a
   non-orientable higher-order surface mesh by hand.
+* :doc:`demos/demo_helmholtz` -- see *Acoustics and wave scattering*:
+  build an exterior scattering domain with Gmsh from Boolean geometry,
+  using a mesh size field and curved cells.
+
+
+Acoustics and wave scattering
+-----------------------------
+
+* :doc:`demos/demo_helmholtz` -- solve the Helmholtz equation for the
+  sound scattered by rigid obstacles, with a complex-valued formulation
+  and an approximate radiation condition on the truncated domain, and
+  verify it against a series solution (requires Gmsh).
 
 
 Electromagnetics
@@ -172,7 +188,6 @@ PETSc scalars.
    :caption: Getting started
 
    demos/demo_poisson.md
-   demos/demo_helmholtz.md
    demos/demo_biharmonic.md
 
 .. toctree::
@@ -205,6 +220,7 @@ PETSc scalars.
    :caption: Time-dependent and nonlinear problems
 
    demos/demo_cahn-hilliard.md
+   demos/demo_cahn-hilliard-block.md
    demos/demo_snap-through.md
 
 .. toctree::
@@ -236,6 +252,13 @@ PETSc scalars.
    demos/demo_partition.md
    demos/demo_comm-pattern.md
    demos/demo_mixed-topology.md
+
+.. toctree::
+   :hidden:
+   :maxdepth: 1
+   :caption: Acoustics and wave scattering
+
+   demos/demo_helmholtz.md
 
 .. toctree::
    :hidden:
