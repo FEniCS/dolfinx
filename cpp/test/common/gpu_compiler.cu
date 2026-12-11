@@ -56,6 +56,9 @@ template class mesh::MeshTags<std::int32_t>;
 // Check that MatrixCSR and Vector compile with thrust::device_vector as
 // storage. No object is constructed or run; explicit instantiation forces
 // every non-template member to be compiled by the GPU compiler.
+// guarded by __has_include because rocThrust is not installed in the HIP
+// CI environment; the test is active wherever thrust is available (CUDA).
+#if __has_include(<thrust/device_vector.h>)
 #include <thrust/device_vector.h>
 template class la::Vector<float, thrust::device_vector<float>,
                            thrust::device_vector<std::int32_t>>;
@@ -69,6 +72,7 @@ template class la::MatrixCSR<double,
                               thrust::device_vector<double>,
                               thrust::device_vector<std::int32_t>,
                               thrust::device_vector<std::int64_t>>;
+#endif
 
 namespace dolfinx_test
 {
