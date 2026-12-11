@@ -895,25 +895,45 @@ mesh::build_local_dual_graph(
 
   common::Timer timer5("Compute local part of mesh dual graph: 5");
 
-  std::vector<std::int32_t> num_links(cell_offsets.back(), 0);
-  for (auto [a, b] : edges_t | std::views::join)
-  {
-    ++num_links[a];
-    ++num_links[b];
-  }
-
-  std::vector<std::int32_t> offsets(num_links.size() + 1, 0);
-  std::partial_sum(num_links.cbegin(), num_links.cend(),
+  // Each thread owns a range of cells and scans every edge in order,
+  // so each row keeps the order a serial pass gives.
+  const std::int32_t num_cells = cell_offsets.back();
+  std::vector<std::int32_t> offsets(num_cells + 1, 0);
+  common::for_each_range(num_cells, num_threads,
+                         [&edges_t, &offsets](std::int64_t n0, std::int64_t n1)
+                         {
+                           // Unsigned difference is out of range for cells
+                           // below n0 too
+                           const std::uint32_t n = n1 - n0;
+                           std::span<std::int32_t> count(
+                               offsets.data() + n0 + 1, n);
+                           for (auto [a, b] : edges_t | std::views::join)
+                           {
+                             if (std::uint32_t i = a - n0; i < n)
+                               ++count[i];
+                             if (std::uint32_t i = b - n0; i < n)
+                               ++count[i];
+                           }
+                         });
+  std::partial_sum(std::next(offsets.begin()), offsets.end(),
                    std::next(offsets.begin()));
+
   std::vector<std::int32_t> data(offsets.back());
-  {
-    std::vector<std::int32_t> pos = offsets;
-    for (auto [a, b] : edges_t | std::views::join)
-    {
-      data[pos[a]++] = b;
-      data[pos[b]++] = a;
-    }
-  }
+  common::for_each_range(
+      num_cells, num_threads,
+      [&edges_t, &offsets, &data](std::int64_t n0, std::int64_t n1)
+      {
+        const std::uint32_t n = n1 - n0;
+        std::vector<std::int32_t> pos(std::next(offsets.begin(), n0),
+                                      std::next(offsets.begin(), n1));
+        for (auto [a, b] : edges_t | std::views::join)
+        {
+          if (std::uint32_t i = a - n0; i < n)
+            data[pos[i]++] = b;
+          if (std::uint32_t i = b - n0; i < n)
+            data[pos[i]++] = a;
+        }
+      });
 
   timer5.stop();
   timer5.flush();
