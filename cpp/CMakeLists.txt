@@ -13,7 +13,7 @@ endif()
 # Set project name and version number
 project(
   DOLFINX
-  VERSION "0.12.0.0"
+  VERSION "0.13.0.0"
   DESCRIPTION
     "The finite element problem solving environment of the FEniCS Project"
   HOMEPAGE_URL "https://fenicsproject.org"
@@ -398,7 +398,7 @@ if(DOLFINX_BASIX_PYTHON)
   endif()
 endif()
 
-find_package(Basix 0.12 REQUIRED CONFIG)
+find_package(Basix 0.13 REQUIRED CONFIG)
 set_package_properties(
   basix
   PROPERTIES

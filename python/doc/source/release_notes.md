@@ -1,5 +1,7 @@
 # Release notes
 
+## v0.13.0 (draft)
+
 ## v0.12.0
 
 Since v0.11.0, we have merged 360 pull requests into DOLFINx, with contributions from 17 people.

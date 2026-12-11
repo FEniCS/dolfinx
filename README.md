@@ -145,7 +145,7 @@ Linux (x86_64 and aarch64):
 ```shell
 python3 -m venv fenicsx-env
 source fenicsx-env/bin/activate
-pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ "fenics-dolfinx>=0.12.0.dev0" mpich
+pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ "fenics-dolfinx>=0.13.0.dev0" mpich
 ```
 
 The Linux wheels need glibc 2.34 or later, e.g. RHEL 9 or Ubuntu 22.04. Check
@@ -156,7 +156,7 @@ macOS (Apple silicon and Intel), with the Xcode Command Line Tools:
 ```shell
 python3 -m venv fenicsx-env
 source fenicsx-env/bin/activate
-pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ "fenics-dolfinx>=0.12.0.dev0" openmpi
+pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ "fenics-dolfinx>=0.13.0.dev0" openmpi
 ```
 
 The macOS wheels need macOS 15 or later. Check with `sw_vers -productVersion`.
@@ -176,7 +176,7 @@ Then in a new PowerShell:
 py -3 -m venv fenicsx-env
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned -Force
 fenicsx-env\Scripts\Activate.ps1
-pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ "fenics-dolfinx>=0.12.0.dev0" impi-rt
+pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ "fenics-dolfinx>=0.13.0.dev0" impi-rt
 # Put mpiexec from impi-rt on the PATH, in each new session
 $env:Path = "$env:VIRTUAL_ENV\Library\bin;$env:Path"
 ```
