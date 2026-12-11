@@ -53,6 +53,8 @@ auto* data_ptr(Container& c)
     return p.get();
 }
 
+/// @brief Get a raw pointer to container data (const overload).
+/// @see data_ptr(Container&)
 template <typename Container>
 auto* data_ptr(const Container& c)
 {
