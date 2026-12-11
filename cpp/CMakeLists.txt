@@ -542,7 +542,7 @@ endif()
 if(_DOLFINX_USE_SUPERLU_DIST)
   # PETSc may have installed SuperLU_DIST in its prefix.
   dolfinx_prepend_pkgconfig_path(PETSC_DIR)
-  find_package(SuperLU_DIST 9.3.2 ${_REQUIRE_SUPERLU_DIST_KEYWORD} MODULE)
+  find_package(SuperLU_DIST 9.4.0 ${_REQUIRE_SUPERLU_DIST_KEYWORD} MODULE)
 endif()
 
 # ------------------------------------------------------------------------------
