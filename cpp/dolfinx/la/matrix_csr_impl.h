@@ -53,6 +53,16 @@ auto* data_ptr(Container& c)
     return p.get();
 }
 
+template <typename Container>
+auto* data_ptr(const Container& c)
+{
+  auto p = c.data();
+  if constexpr (std::is_pointer_v<decltype(p)>)
+    return p;
+  else
+    return p.get();
+}
+
 /// Concept for a block size argument: a run-time integral value or a
 /// compile-time `std::integral_constant<U, N>` for some integral type
 /// `U`.

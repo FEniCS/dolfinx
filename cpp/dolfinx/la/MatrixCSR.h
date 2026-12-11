@@ -996,11 +996,15 @@ void MatrixCSR<Scalar, V, W, X>::mult(la::Vector<Scalar>& x,
   x.scatter_fwd_begin();
 
   std::int32_t nrowslocal = num_owned_rows();
-  std::span<const std::int64_t> Arow_ptr(row_ptr().data(), nrowslocal + 1);
-  std::span<const std::int32_t> Acols(cols().data(), Arow_ptr[nrowslocal]);
-  std::span<const std::int64_t> Aoff_diag_offset(off_diag_offset().data(),
-                                                 nrowslocal);
-  std::span<const Scalar> Avalues(values().data(),
+  // impl::data_ptr converts a fancy pointer (e.g. thrust::device_ptr)
+  // to a raw pointer, as required by std::span's constructor.
+  std::span<const std::int64_t> Arow_ptr(impl::data_ptr(row_ptr()),
+                                         nrowslocal + 1);
+  std::span<const std::int32_t> Acols(impl::data_ptr(cols()),
+                                      Arow_ptr[nrowslocal]);
+  std::span<const std::int64_t> Aoff_diag_offset(
+      impl::data_ptr(off_diag_offset()), nrowslocal);
+  std::span<const Scalar> Avalues(impl::data_ptr(values()),
                                   Arow_ptr[nrowslocal] * _bs[0] * _bs[1]);
 
   std::span<const Scalar> _x = x.array();
@@ -1066,11 +1070,15 @@ void MatrixCSR<Scalar, V, W, X>::multT(la::Vector<Scalar>& x,
                                        la::Vector<Scalar>& y) const
 {
   std::int32_t nrowslocal = num_owned_rows();
-  std::span<const std::int64_t> Arow_ptr(row_ptr().data(), nrowslocal + 1);
-  std::span<const std::int32_t> Acols(cols().data(), Arow_ptr[nrowslocal]);
-  std::span<const std::int64_t> Aoff_diag_offset(off_diag_offset().data(),
-                                                 nrowslocal);
-  std::span<const Scalar> Avalues(values().data(),
+  // impl::data_ptr converts a fancy pointer (e.g. thrust::device_ptr)
+  // to a raw pointer, as required by std::span's constructor.
+  std::span<const std::int64_t> Arow_ptr(impl::data_ptr(row_ptr()),
+                                         nrowslocal + 1);
+  std::span<const std::int32_t> Acols(impl::data_ptr(cols()),
+                                      Arow_ptr[nrowslocal]);
+  std::span<const std::int64_t> Aoff_diag_offset(
+      impl::data_ptr(off_diag_offset()), nrowslocal);
+  std::span<const Scalar> Avalues(impl::data_ptr(values()),
                                   Arow_ptr[nrowslocal] * _bs[0] * _bs[1]);
 
   std::span<const Scalar> _x = x.array();
