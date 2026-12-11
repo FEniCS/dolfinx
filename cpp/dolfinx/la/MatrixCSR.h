@@ -427,11 +427,15 @@ public:
     std::adjacent_difference(std::next(_val_recv_disp.begin()),
                              _val_recv_disp.end(), val_recv_count.begin());
 
+    // impl::data_ptr extracts a raw pointer from container::data(),
+    // handling both host (std::vector) and device containers
+    // (thrust::device_vector, whose data() returns a fancy pointer).
     int status = MPI_Ineighbor_alltoallv(
-        _ghost_value_data.data(), val_send_count.data(), _val_send_disp.data(),
-        dolfinx::MPI::mpi_t<value_type>, _ghost_value_data_in.data(),
-        val_recv_count.data(), _val_recv_disp.data(),
-        dolfinx::MPI::mpi_t<value_type>, _comm.comm(), &_request.request());
+        impl::data_ptr(_ghost_value_data), val_send_count.data(),
+        _val_send_disp.data(), dolfinx::MPI::mpi_t<value_type>,
+        impl::data_ptr(_ghost_value_data_in), val_recv_count.data(),
+        _val_recv_disp.data(), dolfinx::MPI::mpi_t<value_type>, _comm.comm(),
+        &_request.request());
     dolfinx::MPI::check_error(_comm.comm(), status);
   }
 

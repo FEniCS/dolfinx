@@ -35,6 +35,24 @@ struct is_integral_constant<std::integral_constant<U, N>> : std::true_type
 };
 /// @endcond
 
+/// @brief Get a raw pointer to container data.
+///
+/// Host containers (e.g. `std::vector`) return a raw pointer from
+/// `data()` directly. Device containers (e.g.
+/// `thrust::device_vector`) return a fancy pointer such as
+/// `thrust::device_ptr<T>`; calling `.get()` extracts the underlying
+/// raw pointer, which CUDA-aware MPI can pass to C APIs that require
+/// `void*`.
+template <typename Container>
+auto* data_ptr(Container& c)
+{
+  auto p = c.data();
+  if constexpr (std::is_pointer_v<decltype(p)>)
+    return p;
+  else
+    return p.get();
+}
+
 /// Concept for a block size argument: a run-time integral value or a
 /// compile-time `std::integral_constant<U, N>` for some integral type
 /// `U`.
