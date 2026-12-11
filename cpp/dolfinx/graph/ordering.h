@@ -39,6 +39,21 @@ namespace dolfinx::graph
 std::vector<std::int32_t>
 reorder_rcm(const graph::AdjacencyList<std::int32_t>& graph);
 
+/// @brief Compute ::reorder_rcm using threads.
+///
+/// The breadth-first level structures are built level by level, with
+/// each level split between threads. The reordering is the same as
+/// ::reorder_rcm returns. Fewer than three threads use the serial
+/// algorithm, which is faster there.
+///
+/// @param[in] graph The graph to compute a re-ordering for.
+/// @param[in] num_threads Number of threads. Must be >= 1.
+/// @return Reordering array `map`, where `map[i]` is the new index of
+/// node `i`.
+std::vector<std::int32_t>
+reorder_rcm_threaded(const graph::AdjacencyList<std::int32_t>& graph,
+                     int num_threads);
+
 /// @brief Signature of functions that reorder the nodes of a graph.
 using reorder_graph_fn = std::function<std::vector<std::int32_t>(
     const graph::AdjacencyList<std::int32_t>&)>;
