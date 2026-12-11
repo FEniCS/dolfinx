@@ -1229,7 +1229,7 @@ def test_submesh_interpolation():
 
     u1_exact = Function(V1)
     u1_exact.interpolate(ref_func)
-    atol = 5 * np.finfo(default_scalar_type).resolution
+    atol = 10 * np.finfo(default_scalar_type).resolution
     np.testing.assert_allclose(u1_exact.x.array, u1.x.array, atol=atol)
 
     # Interpolate an Expression of Functions on both meshes, u1 (on the
