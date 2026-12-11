@@ -898,74 +898,90 @@ mesh::build_local_dual_graph(
   // Split cells into ranges as common::for_each_range does. Bucket the
   // edges of each chunk by the ranges of their cells, then let each
   // range read its buckets in chunk order, so each row keeps the order
-  // a serial pass over the edges gives.
+  // a serial pass over the edges gives. A single range reads the edges
+  // directly.
   const std::int32_t num_cells = cell_offsets.back();
   const int num_ranges = std::clamp(num_threads, 1, std::max(num_cells, 1));
-  std::vector<std::vector<std::vector<std::int32_t>>> buckets(
-      edges_t.size(), std::vector<std::vector<std::int32_t>>(num_ranges));
-  common::for_each_range(
-      edges_t.size(), num_threads,
-      [&edges_t, &buckets, num_ranges, num_cells](std::size_t k0,
-                                                  std::size_t k1)
-      {
-        for (std::size_t k = k0; k < k1; ++k)
+  std::vector<std::vector<std::vector<std::int32_t>>> buckets;
+  if (num_ranges > 1)
+  {
+    buckets.resize(edges_t.size(),
+                   std::vector<std::vector<std::int32_t>>(num_ranges));
+    common::for_each_range(
+        edges_t.size(), num_threads,
+        [&edges_t, &buckets, num_ranges, num_cells](std::size_t k0,
+                                                    std::size_t k1)
         {
-          for (std::size_t e = 0; e < edges_t[k].size(); ++e)
+          for (std::size_t k = k0; k < k1; ++k)
           {
-            auto [a, b] = edges_t[k][e];
-            int ra = dolfinx::MPI::index_owner(num_ranges, a, num_cells);
-            int rb = dolfinx::MPI::index_owner(num_ranges, b, num_cells);
-            buckets[k][ra].push_back(e);
-            if (rb != ra)
-              buckets[k][rb].push_back(e);
+            for (std::size_t e = 0; e < edges_t[k].size(); ++e)
+            {
+              auto [a, b] = edges_t[k][e];
+              int ra = dolfinx::MPI::index_owner(num_ranges, a, num_cells);
+              int rb = dolfinx::MPI::index_owner(num_ranges, b, num_cells);
+              buckets[k][ra].push_back(e);
+              if (rb != ra)
+                buckets[k][rb].push_back(e);
+            }
           }
-        }
-      });
+        });
+  }
+
+  // Apply f(a, b) to the edges with a cell in range r, in serial order
+  auto for_each_edge = [&edges_t, &buckets](int r, auto&& f)
+  {
+    for (std::size_t k = 0; k < edges_t.size(); ++k)
+    {
+      if (buckets.empty())
+      {
+        for (auto [a, b] : edges_t[k])
+          f(a, b);
+      }
+      else
+      {
+        for (std::int32_t e : buckets[k][r])
+          f(edges_t[k][e][0], edges_t[k][e][1]);
+      }
+    }
+  };
 
   std::vector<std::int32_t> offsets(num_cells + 1, 0);
   common::for_each_range(
       num_cells, num_ranges,
-      [&edges_t, &buckets, &offsets](int r, std::int64_t n0, std::int64_t n1)
+      [&for_each_edge, &offsets](int r, std::int64_t n0, std::int64_t n1)
       {
         // Unsigned difference is out of range for cells below n0 too
         const std::uint32_t n = n1 - n0;
         std::span<std::int32_t> count(offsets.data() + n0 + 1, n);
-        for (std::size_t k = 0; k < edges_t.size(); ++k)
-        {
-          for (std::int32_t e : buckets[k][r])
-          {
-            auto [a, b] = edges_t[k][e];
-            if (std::uint32_t i = a - n0; i < n)
-              ++count[i];
-            if (std::uint32_t i = b - n0; i < n)
-              ++count[i];
-          }
-        }
+        for_each_edge(r,
+                      [count, n0, n](std::int32_t a, std::int32_t b)
+                      {
+                        if (std::uint32_t i = a - n0; i < n)
+                          ++count[i];
+                        if (std::uint32_t i = b - n0; i < n)
+                          ++count[i];
+                      });
       });
   std::partial_sum(std::next(offsets.begin()), offsets.end(),
                    std::next(offsets.begin()));
 
   std::vector<std::int32_t> data(offsets.back());
-  common::for_each_range(num_cells, num_ranges,
-                         [&edges_t, &buckets, &offsets,
-                          &data](int r, std::int64_t n0, std::int64_t n1)
-                         {
-                           const std::uint32_t n = n1 - n0;
-                           std::vector<std::int32_t> pos(
-                               std::next(offsets.begin(), n0),
-                               std::next(offsets.begin(), n1));
-                           for (std::size_t k = 0; k < edges_t.size(); ++k)
-                           {
-                             for (std::int32_t e : buckets[k][r])
-                             {
-                               auto [a, b] = edges_t[k][e];
-                               if (std::uint32_t i = a - n0; i < n)
-                                 data[pos[i]++] = b;
-                               if (std::uint32_t i = b - n0; i < n)
-                                 data[pos[i]++] = a;
-                             }
-                           }
-                         });
+  common::for_each_range(
+      num_cells, num_ranges,
+      [&for_each_edge, &offsets, &data](int r, std::int64_t n0, std::int64_t n1)
+      {
+        const std::uint32_t n = n1 - n0;
+        std::vector<std::int32_t> pos(std::next(offsets.begin(), n0),
+                                      std::next(offsets.begin(), n1));
+        for_each_edge(r,
+                      [&data, &pos, n0, n](std::int32_t a, std::int32_t b)
+                      {
+                        if (std::uint32_t i = a - n0; i < n)
+                          data[pos[i]++] = b;
+                        if (std::uint32_t i = b - n0; i < n)
+                          data[pos[i]++] = a;
+                      });
+      });
 
   timer5.stop();
   timer5.flush();
