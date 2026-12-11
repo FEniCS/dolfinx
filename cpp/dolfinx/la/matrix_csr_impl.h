@@ -53,8 +53,11 @@ template <typename V, std::integral T>
 std::size_t csr_position(const V& cols, std::size_t begin, std::size_t end,
                          T col)
 {
-  const auto* c = cols.data();
-  const auto* it = std::ranges::lower_bound(c + begin, c + end, col);
+  // Use iterators (not raw pointers): works for both host containers
+  // (std::vector) and GPU containers (thrust::device_vector, whose .data()
+  // returns a device_ptr rather than a raw pointer).
+  auto c = cols.begin();
+  auto it = std::ranges::lower_bound(c + begin, c + end, col);
   if (it == c + end or *it != col)
     return end;
   return it - c;
