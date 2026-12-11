@@ -199,11 +199,14 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: wheel-driver
-          sparse-checkout: .github/wheels
+          sparse-checkout: |
+            .github/wheels
+            cpp/cmake/vcpkg-overlay/superlu-dist
 
       - name: Prepare sources for wheels
         shell: bash
         run: |
+          cp wheel-driver/cpp/cmake/vcpkg-overlay/superlu-dist/{vcpkg.json,portfile.cmake} dolfinx/cpp/cmake/vcpkg-overlay/superlu-dist/
           python wheel-driver/.github/wheels/wheels-modify-source.py \
             ${{ env.BUILD_STACK == 'true' && '--build-stack' || '' }}
           git -C dolfinx diff python/pyproject.toml python/dolfinx/__init__.py
