@@ -53,6 +53,23 @@ DOLFINX_TEST_INSTANTIATE(double)
 #undef DOLFINX_TEST_INSTANTIATE
 template class mesh::MeshTags<std::int32_t>;
 
+// Check that MatrixCSR and Vector compile with thrust::device_vector as
+// storage. No object is constructed or run; explicit instantiation forces
+// every non-template member to be compiled by the GPU compiler.
+#include <thrust/device_vector.h>
+template class la::Vector<float, thrust::device_vector<float>,
+                           thrust::device_vector<std::int32_t>>;
+template class la::Vector<double, thrust::device_vector<double>,
+                           thrust::device_vector<std::int32_t>>;
+template class la::MatrixCSR<float,
+                              thrust::device_vector<float>,
+                              thrust::device_vector<std::int32_t>,
+                              thrust::device_vector<std::int64_t>>;
+template class la::MatrixCSR<double,
+                              thrust::device_vector<double>,
+                              thrust::device_vector<std::int32_t>,
+                              thrust::device_vector<std::int64_t>>;
+
 namespace dolfinx_test
 {
 // Device code, so the headers also pass the device front end. External
