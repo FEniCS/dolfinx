@@ -15,7 +15,7 @@
 # python/pyproject.toml is copied in below.
 #
 
-ARG GMSH_VERSION=4_15_2
+ARG GMSH_VERSION=4.15.2
 ARG KAHIP_VERSION=3.25
 ARG OCCT_VERSION=7_9_3
 ARG PETSC_VERSION=3.26.1
@@ -169,7 +169,9 @@ RUN git clone -b V${OCCT_VERSION} --single-branch --depth 1 https://github.com/O
 
 # Install GMSH. The FLTK GUI costs ~70 MiB and is kept so gmsh.fltk.run()
 # works against a forwarded X11 display.
-RUN git clone -b gmsh_${GMSH_VERSION} --single-branch --depth 1 https://gitlab.onelab.info/gmsh/gmsh.git && \
+RUN wget -O gmsh.tgz "https://distfiles.macports.org/gmsh/gmsh-${GMSH_VERSION}-source.tgz" && \
+    echo "be3f66f225d27ba9fa014f07e83169285da8a051b0e8ab7103d88066b39bdd3e  gmsh.tgz" | sha256sum -c - && \
+    mkdir gmsh && tar -xzf gmsh.tgz --strip-components=1 -C gmsh && \
     cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_BUILD_DYNAMIC=1 -DENABLE_OCC_CAF=1 -DENABLE_OPENMP=1 -DENABLE_FLTK=1 -B build-dir -S gmsh && \
     cmake --build build-dir && \
     cmake --install build-dir && \
