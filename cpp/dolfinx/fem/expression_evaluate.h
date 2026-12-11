@@ -268,10 +268,13 @@ void tabulate_expression(std::span<T> values, const fem::Expression<T, U>& e,
 /// @param[in] e0 Expression to be interpolated from.
 /// @param[in] cells0 Cell indices associated with the mesh of `e0` that
 /// will be interpolated from, used if `e0` has Function coefficients.
-/// If no mesh can be associated with `e0` then the mesh of `u1` is
-/// used. If `cells1[i]` is the index of a cell in the mesh associated
-/// with `u1`, then `cells0[i]` is the index of the *same* cell but in
-/// the mesh associated with `e0`.
+/// The mesh of `e0` is the mesh of its Function coefficients. If no
+/// mesh can be associated with `e0`, or if its Function coefficients
+/// are on different meshes, then the mesh of `u1` is used, and the
+/// entity maps of `e0` map its cells to the cells of the coefficients.
+/// If `cells1[i]` is the index of a cell in the mesh associated with
+/// `u1`, then `cells0[i]` is the index of the *same* cell but in the
+/// mesh associated with `e0`.
 ///
 /// @note If `u1` is in a symmetric rank-2 tensor space, `e0` has the
 /// value size of the full `(d, d)` tensor. The input should be symmetric.
@@ -284,7 +287,13 @@ template <dolfinx::scalar T, std::floating_point U>
 void interpolate(Function<T, U>& u1, mesh::CellRange auto&& cells1,
                  const Expression<T, U>& e0, mesh::CellRange auto&& cells0)
 {
-  // Extract mesh
+  auto V1 = u1.function_space();
+  assert(V1);
+  assert(V1->mesh());
+
+  // Extract mesh. If the Expression has no Function coefficients, or
+  // coefficients on different meshes, take the mesh from `u1`. The
+  // entity maps of the Expression then reach the other meshes.
   const mesh::Mesh<U>* mesh0 = nullptr;
   for (auto& c : e0.coefficients())
   {
@@ -295,15 +304,10 @@ void interpolate(Function<T, U>& u1, mesh::CellRange auto&& cells1,
       mesh0 = mesh;
     else if (mesh != mesh0)
     {
-      throw std::invalid_argument(
-          "Expression coefficient Functions have different meshes.");
+      mesh0 = V1->mesh().get();
+      break;
     }
   }
-
-  // If Expression has no Function coefficients take mesh from `u1`.
-  auto V1 = u1.function_space();
-  assert(V1);
-  assert(V1->mesh());
   if (!mesh0)
     mesh0 = V1->mesh().get();
 
@@ -397,8 +401,9 @@ void interpolate(Function<T, U>& u1, const Expression<T, U>& e0,
 /// FiniteElement::interpolation_points for the element of `u1`.
 /// @param[in] e0 Expression to be interpolated from.
 ///
-/// @pre If a mesh is associated with the Function coefficients of `e0`,
-/// it must be the same as the mesh::Mesh associated with `u1`.
+/// @pre If the Function coefficients of `e0` share a mesh, it must be
+/// the same as the mesh::Mesh associated with `u1`. Coefficients on
+/// different meshes are reached through the entity maps of `e0`.
 template <dolfinx::scalar T, std::floating_point U>
 void interpolate(Function<T, U>& u1, const Expression<T, U>& e0)
 {
