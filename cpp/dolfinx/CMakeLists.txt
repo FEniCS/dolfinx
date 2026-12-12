@@ -302,7 +302,7 @@ block(
     list(APPEND PKG_REQUIRES ${SLEPC_MODULE_NAME})
   endif()
   if(SuperLU_DIST_FOUND)
-    list(APPEND PKG_REQUIRES "superlu_dist >= 9.3.2")
+    list(APPEND PKG_REQUIRES "superlu_dist >= 9.4.0")
   endif()
 
   list(JOIN PKG_REQUIRES " " PKG_REQUIRES)
