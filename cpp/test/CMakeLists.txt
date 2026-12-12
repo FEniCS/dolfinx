@@ -171,6 +171,7 @@ if(_gpu_language)
         COMPILE_OPTIONS "-fclang-abi-compat=17"
     )
   endif()
+  # cuda_std_23 needs CMake >= 4.4 with nvcc
   string(TOLOWER "${_gpu_language}" _gpu_lang)
   target_compile_features(unittests PRIVATE ${_gpu_lang}_std_23)
   set_target_properties(unittests PROPERTIES ${_gpu_language}_EXTENSIONS OFF)
