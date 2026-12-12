@@ -136,16 +136,17 @@ of tags, including versioned images, see
 
 #### pip (beta)
 
-Beta binary wheels of `main` are built twice a week and available from
-[Test PyPI](https://test.pypi.org/) for Python 3.12+. They are built without
-PETSc and with SuperLU_DIST for sparse direct solves.
+To install the latest stable DOLFINx wheel, use Python 3.12 or later and
+the MPI package shown for your platform. The commands below use the DOLFINx
+wheel listing on TestPyPI and install dependencies from PyPI. The wheels
+include SuperLU_DIST for sparse direct solves and are built without PETSc.
 
 Linux (x86_64 and aarch64):
 
 ```shell
 python3 -m venv fenicsx-env
 source fenicsx-env/bin/activate
-pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ "fenics-dolfinx>=0.12.0.dev0" mpich
+python -m pip install --find-links https://test.pypi.org/simple/fenics-dolfinx/ fenics-dolfinx mpich
 ```
 
 The Linux wheels need glibc 2.34 or later, e.g. RHEL 9 or Ubuntu 22.04. Check
@@ -156,7 +157,7 @@ macOS (Apple silicon and Intel), with the Xcode Command Line Tools:
 ```shell
 python3 -m venv fenicsx-env
 source fenicsx-env/bin/activate
-pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ "fenics-dolfinx>=0.12.0.dev0" openmpi
+python -m pip install --find-links https://test.pypi.org/simple/fenics-dolfinx/ fenics-dolfinx openmpi
 ```
 
 The macOS wheels need macOS 15 or later. Check with `sw_vers -productVersion`.
@@ -176,7 +177,7 @@ Then in a new PowerShell:
 py -3 -m venv fenicsx-env
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned -Force
 fenicsx-env\Scripts\Activate.ps1
-pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ "fenics-dolfinx>=0.12.0.dev0" impi-rt
+python -m pip install --find-links https://test.pypi.org/simple/fenics-dolfinx/ fenics-dolfinx impi-rt
 # Put mpiexec from impi-rt on the PATH, in each new session
 $env:Path = "$env:VIRTUAL_ENV\Library\bin;$env:Path"
 ```
@@ -186,7 +187,17 @@ e.g. from Homebrew, can shadow it. `which -a mpiexec` on Linux and macOS, or
 `Get-Command -All mpiexec` on Windows, should list the virtual environment's
 `mpiexec` first.
 
-With `uv pip install`, also pass `--index-strategy unsafe-best-match`.
+**Nightly builds.** To try `main`, use the same setup in a fresh virtual
+environment and run the command below. Replace `mpich` with `openmpi`
+on macOS or `impi-rt` on Windows. The extra index provides the matching
+development builds of UFL, Basix, and FFCx.
+
+```shell
+python -m pip install --pre --extra-index-url https://test.pypi.org/simple/ fenics-dolfinx mpich
+```
+
+With `uv pip install`, also pass `--index-strategy unsafe-best-match` for
+the nightly command.
 
 ### From source
 
