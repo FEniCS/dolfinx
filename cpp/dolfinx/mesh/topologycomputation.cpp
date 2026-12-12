@@ -940,7 +940,7 @@ compute_entities_by_key_matching(
         representatives.begin(), representatives.end(),
         std::next(label_offsets.begin()), std::plus<std::int32_t>(),
         [](const std::vector<std::int32_t>& r) -> std::int32_t
-        { return r.size(); });
+        { return r.size(); }, std::int32_t{0});
 
     // Range 0 is already numbered from zero, so needs no shift
     common::for_each_range(sort_order.size(), num_threads,
