@@ -136,57 +136,42 @@ of tags, including versioned images, see
 
 #### pip (beta)
 
-Beta binary wheels of `main` are built twice a week and available from
-[Test PyPI](https://test.pypi.org/) for Python 3.12+. They are built without
-PETSc and with SuperLU_DIST for sparse direct solves.
+Activate a Python 3.12+ [virtual environment](https://docs.python.org/3/library/venv.html), then install the stable release for your platform.
 
-Linux (x86_64 and aarch64):
+**Linux** (x86_64 or aarch64, glibc 2.34+)
 
 ```shell
-python3 -m venv fenicsx-env
-source fenicsx-env/bin/activate
-pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ "fenics-dolfinx>=0.12.0.dev0" mpich
+python -m pip install --find-links https://test.pypi.org/simple/fenics-dolfinx/ fenics-dolfinx mpich
 ```
 
-The Linux wheels need glibc 2.34 or later, e.g. RHEL 9 or Ubuntu 22.04. Check
-with `ldd --version`. On older systems pip reports `from versions: none`.
-
-macOS (Apple silicon and Intel), with the Xcode Command Line Tools:
+**macOS 15+** (Apple silicon or Intel, Xcode Command Line Tools)
 
 ```shell
-python3 -m venv fenicsx-env
-source fenicsx-env/bin/activate
-pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ "fenics-dolfinx>=0.12.0.dev0" openmpi
+python -m pip install --find-links https://test.pypi.org/simple/fenics-dolfinx/ fenics-dolfinx openmpi
 ```
 
-The macOS wheels need macOS 15 or later. Check with `sw_vers -productVersion`.
-On older systems pip reports `from versions: none`.
+**Windows** (x86_64, PowerShell)
 
-Windows (x86_64), in PowerShell:
+If you need Python or the Visual Studio C++ Build Tools, install them with
+WinGet. The C++ tools are needed to compile forms at runtime.
 
 ```powershell
-# Or install Python 3.12 or later and the Visual Studio C++ build tools manually
 winget install -e --id Python.Python.3.13
 winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
 ```
 
-Then in a new PowerShell:
+Open a new PowerShell window, then create and activate the environment:
 
 ```powershell
 py -3 -m venv fenicsx-env
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned -Force
-fenicsx-env\Scripts\Activate.ps1
-pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ "fenics-dolfinx>=0.12.0.dev0" impi-rt
-# Put mpiexec from impi-rt on the PATH, in each new session
+.\fenicsx-env\Scripts\Activate.ps1
+python -m pip install --find-links https://test.pypi.org/simple/fenics-dolfinx/ fenics-dolfinx impi-rt
+# Set the MPI path each time you activate the environment.
 $env:Path = "$env:VIRTUAL_ENV\Library\bin;$env:Path"
 ```
 
-Check that `mpiexec` comes from `fenicsx-env`, since another MPI on the `PATH`,
-e.g. from Homebrew, can shadow it. `which -a mpiexec` on Linux and macOS, or
-`Get-Command -All mpiexec` on Windows, should list the virtual environment's
-`mpiexec` first.
-
-With `uv pip install`, also pass `--index-strategy unsafe-best-match`.
+**Nightly builds.** In a fresh environment, replace `--find-links` and its URL with `--pre --extra-index-url https://test.pypi.org/simple/`.
 
 ### From source
 

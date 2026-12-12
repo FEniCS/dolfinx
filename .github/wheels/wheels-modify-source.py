@@ -12,6 +12,9 @@ from packaging.version import Version
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--dev-stamp", required=True, help="replaces 0 in each .dev0 version")
 parser.add_argument("--build-stack", action="store_true", help="also prepare UFL, FFCx and Basix")
+parser.add_argument(
+    "--allow-release", action="store_true", help="also accept final versions without stamping them"
+)
 args = parser.parse_args()
 
 paths = {"fenics-dolfinx": pathlib.Path("dolfinx/python/pyproject.toml")}
@@ -25,6 +28,9 @@ projects = {name: tomlkit.parse(path.read_text(encoding="utf-8")) for name, path
 versions = {}
 for name, pyproject in projects.items():
     version = Version(pyproject["project"]["version"])
+    if args.allow_release and not version.is_prerelease and not version.local:
+        versions[name] = version
+        continue
     if version.dev != 0 or version.local:
         raise RuntimeError(f"{paths[name]} has version {version}, not a .dev0 version")
     versions[name] = Version(f"{str(version).removesuffix('.dev0')}.dev{args.dev_stamp}")
@@ -54,6 +60,19 @@ for name, pyproject in projects.items():
     for requirements in pyproject["project"].get("optional-dependencies", {}).values():
         _pin(requirements, name)
     paths[name].write_text(tomlkit.dumps(pyproject), encoding="utf-8")
+
+# pip uses the DOLFINx metadata to install the native build dependencies from PyPI.
+if not args.build_stack:
+    with pathlib.Path("wheel-requirements.txt").open("w", encoding="utf-8") as requirements:
+        if versions["fenics-dolfinx"].is_prerelease:
+            print("--pre", file=requirements)
+        for dependency in projects["fenics-dolfinx"]["project"]["dependencies"]:
+            if canonicalize_name(Requirement(dependency).name) in (
+                "fenics-basix",
+                "fenics-ffcx",
+                "fenics-ufl",
+            ):
+                print(dependency, file=requirements)
 
 init = pathlib.Path("dolfinx/python/dolfinx/__init__.py")
 check = pathlib.Path("dolfinx/.github/wheels/wheels_mpi_check.py.in").read_text(encoding="utf-8")

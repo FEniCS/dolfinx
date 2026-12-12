@@ -35,6 +35,12 @@ on:
         default: "main"
         type: string
 
+      dependency_index:
+        description: "Index for released FEniCS dependencies in a DOLFINx-only build"
+        default: pypi
+        type: choice
+        options: [pypi, testpypi]
+
       test_pypi_publish:
         description: "Publish to Test PyPI (requires build_fenicsx_stack)"
         default: false
@@ -67,6 +73,11 @@ on:
         default: "main"
         type: string
 
+      dependency_index:
+        description: "Index for released FEniCS dependencies in a DOLFINx-only build"
+        default: pypi
+        type: string
+
       test_pypi_publish:
         description: "Publish to Test PyPI (requires build_fenicsx_stack)"
         default: false
@@ -87,6 +98,15 @@ jobs:
         if: ${{ inputs.test_pypi_publish && !inputs.build_fenicsx_stack }}
         run: |
           echo "::error::Publishing to Test PyPI requires build_fenicsx_stack"
+          exit 1
+
+      - name: Check dependency index
+        if: >-
+          github.event_name != 'schedule' &&
+          (inputs.dependency_index != 'pypi' && inputs.dependency_index != 'testpypi' ||
+           inputs.dependency_index == 'testpypi' && inputs.build_fenicsx_stack)
+        run: |
+          echo "::error::Choose pypi or testpypi. TestPyPI dependencies require a DOLFINx-only build."
           exit 1
 
       # One stamp shared by every matrix job keeps the stack's pins consistent.
@@ -194,15 +214,19 @@ jobs:
           path: dolfinx
           ref: ${{ inputs.dolfinx_ref || 'main' }}
 
-      # PyPI never accepts a filename twice, so each build gets a unique
-      # .devN. The stack is pinned exactly since DOLFINx links against the
-      # Basix it was built with. Only the wheels fix the MPI family, so the
-      # MPI check is injected here.
+      - name: Checkout wheel helper for this workflow
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: wheel-driver
+          sparse-checkout: .github/wheels
+
       - name: Prepare sources for wheels
         shell: bash
         run: |
-          python dolfinx/.github/wheels/wheels-modify-source.py \
+          python wheel-driver/.github/wheels/wheels-modify-source.py \
             --dev-stamp ${{ needs.dev_version.outputs.stamp }} \
+            ${{ github.event_name != 'schedule' && !inputs.test_pypi_publish && '--allow-release' || '' }} \
             ${{ env.BUILD_STACK == 'true' && '--build-stack' || '' }}
           git -C dolfinx diff python/pyproject.toml python/dolfinx/__init__.py
 
@@ -235,6 +259,24 @@ jobs:
         shell: bash
         run: mkdir -p wheelhouse/
 
+      - name: Download released dependencies from TestPyPI
+        if: ${{ inputs.dependency_index == 'testpypi' }}
+        shell: bash
+        run: |
+          source dolfinx/.github/workflows/fenicsx-refs.env
+          python -m pip --isolated download --dest wheelhouse --no-deps --only-binary=:all: \
+            --python-version 3.12 --implementation cp --abi abi3 --index-url https://test.pypi.org/simple \
+            "fenics-ufl==${ufl_ref#v}" "fenics-basix==${basix_ref#v}" "fenics-ffcx==${ffcx_ref#v}"
+
+      - name: Use wheelhouse dependencies for the native build
+        if: ${{ env.BUILD_STACK == 'true' || inputs.dependency_index == 'testpypi' }}
+        shell: bash
+        run: |
+          {
+            if [[ "$BUILD_STACK" == "true" ]]; then echo --pre; fi
+            printf '%s\n' wheelhouse/fenics_*.whl
+          } > wheel-requirements.txt
+
       # The vcpkg overlay ports set the SCOTCH and SuperLU_DIST versions on all platforms.
       - name: Read SCOTCH and SuperLU_DIST versions
         shell: bash
@@ -265,6 +307,8 @@ jobs:
             CMAKE_GENERATOR=Ninja
 
           # DOLFINx C++ and its dependencies
+          CIBW_BEFORE_BUILD: python -m pip install -r wheel-requirements.txt
+          CIBW_INHERIT: "before-build-linux: append; before-build-macos: append; before-build-windows: append"
           CIBW_BEFORE_BUILD_LINUX: >
             dnf -y update &&
             dnf install -y dnf-plugins-core &&
@@ -302,7 +346,6 @@ jobs:
             cmake --build superlu_dist-build-dir/ &&
             cmake --install superlu_dist-build-dir/ &&
             echo /usr/local/lib64 > /etc/ld.so.conf.d/usr-local-lib64.conf && ldconfig &&
-            pip -v install --pre ${{ env.BUILD_STACK == 'true' && 'wheelhouse/fenics_*.whl' || 'fenics-basix fenics-ffcx' }} &&
             pip -v install mpi4py scikit-build-core[pyproject] nanobind &&
             cmake -G Ninja -S dolfinx/cpp -B dolfinx-build-dir/ \
               -DPython3_EXECUTABLE=$(which python) \
@@ -345,7 +388,6 @@ jobs:
               -Denable_openmp=OFF &&
             cmake --build superlu_dist-build-dir/ &&
             sudo cmake --install superlu_dist-build-dir/ &&
-            pip -v install --pre ${{ env.BUILD_STACK == 'true' && 'wheelhouse/fenics_*.whl' || 'fenics-basix fenics-ffcx' }} &&
             pip -v install wheel mpi4py scikit-build-core[pyproject] nanobind &&
             cmake -G Ninja -S $GITHUB_WORKSPACE/dolfinx/cpp -B $GITHUB_WORKSPACE/dolfinx-build-dir/ \
               -DPython3_EXECUTABLE=$(which python) \
@@ -360,10 +402,12 @@ jobs:
             sudo cmake --install dolfinx-build-dir/
 
           CIBW_BEFORE_BUILD_WINDOWS: >
-            pwsh -NoProfile -Command "if ($env:BUILD_STACK -eq 'true') { pip -v install --pre (Get-ChildItem wheelhouse/fenics_*.whl).FullName }
-            else { pip -v install --pre fenics-basix fenics-ffcx }; exit $LASTEXITCODE" &&
             pip -v install mpi4py ninja scikit-build-core[pyproject] nanobind delvewheel &&
-            cmake -G Ninja -S dolfinx/cpp -B dolfinx-build-dir/ -DCMAKE_BUILD_TYPE=Release -DDOLFINX_ENABLE_HDF5=ON -DINSTALL_RUNTIME_DEPENDENCIES=ON -DCMAKE_TOOLCHAIN_FILE=%VCPKG_INSTALLATION_ROOT%/scripts/buildsystems/vcpkg.cmake -DVCPKG_OVERLAY_PORTS=dolfinx/cpp/cmake/vcpkg-overlay &&
+            pwsh -NoProfile -Command "cmake -G Ninja -S dolfinx/cpp -B dolfinx-build-dir/
+            ('-DPython3_EXECUTABLE=' + (Get-Command python.exe).Source)
+            -DCMAKE_BUILD_TYPE=Release -DDOLFINX_ENABLE_HDF5=ON -DINSTALL_RUNTIME_DEPENDENCIES=ON
+            ('-DCMAKE_TOOLCHAIN_FILE=' + $env:VCPKG_INSTALLATION_ROOT + '/scripts/buildsystems/vcpkg.cmake')
+            -DVCPKG_OVERLAY_PORTS=dolfinx/cpp/cmake/vcpkg-overlay; exit $LASTEXITCODE" &&
             cmake --build dolfinx-build-dir/ &&
             cmake --install dolfinx-build-dir/ --prefix %GITHUB_WORKSPACE%/dolfinx-install
 
@@ -446,7 +490,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: wheelhouse-${{ matrix.os }}
-          path: wheelhouse/*
+          path: ${{ env.BUILD_STACK == 'true' && 'wheelhouse/*' || 'wheelhouse/fenics_dolfinx-*.whl' }}
 
       - name: Test in clean python image with pypi MPICH
         if: runner.os == 'Linux'
@@ -514,6 +558,15 @@ jobs:
         with:
           name: wheelhouse-${{ matrix.os }}
           path: wheelhouse
+
+      - name: Download released dependencies from TestPyPI
+        if: ${{ inputs.dependency_index == 'testpypi' }}
+        shell: bash
+        run: |
+          source dolfinx/.github/workflows/fenicsx-refs.env
+          python -m pip --isolated download --dest wheelhouse --no-deps --only-binary=:all: \
+            --index-url https://test.pypi.org/simple \
+            "fenics-ufl==${ufl_ref#v}" "fenics-basix==${basix_ref#v}" "fenics-ffcx==${ffcx_ref#v}"
 
       - name: Install from the wheels and run tests (macOS)
         if: runner.os == 'macOS'
