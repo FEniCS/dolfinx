@@ -160,6 +160,8 @@ jobs:
           arch: x64
 
       - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
 
       - name: Install Python dependencies
         run: python -m pip install cibuildwheel build packaging tomlkit
@@ -240,6 +242,19 @@ jobs:
         shell: bash
         run: mkdir -p wheelhouse/
 
+      # Resolve for CPython 3.12. The Basix abi3 wheel also serves the 3.13
+      # and 3.14 clean-install tests. Only the URLs travel with the artifact.
+      - name: Resolve release wheels from TestPyPI
+        if: ${{ env.BUILD_STACK != 'true' }}
+        shell: bash
+        run: |
+          python -m pip --isolated install --dry-run --ignore-installed --no-deps \
+            --only-binary=:all: --index-url https://test.pypi.org/simple \
+            --report testpypi.json fenics-ufl==2026.3.0 fenics-basix==0.12.0 fenics-ffcx==0.12.0
+          jq -er '.install[] | "\(.metadata.name) @ \(.download_info.url)#sha256=\(.download_info.archive_info.hashes.sha256)"' \
+            testpypi.json > wheelhouse/testpypi-constraints.txt
+          cat wheelhouse/testpypi-constraints.txt
+
       # The vcpkg overlay ports set the SCOTCH and SuperLU_DIST versions on all platforms.
       - name: Read SCOTCH and SuperLU_DIST versions
         shell: bash
@@ -253,7 +268,9 @@ jobs:
           python -m cibuildwheel --output-dir wheelhouse/ dolfinx/python
         env:
           # Environment
-          CIBW_ENVIRONMENT_LINUX: PIP_FIND_LINKS=/project/wheelhouse
+          CIBW_ENVIRONMENT_LINUX: >
+            PIP_FIND_LINKS=/project/wheelhouse
+            ${{ env.BUILD_STACK != 'true' && 'PIP_CONSTRAINT=/project/wheelhouse/testpypi-constraints.txt' || '' }}
 
           # When using Homebrew the packaged .so are always built on the macOS
           # SDK version of the current system. Consequently
@@ -261,11 +278,13 @@ jobs:
           # current system.
           CIBW_ENVIRONMENT_MACOS: >
             PIP_FIND_LINKS=$GITHUB_WORKSPACE/wheelhouse
+            ${{ env.BUILD_STACK != 'true' && 'PIP_CONSTRAINT=$GITHUB_WORKSPACE/wheelhouse/testpypi-constraints.txt' || '' }}
             MACOSX_DEPLOYMENT_TARGET=$(xcrun --sdk macosx --show-sdk-version)
             CMAKE_PREFIX_PATH=$GITHUB_WORKSPACE/dolfinx-install:$(brew --prefix)
 
           CIBW_ENVIRONMENT_WINDOWS: >
             PIP_FIND_LINKS=$GITHUB_WORKSPACE/wheelhouse
+            ${{ env.BUILD_STACK != 'true' && 'PIP_CONSTRAINT=$GITHUB_WORKSPACE/wheelhouse/testpypi-constraints.txt' || '' }}
             CMAKE_PREFIX_PATH=$GITHUB_WORKSPACE/dolfinx-install
             CMAKE_GENERATOR=Ninja
 
@@ -459,14 +478,14 @@ jobs:
           cd dolfinx && sudo git clean -fdx && cd ../
           mkdir -p jit-config/dolfinx
           echo '{ "cffi_extra_compile_args": ["-g0", "-O0" ] }' > jit-config/dolfinx/dolfinx_jit_options.json
-          docker run -v "$(pwd)/dolfinx:/dolfinx" -v "$(pwd)/wheelhouse:/shared" -v "$(pwd)/jit-config:/config" \
+          docker run ${{ env.BUILD_STACK != 'true' && '-e PIP_CONSTRAINT=/shared/testpypi-constraints.txt' || '' }} -v "$(pwd)/dolfinx:/dolfinx" -v "$(pwd)/wheelhouse:/shared" -v "$(pwd)/jit-config:/config" \
             --env XDG_CONFIG_HOME=/config python:3.13 \
             /bin/bash -l -c "python -m venv fenicsx-env && source fenicsx-env/bin/activate && pip install --group /dolfinx/python/pyproject.toml:test mpich /shared/fenics_*.whl && mpiexec -n 2 python -m pytest -m 'not adios2 and not petsc4py' /dolfinx/python/test/unit"
 
       - name: Check MPI error message in clean python image
         if: runner.os == 'Linux'
         run: |
-          docker run -v "$(pwd)/wheelhouse:/shared" \
+          docker run ${{ env.BUILD_STACK != 'true' && '-e PIP_CONSTRAINT=/shared/testpypi-constraints.txt' || '' }} -v "$(pwd)/wheelhouse:/shared" \
             python:3.13 /bin/bash -l -c "python -m venv fenicsx-env && source fenicsx-env/bin/activate && pip install /shared/fenics_*.whl &&
               python -c 'import dolfinx' 2>&1 | grep 'DOLFINx wheels need' &&
               pip install openmpi &&
@@ -478,7 +497,7 @@ jobs:
           cd dolfinx && sudo git clean -fdx && cd ../
           mkdir -p jit-config/dolfinx
           echo '{ "cffi_extra_compile_args": ["-g0", "-O0" ] }' > jit-config/dolfinx/dolfinx_jit_options.json
-          docker run -v "$(pwd)/dolfinx:/dolfinx" -v "$(pwd)/wheelhouse:/shared" -v "$(pwd)/jit-config:/config" \
+          docker run ${{ env.BUILD_STACK != 'true' && '-e PIP_CONSTRAINT=/shared/testpypi-constraints.txt' || '' }} -v "$(pwd)/dolfinx:/dolfinx" -v "$(pwd)/wheelhouse:/shared" -v "$(pwd)/jit-config:/config" \
             --env XDG_CONFIG_HOME=/config python:3.14 \
             /bin/bash -l -c "python -m venv fenicsx-env && source fenicsx-env/bin/activate && pip install --group /dolfinx/python/pyproject.toml:test impi-rt /shared/fenics_*.whl && mpiexec -n 2 python -m pytest -m 'not adios2 and not petsc4py' /dolfinx/python/test/unit"
 
@@ -521,6 +540,8 @@ jobs:
           path: wheelhouse
 
       - name: Install from the wheels and run tests (macOS)
+        env:
+          PIP_CONSTRAINT: ${{ env.BUILD_STACK != 'true' && format('{0}/wheelhouse/testpypi-constraints.txt', github.workspace) || '' }}
         if: runner.os == 'macOS'
         run: |
           echo '${{ matrix.jit_options }}' > dolfinx_jit_options.json
@@ -534,6 +555,8 @@ jobs:
 
       # Follows the README so that its PowerShell instructions are tested.
       - name: Install from the wheels and run tests (Windows)
+        env:
+          PIP_CONSTRAINT: ${{ env.BUILD_STACK != 'true' && format('{0}/wheelhouse/testpypi-constraints.txt', github.workspace) || '' }}
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
