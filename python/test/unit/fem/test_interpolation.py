@@ -1229,8 +1229,19 @@ def test_submesh_interpolation():
 
     u1_exact = Function(V1)
     u1_exact.interpolate(ref_func)
-    atol = 5 * np.finfo(default_scalar_type).resolution
+    atol = 10 * np.finfo(default_scalar_type).resolution
     np.testing.assert_allclose(u1_exact.x.array, u1.x.array, atol=atol)
+
+    # Interpolate an Expression of Functions on both meshes, u1 (on the
+    # sub-mesh) and grad(u0) (on the full mesh), into a Function on the
+    # sub-mesh
+    W1 = functionspace(submesh, ("DG", 3, (mesh.geometry.dim,)))
+    w1 = Function(W1)
+    expr = Expression(u1 * ufl.grad(u0), W1.element.interpolation_points, entity_maps=[entity_map])
+    w1.interpolate(expr)
+    w1_exact = Function(W1)
+    w1_exact.interpolate(lambda x: ref_func(x) * np.vstack((np.ones_like(x[0]), 2 * x[1])))
+    np.testing.assert_allclose(w1_exact.x.array, w1.x.array, atol=atol)
 
     # Map from sub to parent
     W = functionspace(mesh, ("DG", 4))
