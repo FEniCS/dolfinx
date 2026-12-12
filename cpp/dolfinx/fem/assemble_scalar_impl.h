@@ -11,7 +11,7 @@
 #include "FunctionSpace.h"
 #include "traits.h"
 #include <algorithm>
-#include <basix/mdspan.hpp>
+#include <basix/types.h>
 #include <concepts>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/mesh/Geometry.h>
@@ -130,13 +130,13 @@ T assemble_entities_scalar(
   // Iterate over all facets
   for (std::size_t f = 0; f < entities.extent(0); ++f)
   {
-    std::int32_t cell = entities(f, 0);
-    std::int32_t local_entity = entities(f, 1);
+    std::int32_t cell = entities[f, 0];
+    std::int32_t local_entity = entities[f, 1];
 
     gather_cell_coordinates(geometry, cell, cdofs_b.data());
 
     // Permutations
-    std::uint8_t perm = perms.empty() ? 0 : perms(cell, local_entity);
+    std::uint8_t perm = perms.empty() ? 0 : perms[cell, local_entity];
     kernel(&value, coeffs_data + f * cstride, constants.data(), cdofs_b.data(),
            &local_entity, &perm, nullptr);
   }
@@ -197,16 +197,16 @@ T assemble_interior_facets_scalar(
   // Iterate over all facets
   for (std::size_t f = 0; f < facets.extent(0); ++f)
   {
-    std::array cells = {facets(f, 0, 0), facets(f, 1, 0)};
-    std::array local_facet = {facets(f, 0, 1), facets(f, 1, 1)};
+    std::array cells = {facets[f, 0, 0], facets[f, 1, 0]};
+    std::array local_facet = {facets[f, 0, 1], facets[f, 1, 1]};
 
     gather_cell_coordinates(geometry, cells[0], cdofs0);
     gather_cell_coordinates(geometry, cells[1], cdofs1);
 
     std::array perm = perms.empty()
                           ? std::array<std::uint8_t, 2>{0, 0}
-                          : std::array{perms(cells[0], local_facet[0]),
-                                       perms(cells[1], local_facet[1])};
+                          : std::array{perms[cells[0], local_facet[0]],
+                                       perms[cells[1], local_facet[1]]};
     kernel(&value, coeffs_data + f * cstride, constants.data(), cdofs_b.data(),
            local_facet.data(), perm.data(), nullptr);
   }

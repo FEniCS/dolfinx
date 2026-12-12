@@ -86,7 +86,7 @@ graph BT
 
 ## C++ style
 
-- **Standard**: Modern C++20. Use concepts (`std::floating_point T`,
+- **Standard**: Modern C++23. Use concepts (`std::floating_point T`,
   `std::integral`, `std::ranges` etc.) to constrain templates rather
   than SFINAE. Don't use C-style casts. `const`-correctness is
   encouraged. Use `constexpr` and `consteval` where possible.

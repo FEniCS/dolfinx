@@ -26,7 +26,7 @@ C++
 
 .. rubric:: Required
 
-- C++ compiler (supporting the C++20 standard)
+- C++ compiler (supporting the C++23 standard)
 - `Basix <https://github.com/FEniCS/basix>`_ (C++ interface)
 - `Boost <https://www.boost.org>`_
 - `CMake <https://cmake.org>`_ (3.26 or later) [build dependency]

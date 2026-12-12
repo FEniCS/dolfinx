@@ -15,7 +15,7 @@
 #include "traits.h"
 #include <algorithm>
 #include <array>
-#include <basix/mdspan.hpp>
+#include <basix/types.h>
 #include <cassert>
 #include <concepts>
 #include <cstdint>
@@ -150,7 +150,7 @@ void pack_coefficient_entity(std::span<T> c, int cstride,
   {
     for (std::size_t e = 0; e < cells.extent(0); ++e)
     {
-      if (std::int32_t cell = cells(e); cell >= 0)
+      if (std::int32_t cell = cells[e]; cell >= 0)
       {
         auto cell_coeff = c.subspan(e * cstride + offset, space_dim);
         pack_impl(cell_coeff, cell, bs, v, cell_info, dofmap, transformation,

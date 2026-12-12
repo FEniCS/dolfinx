@@ -10,7 +10,7 @@
 #include "FunctionSpace.h"
 #include "traits.h"
 #include <algorithm>
-#include <basix/mdspan.hpp>
+#include <basix/types.h>
 #include <concepts>
 #include <cstdint>
 #include <dolfinx/common/types.h>

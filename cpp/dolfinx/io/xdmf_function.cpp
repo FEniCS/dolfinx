@@ -10,7 +10,7 @@
 #include "xdmf_mesh.h"
 #include "xdmf_utils.h"
 #include <algorithm>
-#include <basix/mdspan.hpp>
+#include <basix/types.h>
 #include <boost/lexical_cast.hpp>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/log.h>

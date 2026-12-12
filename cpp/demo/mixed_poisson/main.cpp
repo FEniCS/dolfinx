@@ -110,7 +110,7 @@
 #include "mixed_poisson.h"
 #include <basix/cell.h>
 #include <basix/finite-element.h>
-#include <basix/mdspan.hpp>
+#include <basix/types.h>
 #include <cmath>
 #include <dolfinx.h>
 #include <dolfinx/fem/Constant.h>
@@ -182,7 +182,7 @@ int main(int argc, char* argv[])
           std::vector<T> f(x.extent(1));
           for (std::size_t p = 0; p < x.extent(1); ++p)
           {
-            auto x0 = x(0, p);
+            auto x0 = x[0, p];
             f[p] = std::sin(5 * x0) + 1;
           }
           return {std::move(f), std::vector<std::size_t>{f.size()}};
@@ -200,7 +200,7 @@ int main(int argc, char* argv[])
           std::vector<T> fdata(2 * x.extent(1), 0);
           mspan_t f(fdata.data(), 2, x.extent(1));
           for (std::size_t p = 0; p < x.extent(1); ++p)
-            f(1, p) = x(1, p) < 0.5 ? -10 : 10;
+            f[1, p] = x[1, p] < 0.5 ? -10 : 10;
           return {std::move(fdata), std::vector<std::size_t>{2, x.extent(1)}};
         });
 
@@ -218,7 +218,7 @@ int main(int argc, char* argv[])
           std::vector<std::int8_t> marker(x.extent(1), false);
           for (std::size_t p = 0; p < x.extent(1); ++p)
           {
-            auto x0 = x(0, p);
+            auto x0 = x[0, p];
             if (std::abs(x0) < eps or std::abs(x0 - 1) < eps)
               marker[p] = true;
           }
@@ -262,7 +262,7 @@ int main(int argc, char* argv[])
         {
           std::vector<T> f(x.extent(1));
           for (std::size_t p = 0; p < x.extent(1); ++p)
-            f[p] = 20 * x(1, p) + 1;
+            f[p] = 20 * x[1, p] + 1;
           return {std::move(f), std::vector<std::size_t>{f.size()}};
         });
 

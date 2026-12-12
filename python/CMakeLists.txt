@@ -120,7 +120,7 @@ target_compile_definitions(
   PRIVATE
     $<$<AND:$<CONFIG:Developer>,$<COMPILE_LANGUAGE:CXX>>:${DOLFINX_CXX_DEVELOPER_DEFINITIONS}>
 )
-target_compile_features(cpp PRIVATE cxx_std_20)
+target_compile_features(cpp PRIVATE cxx_std_23)
 
 # Add DOLFINx libraries
 target_link_libraries(cpp PRIVATE dolfinx::dolfinx)

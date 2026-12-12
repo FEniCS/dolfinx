@@ -10,7 +10,7 @@
 
 #include "HDF5Interface.h"
 #include <array>
-#include <basix/mdspan.hpp>
+#include <basix/types.h>
 #include <boost/algorithm/string.hpp>
 #include <boost/lexical_cast.hpp>
 #include <dolfinx/common/MPI.h>

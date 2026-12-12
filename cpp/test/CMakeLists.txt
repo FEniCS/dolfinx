@@ -121,7 +121,7 @@ add_executable(
   ${CMAKE_CURRENT_BINARY_DIR}/poisson.c
 )
 target_link_libraries(unittests PRIVATE Catch2::Catch2 dolfinx::dolfinx)
-target_compile_features(unittests PRIVATE cxx_std_20 c_std_17)
+target_compile_features(unittests PRIVATE cxx_std_23 c_std_17)
 set_target_properties(unittests PROPERTIES CXX_EXTENSIONS OFF)
 
 # If a GPU language is enabled, compile DOLFINx headers and code with

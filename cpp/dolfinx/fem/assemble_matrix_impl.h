@@ -267,7 +267,7 @@ template <bool LiftingMode, typename AB, MDSpan2Int32 XD, std::floating_point U,
 void assemble_entities_matrix(
     la::MatSet<T> auto mat_set, GeometryPack<XD, U> geometry,
     md::mdspan<const std::int32_t,
-               std::extents<std::size_t, md::dynamic_extent, 2>>
+               md::extents<std::size_t, md::dynamic_extent, 2>>
         entities,
     const FormArgumentEntities<T> auto& arg0,
     const FormArgumentEntities<T> auto& arg1, std::span<const std::int8_t> bc0,
@@ -320,10 +320,10 @@ void assemble_entities_matrix(
     // Cell in the integration domain, local entity index relative to the
     // integration domain cell, and cells in the test and trial function
     // meshes
-    std::int32_t cell = entities(f, 0);
-    std::int32_t local_entity = entities(f, 1);
-    std::int32_t cell0 = entities0(f, 0);
-    std::int32_t cell1 = entities1(f, 0);
+    std::int32_t cell = entities[f, 0];
+    std::int32_t local_entity = entities[f, 1];
+    std::int32_t cell0 = entities0[f, 0];
+    std::int32_t cell1 = entities1[f, 0];
 
     std::span<const std::int32_t, nd0> dofs0(
         dmap0.data_handle() + cell0 * num_dofs0, num_dofs0);
@@ -340,7 +340,7 @@ void assemble_entities_matrix(
     gather_cell_coordinates(geometry, cell, cdofs_b.data());
 
     // Permutations
-    std::uint8_t perm = perms.empty() ? 0 : perms(cell, local_entity);
+    std::uint8_t perm = perms.empty() ? 0 : perms[cell, local_entity];
 
     // Tabulate tensor
     std::ranges::fill(Ab, T(0));
@@ -455,7 +455,7 @@ template <bool LiftingMode, typename AB, MDSpan2Int32 XD, std::floating_point U,
 void assemble_interior_facets_matrix(
     la::MatSet<T> auto mat_set, GeometryPack<XD, U> geometry,
     md::mdspan<const std::int32_t,
-               std::extents<std::size_t, md::dynamic_extent, 2, 2>>
+               md::extents<std::size_t, md::dynamic_extent, 2, 2>>
         facets,
     const FormArgumentFacets<T> auto& arg0,
     const FormArgumentFacets<T> auto& arg1, std::span<const std::int8_t> bc0,
@@ -557,12 +557,12 @@ void assemble_interior_facets_matrix(
   {
     // Cells in integration domain,  test function domain and trial
     // function domain
-    std::array cells{facets(f, 0, 0), facets(f, 1, 0)};
-    std::array cells0{facets0(f, 0, 0), facets0(f, 1, 0)};
-    std::array cells1{facets1(f, 0, 0), facets1(f, 1, 0)};
+    std::array cells{facets[f, 0, 0], facets[f, 1, 0]};
+    std::array cells0{facets0[f, 0, 0], facets0[f, 1, 0]};
+    std::array cells1{facets1[f, 0, 0], facets1[f, 1, 0]};
 
     // Local facets indices
-    std::array local_facet{facets(f, 0, 1), facets(f, 1, 1)};
+    std::array local_facet{facets[f, 0, 1], facets[f, 1, 1]};
 
     // Get cell geometry
     gather_cell_coordinates(geometry, cells[0], cdofs0);
@@ -615,8 +615,8 @@ void assemble_interior_facets_matrix(
     std::ranges::fill(Ab, T(0));
     std::array perm = perms.empty()
                           ? std::array<std::uint8_t, 2>{0, 0}
-                          : std::array{perms(cells[0], local_facet[0]),
-                                       perms(cells[1], local_facet[1])};
+                          : std::array{perms[cells[0], local_facet[0]],
+                                       perms[cells[1], local_facet[1]]};
     kernel(Ab.data(), coeffs_data + f * cstride, constants.data(),
            cdofs_b.data(), local_facet.data(), perm.data(), nullptr);
 

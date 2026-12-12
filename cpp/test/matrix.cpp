@@ -9,7 +9,7 @@
 #include "poisson.h"
 #include <algorithm>
 #include <array>
-#include <basix/mdspan.hpp>
+#include <basix/types.h>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
@@ -451,15 +451,15 @@ void test_matrix()
     A.index_map(1)->local_to_global(std::vector<std::int32_t>{col}, tmp);
     return tmp[0];
   };
-  Aref(0, to_global_col(0)) = 1;
-  Aref(4, to_global_col(5)) = 2.3;
+  Aref[0, to_global_col(0)] = 1;
+  Aref[4, to_global_col(5)] = 2.3;
 
   for (std::size_t i = 0; i < Adense.extent(0); ++i)
     for (std::size_t j = 0; j < Adense.extent(1); ++j)
-      CHECK(Adense(i, j) == Aref(i, j));
+      CHECK(Adense[i, j] == Aref[i, j]);
 
-  Aref(4, to_global_col(4)) = 2.3;
-  CHECK(Adense(4, to_global_col(4)) != Aref(4, to_global_col(4)));
+  Aref[4, to_global_col(4)] = 2.3;
+  CHECK(Adense[4, to_global_col(4)] != Aref[4, to_global_col(4)]);
 }
 
 void test_sparsity_pattern_common_index_map()

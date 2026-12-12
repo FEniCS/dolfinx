@@ -9,7 +9,7 @@
 #include "FiniteElement.h"
 #include "traits.h"
 #include <algorithm>
-#include <basix/mdspan.hpp>
+#include <basix/types.h>
 #include <cassert>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
@@ -104,7 +104,7 @@ void tabulate_expression(
     std::ranges::fill(values_local, T(0));
     if constexpr (entities.rank() == 1)
     {
-      std::int32_t entity = entities(e);
+      std::int32_t entity = entities[e];
       gather_cell_coordinates(geometry, entity, coord_dofs.data());
       fn(values_local.data(), coeffs_data + e * cstride, constants.data(),
          coord_dofs.data(), nullptr, nullptr, nullptr);
@@ -114,9 +114,9 @@ void tabulate_expression(
     }
     else
     {
-      std::int32_t entity = entities(e, 0);
-      std::int32_t local_entity = entities(e, 1);
-      std::uint8_t perm = perms.empty() ? 0 : perms(entity, local_entity);
+      std::int32_t entity = entities[e, 0];
+      std::int32_t local_entity = entities[e, 1];
+      std::uint8_t perm = perms.empty() ? 0 : perms[entity, local_entity];
       gather_cell_coordinates(geometry, entity, coord_dofs.data());
       fn(values_local.data(), coeffs_data + e * cstride, constants.data(),
          coord_dofs.data(), &local_entity, &perm, nullptr);

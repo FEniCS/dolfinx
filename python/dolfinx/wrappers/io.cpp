@@ -7,7 +7,7 @@
 #include "dolfinx_wrappers/io.h"
 #include "dolfinx_wrappers/array.h"
 #include "dolfinx_wrappers/caster_mpi.h"
-#include <basix/mdspan.hpp>
+#include <basix/types.h>
 #include <cstdint>
 #include <dolfinx/io/ADIOS2Writers.h>
 #include <dolfinx/io/VTKFile.h>
@@ -34,7 +34,7 @@
 #include <vector>
 
 namespace nb = nanobind;
-namespace md = MDSPAN_IMPL_STANDARD_NAMESPACE;
+namespace md = basix::md;
 
 namespace dolfinx_wrappers
 {

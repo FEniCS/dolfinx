@@ -9,7 +9,7 @@
 #include "types.h"
 #include <algorithm>
 #include <array>
-#include <basix/mdspan.hpp>
+#include <basix/types.h>
 #include <cassert>
 #include <cmath>
 #include <concepts>
@@ -62,18 +62,18 @@ auto det(U A)
   switch (nrows)
   {
   case 1:
-    return A(0, 0);
+    return A[0, 0];
   case 2:
-    return difference_of_products(A(0, 0), A(0, 1), A(1, 0), A(1, 1));
+    return difference_of_products(A[0, 0], A[0, 1], A[1, 0], A[1, 1]);
   case 3:
   {
     // Leibniz formula combined with Kahan’s method for accurate
     // computation of 3 x 3 determinants
-    value_type w0 = difference_of_products(A(1, 1), A(1, 2), A(2, 1), A(2, 2));
-    value_type w1 = difference_of_products(A(1, 0), A(1, 2), A(2, 0), A(2, 2));
-    value_type w2 = difference_of_products(A(1, 0), A(1, 1), A(2, 0), A(2, 1));
-    value_type w3 = difference_of_products(A(0, 0), A(0, 1), w1, w0);
-    value_type w4 = std::fma(A(0, 2), w2, w3);
+    value_type w0 = difference_of_products(A[1, 1], A[1, 2], A[2, 1], A[2, 2]);
+    value_type w1 = difference_of_products(A[1, 0], A[1, 2], A[2, 0], A[2, 2]);
+    value_type w2 = difference_of_products(A[1, 0], A[1, 1], A[2, 0], A[2, 1]);
+    value_type w3 = difference_of_products(A[0, 0], A[0, 1], w1, w0);
+    value_type w4 = std::fma(A[0, 2], w2, w3);
     return w4;
   }
   default:
@@ -100,36 +100,36 @@ void inv(U A, V B)
   switch (nrows)
   {
   case 1:
-    B(0, 0) = value_type{1} / A(0, 0);
+    B[0, 0] = value_type{1} / A[0, 0];
     break;
   case 2:
   {
     value_type idet = 1. / det(A);
-    B(0, 0) = idet * A(1, 1);
-    B(0, 1) = -idet * A(0, 1);
-    B(1, 0) = -idet * A(1, 0);
-    B(1, 1) = idet * A(0, 0);
+    B[0, 0] = idet * A[1, 1];
+    B[0, 1] = -idet * A[0, 1];
+    B[1, 0] = -idet * A[1, 0];
+    B[1, 1] = idet * A[0, 0];
     break;
   }
   case 3:
   {
-    value_type w0 = difference_of_products(A(1, 1), A(1, 2), A(2, 1), A(2, 2));
-    value_type w1 = difference_of_products(A(1, 0), A(1, 2), A(2, 0), A(2, 2));
-    value_type w2 = difference_of_products(A(1, 0), A(1, 1), A(2, 0), A(2, 1));
-    value_type w3 = difference_of_products(A(0, 0), A(0, 1), w1, w0);
-    value_type det = std::fma(A(0, 2), w2, w3);
+    value_type w0 = difference_of_products(A[1, 1], A[1, 2], A[2, 1], A[2, 2]);
+    value_type w1 = difference_of_products(A[1, 0], A[1, 2], A[2, 0], A[2, 2]);
+    value_type w2 = difference_of_products(A[1, 0], A[1, 1], A[2, 0], A[2, 1]);
+    value_type w3 = difference_of_products(A[0, 0], A[0, 1], w1, w0);
+    value_type det = std::fma(A[0, 2], w2, w3);
     assert(det != 0.);
     value_type idet = 1 / det;
 
-    B(0, 0) = w0 * idet;
-    B(1, 0) = -w1 * idet;
-    B(2, 0) = w2 * idet;
-    B(0, 1) = difference_of_products(A(0, 2), A(0, 1), A(2, 2), A(2, 1)) * idet;
-    B(0, 2) = difference_of_products(A(0, 1), A(0, 2), A(1, 1), A(1, 2)) * idet;
-    B(1, 1) = difference_of_products(A(0, 0), A(0, 2), A(2, 0), A(2, 2)) * idet;
-    B(1, 2) = difference_of_products(A(1, 0), A(0, 0), A(1, 2), A(0, 2)) * idet;
-    B(2, 1) = difference_of_products(A(2, 0), A(0, 0), A(2, 1), A(0, 1)) * idet;
-    B(2, 2) = difference_of_products(A(0, 0), A(1, 0), A(0, 1), A(1, 1)) * idet;
+    B[0, 0] = w0 * idet;
+    B[1, 0] = -w1 * idet;
+    B[2, 0] = w2 * idet;
+    B[0, 1] = difference_of_products(A[0, 2], A[0, 1], A[2, 2], A[2, 1]) * idet;
+    B[0, 2] = difference_of_products(A[0, 1], A[0, 2], A[1, 1], A[1, 2]) * idet;
+    B[1, 1] = difference_of_products(A[0, 0], A[0, 2], A[2, 0], A[2, 2]) * idet;
+    B[1, 2] = difference_of_products(A[1, 0], A[0, 0], A[1, 2], A[0, 2]) * idet;
+    B[2, 1] = difference_of_products(A[2, 0], A[0, 0], A[2, 1], A[0, 1]) * idet;
+    B[2, 2] = difference_of_products(A[0, 0], A[1, 0], A[0, 1], A[1, 1]) * idet;
     break;
   }
   default:
@@ -157,7 +157,7 @@ constexpr void dot(U A, V B, P C, bool transpose = false)
     for (std::size_t i = 0; i < A.extent(1); i++)
       for (std::size_t j = 0; j < B.extent(0); j++)
         for (std::size_t k = 0; k < A.extent(0); k++)
-          C(i, j) += A(k, i) * B(j, k);
+          C[i, j] += A[k, i] * B[j, k];
   }
   else
   {
@@ -165,7 +165,7 @@ constexpr void dot(U A, V B, P C, bool transpose = false)
     for (std::size_t i = 0; i < A.extent(0); i++)
       for (std::size_t j = 0; j < B.extent(1); j++)
         for (std::size_t k = 0; k < A.extent(1); k++)
-          C(i, j) += A(i, k) * B(k, j);
+          C[i, j] += A[i, k] * B[k, j];
   }
 }
 
@@ -198,12 +198,12 @@ void pinv(U A, V P)
 
     for (std::size_t i = 0; i < AT.extent(0); ++i)
       for (std::size_t j = 0; j < AT.extent(1); ++j)
-        AT(i, j) = A(j, i);
+        AT[i, j] = A[j, i];
 
     std::ranges::fill(ATAb, 0.0);
     for (std::size_t i = 0; i < P.extent(0); ++i)
       for (std::size_t j = 0; j < P.extent(1); ++j)
-        P(i, j) = 0;
+        P[i, j] = 0;
 
     // pinv(A) = (A^T * A)^-1 * A^T
     dot(AT, A, ATA);
@@ -215,11 +215,11 @@ void pinv(U A, V P)
     T res = 0;
     for (std::size_t i = 0; i < A.extent(0); ++i)
       for (std::size_t j = 0; j < A.extent(1); ++j)
-        res += A(i, j) * A(i, j);
+        res += A[i, j] * A[i, j];
 
     for (std::size_t i = 0; i < A.extent(0); ++i)
       for (std::size_t j = 0; j < A.extent(1); ++j)
-        P(j, i) = (1 / res) * A(i, j);
+        P[j, i] = (1 / res) * A[i, j];
   }
   else
   {

@@ -12,7 +12,7 @@
 #include "FiniteElement.h"
 #include "FunctionSpace.h"
 #include <algorithm>
-#include <basix/mdspan.hpp>
+#include <basix/types.h>
 #include <concepts>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/log.h>
@@ -102,7 +102,7 @@ std::vector<T> interpolation_coords(const fem::FiniteElement<T>& element,
       {
         T acc = 0;
         for (std::size_t k = 0; k < num_dofs_g; ++k)
-          acc += phi(p, k) * coordinate_dofs[k * gdim + j];
+          acc += phi[p, k] * coordinate_dofs[k * gdim + j];
         x[j * (cells.size() * Xshape[0]) + offset * Xshape[0] + p] = acc;
       }
     }
@@ -326,7 +326,7 @@ void interpolation_apply(U&& Pi, V&& data, std::span<T> coeffs, int bs)
         for (std::size_t j = 0; j < data.extent(0); ++j)
         {
           coeffs[i]
-              += static_cast<X>(Pi(i, k * data.extent(0) + j)) * data(j, k);
+              += static_cast<X>(Pi[i, k * data.extent(0) + j]) * data[j, k];
         }
     }
   }
@@ -341,7 +341,7 @@ void interpolation_apply(U&& Pi, V&& data, std::span<T> coeffs, int bs)
       {
         T acc = 0;
         for (std::size_t j = 0; j < cols; ++j)
-          acc += static_cast<X>(Pi(i, j)) * data(j, k);
+          acc += static_cast<X>(Pi[i, j]) * data[j, k];
         coeffs[bs * i + k] = acc;
       }
     }
@@ -553,8 +553,8 @@ void interpolate_nonmatching_maps(Function<T, U>& u1,
   // Evaluate v basis functions at reference interpolation points
   const auto [_basis_derivatives_reference0, b0shape]
       = element0->tabulate(X, Xshape, 0);
-  md::mdspan<const U, std::extents<std::size_t, 1, md::dynamic_extent,
-                                   md::dynamic_extent, md::dynamic_extent>>
+  md::mdspan<const U, md::extents<std::size_t, 1, md::dynamic_extent,
+                                  md::dynamic_extent, md::dynamic_extent>>
       basis_derivatives_reference0(_basis_derivatives_reference0.data(),
                                    b0shape);
 
@@ -563,11 +563,11 @@ void interpolate_nonmatching_maps(Function<T, U>& u1,
   std::vector<T> coeffs0(element0->space_dimension());
 
   std::vector<U> basis0_b(Xshape[0] * dim0 * value_size0);
-  md::mdspan<U, std::dextents<std::size_t, 3>> basis0(
-      basis0_b.data(), Xshape[0], dim0, value_size0);
+  md::mdspan<U, md::dextents<std::size_t, 3>> basis0(basis0_b.data(), Xshape[0],
+                                                     dim0, value_size0);
 
   std::vector<U> basis_reference0_b(Xshape[0] * dim0 * value_size_ref0);
-  md::mdspan<U, std::dextents<std::size_t, 3>> basis_reference0(
+  md::mdspan<U, md::dextents<std::size_t, 3>> basis_reference0(
       basis_reference0_b.data(), Xshape[0], dim0, value_size_ref0);
 
   // Size of (rank-2) tensor for symmetric elements
@@ -600,15 +600,15 @@ void interpolate_nonmatching_maps(Function<T, U>& u1,
 
   const std::size_t num_dofs_g = cmap.dim();
   std::vector<U> coord_dofs_b(num_dofs_g * gdim);
-  md::mdspan<U, std::dextents<std::size_t, 2>> coord_dofs(coord_dofs_b.data(),
-                                                          num_dofs_g, gdim);
+  md::mdspan<U, md::dextents<std::size_t, 2>> coord_dofs(coord_dofs_b.data(),
+                                                         num_dofs_g, gdim);
 
   std::vector<U> J_b(Xshape[0] * gdim * tdim);
-  md::mdspan<U, std::dextents<std::size_t, 3>> J(J_b.data(), Xshape[0], gdim,
-                                                 tdim);
+  md::mdspan<U, md::dextents<std::size_t, 3>> J(J_b.data(), Xshape[0], gdim,
+                                                tdim);
   std::vector<U> K_b(Xshape[0] * tdim * gdim);
-  md::mdspan<U, std::dextents<std::size_t, 3>> K(K_b.data(), Xshape[0], tdim,
-                                                 gdim);
+  md::mdspan<U, md::dextents<std::size_t, 3>> K(K_b.data(), Xshape[0], tdim,
+                                                gdim);
   std::vector<U> detJ(Xshape[0]);
   std::vector<U> det_scratch(2 * gdim * tdim);
 
@@ -616,14 +616,14 @@ void interpolate_nonmatching_maps(Function<T, U>& u1,
   const auto [_Pi_1, pi_shape] = element1->interpolation_operator();
   impl::mdspan_t<const U, 2> Pi_1(_Pi_1.data(), pi_shape);
 
-  using u_t = md::mdspan<U, std::dextents<std::size_t, 2>>;
-  using U_t = md::mdspan<const U, std::dextents<std::size_t, 2>>;
-  using J_t = md::mdspan<const U, std::dextents<std::size_t, 2>>;
-  using K_t = md::mdspan<const U, std::dextents<std::size_t, 2>>;
+  using u_t = md::mdspan<U, md::dextents<std::size_t, 2>>;
+  using U_t = md::mdspan<const U, md::dextents<std::size_t, 2>>;
+  using J_t = md::mdspan<const U, md::dextents<std::size_t, 2>>;
+  using K_t = md::mdspan<const U, md::dextents<std::size_t, 2>>;
   auto push_forward_fn0
       = element0->basix_element().template map_fn<u_t, U_t, J_t, K_t>();
 
-  using v_t = md::mdspan<const T, std::dextents<std::size_t, 2>>;
+  using v_t = md::mdspan<const T, md::dextents<std::size_t, 2>>;
   using V_t = decltype(md::submdspan(mapped_values0, 0, md::full_extent,
                                      md::full_extent));
   auto pull_back_fn1
@@ -644,7 +644,7 @@ void interpolate_nonmatching_maps(Function<T, U>& u1,
     {
       const int pos = 3 * x_dofs[i];
       for (int j = 0; j < gdim; ++j)
-        coord_dofs(i, j) = x_g[pos + j];
+        coord_dofs[i, j] = x_g[pos + j];
     }
 
     // Compute Jacobians and reference points for current cell
@@ -666,8 +666,8 @@ void interpolate_nonmatching_maps(Function<T, U>& u1,
       for (std::size_t k1 = 0; k1 < basis_reference0.extent(1); ++k1)
         for (std::size_t k2 = 0; k2 < basis_reference0.extent(2); ++k2)
         {
-          basis_reference0(k0, k1, k2)
-              = basis_derivatives_reference0(0, k0, k1, k2);
+          basis_reference0[k0, k1, k2]
+              = basis_derivatives_reference0[0, k0, k1, k2];
         }
 
     if (apply_dof_transformation0)
@@ -710,8 +710,8 @@ void interpolate_nonmatching_maps(Function<T, U>& u1,
           {
             T acc = 0;
             for (std::size_t i = 0; i < dim0; ++i)
-              acc += coeffs0[bs0 * i + k] * static_cast<T>(basis0(p, i, j));
-            values0(p, 0, j * bs0 + k) = acc;
+              acc += coeffs0[bs0 * i + k] * static_cast<T>(basis0[p, i, j]);
+            values0[p, 0, j * bs0 + k] = acc;
           }
         }
       }
@@ -732,9 +732,9 @@ void interpolate_nonmatching_maps(Function<T, U>& u1,
           }
           T acc = 0;
           for (std::size_t i = 0; i < dim0; ++i)
-            acc += coeffs0[bs0 * i + k] * static_cast<T>(basis0(p, i, 0));
-          values0(p, 0, row * matrix_size + k - rowstart) = acc;
-          values0(p, 0, row + matrix_size * (k - rowstart)) = acc;
+            acc += coeffs0[bs0 * i + k] * static_cast<T>(basis0[p, i, 0]);
+          values0[p, 0, row * matrix_size + k - rowstart] = acc;
+          values0[p, 0, row + matrix_size * (k - rowstart)] = acc;
         }
       }
     }
@@ -758,9 +758,9 @@ void interpolate_nonmatching_maps(Function<T, U>& u1,
           for (std::size_t i = 0; i < dim0; ++i)
           {
             acc += coeffs0[bs0 * i + c % bs0]
-                   * static_cast<T>(basis0(p, i, c / bs0));
+                   * static_cast<T>(basis0[p, i, c / bs0]);
           }
-          values0(p, 0, k) = acc;
+          values0[p, 0, k] = acc;
         }
       }
     }
@@ -969,7 +969,7 @@ void identity_mapped_evaluation(const FiniteElement<U>& element, bool symmetric,
 
   // Get interpolation operator
   const auto [_Pi, pi_shape] = element.interpolation_operator();
-  md::mdspan<const U, std::dextents<std::size_t, 2>> Pi(_Pi.data(), pi_shape);
+  md::mdspan<const U, md::dextents<std::size_t, 2>> Pi(_Pi.data(), pi_shape);
   const std::size_t num_interp_points = Pi.extent(1);
   assert(static_cast<int>(Pi.extent(0)) == num_scalar_dofs);
 
@@ -1085,17 +1085,17 @@ void piola_mapped_evaluation(const FiniteElement<U>& element, bool symmetric,
 
   // Create data structures for Jacobian info
   std::vector<U> J_b(Xshape[0] * gdim * tdim);
-  md::mdspan<U, std::dextents<std::size_t, 3>> J(J_b.data(), Xshape[0], gdim,
-                                                 tdim);
+  md::mdspan<U, md::dextents<std::size_t, 3>> J(J_b.data(), Xshape[0], gdim,
+                                                tdim);
   std::vector<U> K_b(Xshape[0] * tdim * gdim);
-  md::mdspan<U, std::dextents<std::size_t, 3>> K(K_b.data(), Xshape[0], tdim,
-                                                 gdim);
+  md::mdspan<U, md::dextents<std::size_t, 3>> K(K_b.data(), Xshape[0], tdim,
+                                                gdim);
   std::vector<U> detJ(Xshape[0]);
   std::vector<U> det_scratch(2 * gdim * tdim);
 
   std::vector<U> coord_dofs_b(num_dofs_g * gdim);
-  md::mdspan<U, std::dextents<std::size_t, 2>> coord_dofs(coord_dofs_b.data(),
-                                                          num_dofs_g, gdim);
+  md::mdspan<U, md::dextents<std::size_t, 2>> coord_dofs(coord_dofs_b.data(),
+                                                         num_dofs_g, gdim);
   const std::size_t value_size_ref = element.reference_value_size();
   std::vector<T> ref_data_b(Xshape[0] * 1 * value_size_ref);
   md::mdspan<
@@ -1127,7 +1127,7 @@ void piola_mapped_evaluation(const FiniteElement<U>& element, bool symmetric,
 
   // Get interpolation operator
   const auto [_Pi, pi_shape] = element.interpolation_operator();
-  md::mdspan<const U, std::dextents<std::size_t, 2>> Pi(_Pi.data(), pi_shape);
+  md::mdspan<const U, md::dextents<std::size_t, 2>> Pi(_Pi.data(), pi_shape);
 
   using u_t = md::mdspan<const T, md::dextents<std::size_t, 2>>;
   using U_t
@@ -1145,7 +1145,7 @@ void piola_mapped_evaluation(const FiniteElement<U>& element, bool symmetric,
     {
       const int pos = 3 * x_dofs[i];
       for (int j = 0; j < gdim; ++j)
-        coord_dofs(i, j) = x_g[pos + j];
+        coord_dofs[i, j] = x_g[pos + j];
     }
 
     // Compute J, detJ and K
@@ -1169,7 +1169,7 @@ void piola_mapped_evaluation(const FiniteElement<U>& element, bool symmetric,
       {
         for (std::size_t k0 = 0; k0 < Xshape[0]; ++k0)
         {
-          _vals(k0, 0, m)
+          _vals[k0, 0, m]
               = f[fshape[1] * (k * value_size + m) + offset * Xshape[0] + k0];
         }
       }
@@ -1402,7 +1402,7 @@ void interpolate(Function<T, U>& u1, const Function<T, U>& u0,
       valuesT_b.data(), value_size, dest_ranks.size());
   for (std::size_t i = 0; i < values.extent(0); ++i)
     for (std::size_t j = 0; j < values.extent(1); ++j)
-      valuesT(j, i) = values(i, j);
+      valuesT[j, i] = values[i, j];
 
   // Call local interpolation operator
   fem::interpolate<T>(u1, valuesT_b, {valuesT.extent(0), valuesT.extent(1)},

@@ -8,7 +8,7 @@
 
 #include "Topology.h"
 #include <algorithm>
-#include <basix/mdspan.hpp>
+#include <basix/types.h>
 #include <cassert>
 #include <concepts>
 #include <cstdint>

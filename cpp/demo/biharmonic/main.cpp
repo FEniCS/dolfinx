@@ -178,8 +178,8 @@ int main(int argc, char* argv[])
           for (std::size_t p = 0; p < x.extent(1); ++p)
           {
             auto pi = std::numbers::pi;
-            f[p] = 4.0 * std::pow(pi, 4) * std::sin(pi * x(0, p))
-                   * std::sin(pi * x(1, p));
+            f[p] = 4.0 * std::pow(pi, 4) * std::sin(pi * x[0, p])
+                   * std::sin(pi * x[1, p]);
           }
           return {std::move(f), std::vector<std::size_t>{f.size()}};
         });

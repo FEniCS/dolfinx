@@ -124,8 +124,8 @@
 #include <algorithm>
 #include <array>
 #include <basix/finite-element.h>
-#include <basix/mdspan.hpp>
 #include <basix/quadrature.h>
+#include <basix/types.h>
 #include <cassert>
 #include <cmath>
 #include <concepts>
@@ -160,7 +160,7 @@
 
 using namespace dolfinx;
 template <typename T, std::size_t n0, std::size_t n1>
-using mdspan2_t = md::mdspan<T, std::extents<std::size_t, n0, n1>>;
+using mdspan2_t = md::mdspan<T, md::extents<std::size_t, n0, n1>>;
 constexpr std::size_t p1_triangle_dofs_per_cell = 3;
 using p1_triangle_dofmap_t = mdspan2_t<const std::int32_t, md::dynamic_extent,
                                        p1_triangle_dofs_per_cell>;
@@ -205,7 +205,7 @@ A_ref(p1_triangle_basis_t<const T> phi, std::span<const T> w)
   for (std::size_t k = 0; k < phi.extent(1); ++k)   // quadrature point
     for (std::size_t i = 0; i < A.extent(0); ++i)   // row i
       for (std::size_t j = 0; j < A.extent(1); ++j) // column j
-        A(i, j) += w[k] * phi(0, k, i, 0) * phi(0, k, j, 0);
+        A[i, j] += w[k] * phi[0, k, i, 0] * phi[0, k, j, 0];
   return A_b;
 }
 
@@ -221,7 +221,7 @@ std::array<T, p1_triangle_dofs_per_cell> b_ref(p1_triangle_basis_t<const T> phi,
   std::array<T, p1_triangle_dofs_per_cell> b{};
   for (std::size_t k = 0; k < phi.extent(1); ++k) // quadrature point
     for (std::size_t i = 0; i < b.size(); ++i)    // row i
-      b[i] += w[k] * phi(0, k, i, 0);
+      b[i] += w[k] * phi[0, k, i, 0];
   return b;
 }
 
@@ -491,8 +491,8 @@ void assemble(MPI_Comm comm)
   // by this value maps a reference-cell integral to the physical cell.
   auto detJ = [](mdspan2_t<const T, 3, 3> x)
   {
-    return std::abs((x(0, 0) - x(1, 0)) * (x(2, 1) - x(1, 1))
-                    - (x(0, 1) - x(1, 1)) * (x(2, 0) - x(1, 0)));
+    return std::abs((x[0, 0] - x[1, 0]) * (x[2, 1] - x[1, 1])
+                    - (x[0, 1] - x[1, 1]) * (x[2, 0] - x[1, 0]));
   };
 
   // Compute the reference mass matrix once. Capturing a statically shaped
@@ -510,7 +510,7 @@ void assemble(MPI_Comm comm)
     mdspan2_t<T, p1_triangle_dofs_per_cell, p1_triangle_dofs_per_cell> _A(A);
     for (std::size_t i = 0; i < A_hat.extent(0); ++i)
       for (std::size_t j = 0; j < A_hat.extent(1); ++j)
-        _A(i, j) = scale * A_hat(i, j);
+        _A[i, j] = scale * A_hat[i, j];
   };
 
   // The load kernel follows the same pattern, now capturing the reference

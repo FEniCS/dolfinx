@@ -8,7 +8,7 @@
 
 #include "Topology.h"
 #include <algorithm>
-#include <basix/mdspan.hpp>
+#include <basix/types.h>
 #include <cassert>
 #include <concepts>
 #include <cstdint>
@@ -327,7 +327,7 @@ std::vector<std::int32_t> extract_cells_from_entities(
       std::vector<std::int32_t> sub_entities;
       sub_entities.reserve(entities.extent(0));
       for (std::size_t e = 0; e < entities.extent(0); ++e)
-        sub_entities.push_back(c_to_e->links(entities(e, 0))[entities(e, 1)]);
+        sub_entities.push_back(c_to_e->links(entities[e, 0])[entities[e, 1]]);
 
       // Map entity of `topology` to cell of `topology_c`
       return emap.sub_topology_to_topology(sub_entities, inverse);

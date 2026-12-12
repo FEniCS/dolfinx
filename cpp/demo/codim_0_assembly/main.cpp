@@ -108,7 +108,7 @@ int main(int argc, char* argv[])
           std::vector<std::int8_t> marker(x.extent(1), false);
           for (std::size_t p = 0; p < x.extent(1); ++p)
           {
-            if (std::abs(x(1, p)) <= 0.5 + eps)
+            if (std::abs(x[1, p]) <= 0.5 + eps)
               marker[p] = true;
           }
           return marker;

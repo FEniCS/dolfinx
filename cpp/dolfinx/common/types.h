@@ -6,7 +6,7 @@
 
 #pragma once
 
-#include <basix/mdspan.hpp>
+#include <basix/types.h>
 #include <complex>
 #include <concepts>
 #include <cstddef>
@@ -51,7 +51,7 @@ template <scalar T>
 using scalar_value_t = typename scalar_value<T>::type;
 
 /// @private mdspan/mdarray namespace
-namespace md = MDSPAN_IMPL_STANDARD_NAMESPACE;
+namespace md = basix::md;
 
 /// @brief Concept for a rank-2 mdspan-like type: exposes a
 /// `value_type`, has static `rank() == 2`, and supports two-index access
@@ -62,7 +62,7 @@ template <typename T>
 concept MDSpanRank2 = requires(std::remove_cvref_t<T> x, std::size_t i) {
   typename std::remove_cvref_t<T>::value_type;
   requires std::remove_cvref_t<T>::rank() == 2;
-  x(i, i);
+  x[i, i];
   { x.extent(i) } -> std::integral;
 };
 

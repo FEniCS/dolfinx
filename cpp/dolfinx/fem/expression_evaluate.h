@@ -15,7 +15,7 @@
 #include "pack.h"
 #include "traits.h"
 #include <algorithm>
-#include <basix/mdspan.hpp>
+#include <basix/types.h>
 #include <cassert>
 #include <cmath>
 #include <concepts>
@@ -366,7 +366,7 @@ void interpolate(Function<T, U>& u1, mesh::CellRange auto&& cells1,
   for (std::size_t i = 0; i < f.extent(0); ++i)
     for (std::size_t j = 0; j < f.extent(1); ++j)
       for (std::size_t k = 0; k < f.extent(2); ++k)
-        f1(k, i, j) = f(i, j, k);
+        f1[k, i, j] = f[i, j, k];
 
   // Interpolate values into appropriate space
   fem::interpolate<T>(u1, std::span<const T>(fdata1.data(), fdata1.size()),

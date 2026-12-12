@@ -7,7 +7,7 @@
 #pragma once
 
 #include <array>
-#include <basix/mdspan.hpp>
+#include <basix/types.h>
 #include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/MPI.h>
