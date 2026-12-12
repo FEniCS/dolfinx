@@ -268,6 +268,15 @@ jobs:
             --python-version 3.12 --implementation cp --abi abi3 --index-url https://test.pypi.org/simple \
             "fenics-ufl==${ufl_ref#v}" "fenics-basix==${basix_ref#v}" "fenics-ffcx==${ffcx_ref#v}"
 
+      - name: Use wheelhouse dependencies for the native build
+        if: ${{ env.BUILD_STACK == 'true' || inputs.dependency_index == 'testpypi' }}
+        shell: bash
+        run: |
+          {
+            if [[ "$BUILD_STACK" == "true" ]]; then echo --pre; fi
+            printf '%s\n' wheelhouse/fenics_*.whl
+          } > wheel-requirements.txt
+
       # The vcpkg overlay ports set the SCOTCH and SuperLU_DIST versions on all platforms.
       - name: Read SCOTCH and SuperLU_DIST versions
         shell: bash
@@ -298,6 +307,8 @@ jobs:
             CMAKE_GENERATOR=Ninja
 
           # DOLFINx C++ and its dependencies
+          CIBW_BEFORE_BUILD: python -m pip install -r wheel-requirements.txt
+          CIBW_INHERIT: "before-build-linux: append; before-build-macos: append; before-build-windows: append"
           CIBW_BEFORE_BUILD_LINUX: >
             dnf -y update &&
             dnf install -y dnf-plugins-core &&
@@ -335,7 +346,6 @@ jobs:
             cmake --build superlu_dist-build-dir/ &&
             cmake --install superlu_dist-build-dir/ &&
             echo /usr/local/lib64 > /etc/ld.so.conf.d/usr-local-lib64.conf && ldconfig &&
-            pip -v install ${{ env.BUILD_STACK == 'true' && '--pre wheelhouse/fenics_*.whl' || inputs.dependency_index == 'testpypi' && 'wheelhouse/fenics_*.whl' || '-r wheel-requirements.txt' }} &&
             pip -v install mpi4py scikit-build-core[pyproject] nanobind &&
             cmake -G Ninja -S dolfinx/cpp -B dolfinx-build-dir/ \
               -DPython3_EXECUTABLE=$(which python) \
@@ -378,7 +388,6 @@ jobs:
               -Denable_openmp=OFF &&
             cmake --build superlu_dist-build-dir/ &&
             sudo cmake --install superlu_dist-build-dir/ &&
-            pip -v install ${{ env.BUILD_STACK == 'true' && '--pre wheelhouse/fenics_*.whl' || inputs.dependency_index == 'testpypi' && 'wheelhouse/fenics_*.whl' || '-r wheel-requirements.txt' }} &&
             pip -v install wheel mpi4py scikit-build-core[pyproject] nanobind &&
             cmake -G Ninja -S $GITHUB_WORKSPACE/dolfinx/cpp -B $GITHUB_WORKSPACE/dolfinx-build-dir/ \
               -DPython3_EXECUTABLE=$(which python) \
@@ -393,8 +402,6 @@ jobs:
             sudo cmake --install dolfinx-build-dir/
 
           CIBW_BEFORE_BUILD_WINDOWS: >
-            pwsh -NoProfile -Command "if (Test-Path wheelhouse/fenics_basix-*.whl) { pip -v install ${{ env.BUILD_STACK == 'true' && '--pre' || '' }} (Get-ChildItem wheelhouse/fenics_*.whl).FullName }
-            else { pip -v install -r wheel-requirements.txt }; exit $LASTEXITCODE" &&
             pip -v install mpi4py ninja scikit-build-core[pyproject] nanobind delvewheel &&
             pwsh -NoProfile -Command "cmake -G Ninja -S dolfinx/cpp -B dolfinx-build-dir/
             ('-DPython3_EXECUTABLE=' + (Get-Command python.exe).Source)
