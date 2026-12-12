@@ -25,6 +25,17 @@ add_feature_info(
   "Add linker search paths to rpath of dolfinx target. Packagers may want to set to FALSE."
 )
 
+option(
+  DOLFINX_BUNDLE_CPP_LIBRARY
+  "Bundle the DOLFINx C++ library in the Python package."
+  OFF
+)
+add_feature_info(
+  DOLFINX_BUNDLE_CPP_LIBRARY
+  DOLFINX_BUNDLE_CPP_LIBRARY
+  "Bundle the DOLFINx C++ library in the Python package."
+)
+
 # Detect the installed nanobind package and import it into CMake
 execute_process(
   COMMAND "${Python_EXECUTABLE}" -m nanobind --cmake_dir
@@ -179,6 +190,24 @@ set_target_properties(
     INSTALL_RPATH_USE_LINK_PATH ${DOLFINX_INSTALL_RPATH_USE_LINK_PATH}
     WINDOWS_EXPORT_ALL_SYMBOLS ON
 )
+
+if(DOLFINX_BUNDLE_CPP_LIBRARY)
+  if(LINUX)
+    set_property(TARGET cpp APPEND PROPERTY INSTALL_RPATH "$ORIGIN/lib")
+  elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    set_property(TARGET cpp APPEND PROPERTY INSTALL_RPATH "@loader_path/lib")
+  else()
+    message(
+      FATAL_ERROR
+      "DOLFINX_BUNDLE_CPP_LIBRARY supports Linux and macOS only."
+    )
+  endif()
+
+  install(
+    IMPORTED_RUNTIME_ARTIFACTS dolfinx::dolfinx
+    LIBRARY DESTINATION dolfinx/lib
+  )
+endif()
 
 install(TARGETS cpp LIBRARY DESTINATION dolfinx)
 
