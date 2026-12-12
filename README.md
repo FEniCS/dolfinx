@@ -136,68 +136,29 @@ of tags, including versioned images, see
 
 #### pip (beta)
 
-To install the latest stable DOLFINx wheel, use Python 3.12 or later and
-the MPI package shown for your platform. The commands below use the DOLFINx
-wheel listing on TestPyPI and install dependencies from PyPI. The wheels
-include SuperLU_DIST for sparse direct solves and are built without PETSc.
+Activate a Python 3.12+ [virtual environment](https://docs.python.org/3/library/venv.html), then install the stable release for your platform.
 
-Linux (x86_64 and aarch64):
+**Linux** (x86_64 or aarch64, glibc 2.34+)
 
 ```shell
-python3 -m venv fenicsx-env
-source fenicsx-env/bin/activate
 python -m pip install --find-links https://test.pypi.org/simple/fenics-dolfinx/ fenics-dolfinx mpich
 ```
 
-The Linux wheels need glibc 2.34 or later, e.g. RHEL 9 or Ubuntu 22.04. Check
-with `ldd --version`. On older systems pip reports `from versions: none`.
-
-macOS (Apple silicon and Intel), with the Xcode Command Line Tools:
+**macOS 15+** (Apple silicon or Intel, Xcode Command Line Tools)
 
 ```shell
-python3 -m venv fenicsx-env
-source fenicsx-env/bin/activate
 python -m pip install --find-links https://test.pypi.org/simple/fenics-dolfinx/ fenics-dolfinx openmpi
 ```
 
-The macOS wheels need macOS 15 or later. Check with `sw_vers -productVersion`.
-On older systems pip reports `from versions: none`.
-
-Windows (x86_64), in PowerShell:
+**Windows** (x86_64, Visual Studio C++ Build Tools, PowerShell)
 
 ```powershell
-# Or install Python 3.12 or later and the Visual Studio C++ build tools manually
-winget install -e --id Python.Python.3.13
-winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
-```
-
-Then in a new PowerShell:
-
-```powershell
-py -3 -m venv fenicsx-env
-Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned -Force
-fenicsx-env\Scripts\Activate.ps1
 python -m pip install --find-links https://test.pypi.org/simple/fenics-dolfinx/ fenics-dolfinx impi-rt
-# Put mpiexec from impi-rt on the PATH, in each new session
+# Set the MPI path each time you activate the environment.
 $env:Path = "$env:VIRTUAL_ENV\Library\bin;$env:Path"
 ```
 
-Check that `mpiexec` comes from `fenicsx-env`, since another MPI on the `PATH`,
-e.g. from Homebrew, can shadow it. `which -a mpiexec` on Linux and macOS, or
-`Get-Command -All mpiexec` on Windows, should list the virtual environment's
-`mpiexec` first.
-
-**Nightly builds.** To try `main`, use the same setup in a fresh virtual
-environment and run the command below. Replace `mpich` with `openmpi`
-on macOS or `impi-rt` on Windows. The extra index provides the matching
-development builds of UFL, Basix, and FFCx.
-
-```shell
-python -m pip install --pre --extra-index-url https://test.pypi.org/simple/ fenics-dolfinx mpich
-```
-
-With `uv pip install`, also pass `--index-strategy unsafe-best-match` for
-the nightly command.
+**Nightly builds.** In a fresh environment, replace `--find-links` and its URL with `--pre --extra-index-url https://test.pypi.org/simple/`.
 
 ### From source
 
