@@ -148,14 +148,14 @@ jobs:
 
       - name: Install Intel MPI (Windows)
         if: runner.os == 'Windows'
-        uses: mpi4py/setup-mpi@v1.4.5
+        uses: mpi4py/setup-mpi@231cbb22b6143150c89040e33af4e08f12ee5481 # v1.4.5
         with:
           mpi: "intelmpi"
 
       # Ninja needs cl.exe on PATH.
       - name: Set up MSVC (Windows)
         if: runner.os == 'Windows'
-        uses: TheMrMilchmann/setup-msvc-dev@v4
+        uses: TheMrMilchmann/setup-msvc-dev@b01428496a7be6ea8716337c299ffccc9fadc0c8 # v4.1.1
         with:
           arch: x64
 
@@ -564,6 +564,6 @@ jobs:
           merge-multiple: true
 
       - name: Push to Test PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           repository-url: https://test.pypi.org/legacy/

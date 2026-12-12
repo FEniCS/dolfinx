@@ -60,7 +60,7 @@ jobs:
 
       # Ninja avoids vcpkg resolving debug libraries into a Release build.
       - name: Set up MSVC developer environment
-        uses: TheMrMilchmann/setup-msvc-dev@v4
+        uses: TheMrMilchmann/setup-msvc-dev@b01428496a7be6ea8716337c299ffccc9fadc0c8 # v4.1.1
         with:
           arch: amd64
 
@@ -204,7 +204,7 @@ jobs:
         run: |
           pip install gmsh networkx matplotlib scipy pyvista
 
-      - uses: pyvista/setup-headless-display-action@v5.2.0
+      - uses: pyvista/setup-headless-display-action@10e6efb97af3cd1523828f0e22c39f0e4567f3e4 # v5.2.0
 
       - name: Run Python demos, skip demo_comm-pattern (serial)
         working-directory: dolfinx-src/python/demo
