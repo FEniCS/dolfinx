@@ -252,7 +252,7 @@ SuperLU_DIST now accepts blocked matrices, including different row and column
 block sizes. The default column ordering is ParMETIS. Parallel symbolic
 factorization is enabled by default and can be controlled with `ParSymbFact`.
 Various bugs have been found and fixed upstream in SuperLU_DIST, and so we
-require SuperLU_DIST 9.3.2 and above.
+require SuperLU_DIST 9.4.0 and above.
 [#4252](https://github.com/FEniCS/dolfinx/pull/4252),
 [#4665](https://github.com/FEniCS/dolfinx/pull/4665).
 
