@@ -427,11 +427,15 @@ public:
     std::adjacent_difference(std::next(_val_recv_disp.begin()),
                              _val_recv_disp.end(), val_recv_count.begin());
 
+    // impl::data_ptr extracts a raw pointer from container::data(),
+    // handling both host (std::vector) and device containers
+    // (thrust::device_vector, whose data() returns a fancy pointer).
     int status = MPI_Ineighbor_alltoallv(
-        _ghost_value_data.data(), val_send_count.data(), _val_send_disp.data(),
-        dolfinx::MPI::mpi_t<value_type>, _ghost_value_data_in.data(),
-        val_recv_count.data(), _val_recv_disp.data(),
-        dolfinx::MPI::mpi_t<value_type>, _comm.comm(), &_request.request());
+        impl::data_ptr(_ghost_value_data), val_send_count.data(),
+        _val_send_disp.data(), dolfinx::MPI::mpi_t<value_type>,
+        impl::data_ptr(_ghost_value_data_in), val_recv_count.data(),
+        _val_recv_disp.data(), dolfinx::MPI::mpi_t<value_type>, _comm.comm(),
+        &_request.request());
     dolfinx::MPI::check_error(_comm.comm(), status);
   }
 
@@ -992,11 +996,15 @@ void MatrixCSR<Scalar, V, W, X>::mult(la::Vector<Scalar>& x,
   x.scatter_fwd_begin();
 
   std::int32_t nrowslocal = num_owned_rows();
-  std::span<const std::int64_t> Arow_ptr(row_ptr().data(), nrowslocal + 1);
-  std::span<const std::int32_t> Acols(cols().data(), Arow_ptr[nrowslocal]);
-  std::span<const std::int64_t> Aoff_diag_offset(off_diag_offset().data(),
-                                                 nrowslocal);
-  std::span<const Scalar> Avalues(values().data(),
+  // impl::data_ptr converts a fancy pointer (e.g. thrust::device_ptr)
+  // to a raw pointer, as required by std::span's constructor.
+  std::span<const std::int64_t> Arow_ptr(impl::data_ptr(row_ptr()),
+                                         nrowslocal + 1);
+  std::span<const std::int32_t> Acols(impl::data_ptr(cols()),
+                                      Arow_ptr[nrowslocal]);
+  std::span<const std::int64_t> Aoff_diag_offset(
+      impl::data_ptr(off_diag_offset()), nrowslocal);
+  std::span<const Scalar> Avalues(impl::data_ptr(values()),
                                   Arow_ptr[nrowslocal] * _bs[0] * _bs[1]);
 
   std::span<const Scalar> _x = x.array();
@@ -1062,11 +1070,15 @@ void MatrixCSR<Scalar, V, W, X>::multT(la::Vector<Scalar>& x,
                                        la::Vector<Scalar>& y) const
 {
   std::int32_t nrowslocal = num_owned_rows();
-  std::span<const std::int64_t> Arow_ptr(row_ptr().data(), nrowslocal + 1);
-  std::span<const std::int32_t> Acols(cols().data(), Arow_ptr[nrowslocal]);
-  std::span<const std::int64_t> Aoff_diag_offset(off_diag_offset().data(),
-                                                 nrowslocal);
-  std::span<const Scalar> Avalues(values().data(),
+  // impl::data_ptr converts a fancy pointer (e.g. thrust::device_ptr)
+  // to a raw pointer, as required by std::span's constructor.
+  std::span<const std::int64_t> Arow_ptr(impl::data_ptr(row_ptr()),
+                                         nrowslocal + 1);
+  std::span<const std::int32_t> Acols(impl::data_ptr(cols()),
+                                      Arow_ptr[nrowslocal]);
+  std::span<const std::int64_t> Aoff_diag_offset(
+      impl::data_ptr(off_diag_offset()), nrowslocal);
+  std::span<const Scalar> Avalues(impl::data_ptr(values()),
                                   Arow_ptr[nrowslocal] * _bs[0] * _bs[1]);
 
   std::span<const Scalar> _x = x.array();
