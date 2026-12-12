@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <boost/sort/sample_sort/sample_sort.hpp>
 #include <cassert>
 #include <concepts>
 #include <cstdint>
@@ -274,6 +275,47 @@ std::vector<std::int32_t> sort_by_perm(std::span<std::span<const T>> x)
     std::span<const T> column = x[col];
     radix_sort<BITS>(perm, [column](auto index) { return column[index]; });
   }
+  return perm;
+}
+
+/// @brief Compute the permutation array that sorts a 2D array, stored
+/// column-major, by row, using up to `num_threads` threads.
+///
+/// @param[in] x Columns to sort by, most (`x[0]`) to least
+/// (`x.back()`) significant.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
+/// @return Permutation array, as for the serial overload.
+/// @pre All spans in `x` have equal length.
+/// @note Stable, so the result does not depend on `num_threads`.
+/// @throws std::invalid_argument If `num_threads < 1`.
+template <std::integral T>
+std::vector<std::int32_t> sort_by_perm(std::span<const std::span<T>> x,
+                                       int num_threads)
+{
+  if (num_threads < 1)
+    throw std::invalid_argument("sort_by_perm: num_threads must be >= 1");
+
+  if (num_threads == 1)
+  {
+    std::vector<std::span<const T>> cols(x.begin(), x.end());
+    return sort_by_perm(std::span(cols));
+  }
+
+  std::vector<std::int32_t> perm(x.empty() ? 0 : x.front().size());
+  std::iota(perm.begin(), perm.end(), 0);
+  // Stable, so no tie-break is needed
+  boost::sort::sample_sort(
+      perm.begin(), perm.end(),
+      [x](std::int32_t i0, std::int32_t i1)
+      {
+        for (std::span<const T> col : x)
+        {
+          if (col[i0] != col[i1])
+            return col[i0] < col[i1];
+        }
+        return false;
+      },
+      num_threads);
   return perm;
 }
 
