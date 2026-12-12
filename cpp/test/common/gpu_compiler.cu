@@ -10,6 +10,20 @@
 // DOLFINx header. Called from the host-compiled test in
 // gpu_compiler.cpp.
 
+// Boost.Math < 1.92 marks its functions __host__ __device__ whenever
+// nvcc compiles, and in C++23 this includes std::float32_t etc.
+// overloads that nvcc rejects in device code. Boost.Math, reached via
+// Boost.Multiprecision in geometry/gjk.h, is host-only here, so its
+// configuration is read with __CUDACC__ hidden (Boost >= 1.92 makes
+// CUDA support opt-in).
+#include <boost/version.hpp>
+#if defined(__CUDACC__) && BOOST_VERSION < 109200
+#pragma push_macro("__CUDACC__")
+#undef __CUDACC__
+#include <boost/math/tools/config.hpp>
+#pragma pop_macro("__CUDACC__")
+#endif
+
 #include "dolfinx_headers.h"
 #include "gpu_compiler.h"
 #ifdef __HIP__
