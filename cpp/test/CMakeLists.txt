@@ -172,7 +172,7 @@ if(_gpu_language)
     )
   endif()
   string(TOLOWER "${_gpu_language}" _gpu_lang)
-  target_compile_features(unittests PRIVATE ${_gpu_lang}_std_20)
+  target_compile_features(unittests PRIVATE ${_gpu_lang}_std_23)
   set_target_properties(unittests PROPERTIES ${_gpu_language}_EXTENSIONS OFF)
 
   # Developer flags for the GPU compiler, so warnings in DOLFINx headers
