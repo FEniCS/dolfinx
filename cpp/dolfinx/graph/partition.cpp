@@ -527,6 +527,8 @@ graph::build::distribute(MPI_Comm comm, std::span<const std::int64_t> list,
   // source, with the same row count.
   std::vector<std::int32_t> send_count = plan.num_items_per_dest;
   std::vector<int> recv_count = plan.num_items_recv;
+  send_count.reserve(1); // Non-null data() for MPI if empty
+  recv_count.reserve(1);
   std::vector<std::int32_t> mpi_recv_disp = recv_disp;
   std::size_t self0 = recv_disp.back(), self1 = recv_disp.back();
   std::span<const std::int64_t> self_rows;

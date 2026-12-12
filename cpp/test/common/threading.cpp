@@ -104,4 +104,14 @@ TEST_CASE("Concatenate sub-range buffers", "[threading]")
     CHECK(dolfinx::common::concatenate(std::move(chunks))
           == std::vector<int>{1, 2, 3});
   }
+
+  SECTION("Joined buffers are released")
+  {
+    // concatenate takes an rvalue reference, so `chunks` is not moved
+    // from
+    std::vector<std::vector<int>> chunks{{1, 2}, {3}};
+    dolfinx::common::concatenate(std::move(chunks));
+    for (const std::vector<int>& c : chunks)
+      CHECK(c.capacity() == 0);
+  }
 }

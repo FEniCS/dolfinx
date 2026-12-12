@@ -100,7 +100,8 @@ void for_each_range(std::int64_t n, int num_threads, const F& f)
 /// @brief Concatenate per-sub-range buffers, in order.
 ///
 /// @param[in] chunks Buffers to join, e.g. one per sub-range of
-/// common::for_each_range. A single buffer is moved into the result.
+/// common::for_each_range. A single buffer is moved into the result;
+/// otherwise each buffer is released once joined.
 /// @return The buffers, joined end to end.
 template <typename T>
 std::vector<T> concatenate(std::vector<std::vector<T>>&& chunks)
@@ -114,8 +115,11 @@ std::vector<T> concatenate(std::vector<std::vector<T>>&& chunks)
 
   std::vector<T> joined;
   joined.reserve(size);
-  for (const std::vector<T>& c : chunks)
+  for (std::vector<T>& c : chunks)
+  {
     joined.insert(joined.end(), c.begin(), c.end());
+    c = std::vector<T>();
+  }
   return joined;
 }
 } // namespace dolfinx::common
