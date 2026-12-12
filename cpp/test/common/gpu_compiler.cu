@@ -120,7 +120,7 @@ bool check_interpolation(std::shared_ptr<mesh::Mesh<double>> mesh)
       {
         std::vector<double> f(x.extent(1));
         for (std::size_t p = 0; p < x.extent(1); ++p)
-          f[p] = x(0, p) + x(1, p);
+          f[p] = x[0, p] + x[1, p];
         return {std::move(f), {f.size()}};
       });
 
@@ -144,7 +144,7 @@ bool check_submesh(const mesh::Mesh<double>& mesh)
                               {
                                 std::vector<std::int8_t> marker(x.extent(1));
                                 for (std::size_t p = 0; p < x.extent(1); ++p)
-                                  marker[p] = x(0, p) <= 0.5;
+                                  marker[p] = x[0, p] <= 0.5;
                                 return marker;
                               });
   auto [submesh, cell_map, vertex_map, x_map]
