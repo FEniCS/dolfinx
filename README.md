@@ -150,9 +150,22 @@ python -m pip install --find-links https://test.pypi.org/simple/fenics-dolfinx/ 
 python -m pip install --find-links https://test.pypi.org/simple/fenics-dolfinx/ fenics-dolfinx openmpi
 ```
 
-**Windows** (x86_64, Visual Studio C++ Build Tools, PowerShell)
+**Windows** (x86_64, PowerShell)
+
+If you need Python or the Visual Studio C++ Build Tools, install them with
+WinGet. The C++ tools are needed to compile forms at runtime.
 
 ```powershell
+winget install -e --id Python.Python.3.13
+winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+```
+
+Open a new PowerShell window, then create and activate the environment:
+
+```powershell
+py -3 -m venv fenicsx-env
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned -Force
+.\fenicsx-env\Scripts\Activate.ps1
 python -m pip install --find-links https://test.pypi.org/simple/fenics-dolfinx/ fenics-dolfinx impi-rt
 # Set the MPI path each time you activate the environment.
 $env:Path = "$env:VIRTUAL_ENV\Library\bin;$env:Path"
