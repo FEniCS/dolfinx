@@ -11,7 +11,7 @@
 #include "FunctionSpace.h"
 #include "interpolate.h"
 #include <algorithm>
-#include <basix/mdspan.hpp>
+#include <basix/types.h>
 #include <concepts>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/types.h>
@@ -468,12 +468,12 @@ public:
       {
         const int pos = 3 * x_dofs[i];
         for (std::size_t j = 0; j < gdim; ++j)
-          coord_dofs(i, j) = x_g[pos + j];
+          coord_dofs[i, j] = x_g[pos + j];
       }
 
       std::size_t p = std::ranges::distance(cells.begin(), cell_it);
       for (std::size_t j = 0; j < gdim; ++j)
-        xp(0, j) = x[p * xshape[1] + j];
+        xp[0, j] = x[p * xshape[1] + j];
 
       auto _J = md::submdspan(J, p, md::full_extent, md::full_extent);
       auto _K = md::submdspan(K, p, md::full_extent, md::full_extent);
@@ -490,7 +490,7 @@ public:
         CoordinateElement<geometry_type>::compute_jacobian_inverse(_J, _K);
         std::array<geometry_type, 3> x0{0, 0, 0};
         for (std::size_t i = 0; i < coord_dofs.extent(1); ++i)
-          x0[i] += coord_dofs(0, i);
+          x0[i] += coord_dofs[0, i];
         CoordinateElement<geometry_type>::pull_back_affine(Xp, _K, x0, xp);
         detJ[p]
             = CoordinateElement<geometry_type>::compute_jacobian_determinant(
@@ -511,7 +511,7 @@ public:
       }
 
       for (std::size_t j = 0; j < X.extent(1); ++j)
-        X(p, j) = Xpb[j];
+        X[p, j] = Xpb[j];
     }
 
     // Prepare basis function data structures
@@ -599,12 +599,12 @@ public:
             {
               u[p * ushape[1]
                 + (j * bs_element + row * matrix_size + k - rowstart)]
-                  += coefficients[bs_element * i + k] * basis_values(i, j);
+                  += coefficients[bs_element * i + k] * basis_values[i, j];
               if (k - rowstart != row)
               {
                 u[p * ushape[1]
                   + (j * bs_element + row + matrix_size * (k - rowstart))]
-                    += coefficients[bs_element * i + k] * basis_values(i, j);
+                    += coefficients[bs_element * i + k] * basis_values[i, j];
               }
             }
           }
@@ -620,7 +620,7 @@ public:
             for (std::size_t j = 0; j < value_size; ++j)
             {
               u[p * ushape[1] + (j * bs_element + k)]
-                  += coefficients[bs_element * i + k] * basis_values(i, j);
+                  += coefficients[bs_element * i + k] * basis_values[i, j];
             }
           }
         }

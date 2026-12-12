@@ -6,7 +6,7 @@
 #pragma once
 
 #include <array>
-#include <basix/mdspan.hpp>
+#include <basix/types.h>
 #include <concepts>
 #include <cstdint>
 #include <dolfinx/common/types.h>
@@ -163,7 +163,7 @@ concept DofMapPackCells
 template <class T>
 concept DofMapPackEntities
     = DofMapPackBase<T> and requires(const std::remove_cvref_t<T>& t) {
-        { t.entities(0, 0) } -> std::convertible_to<std::int32_t>;
+        { t.entities[0, 0] } -> std::convertible_to<std::int32_t>;
       };
 
 /// @brief Concept for the degree-of-freedom map data passed to the
@@ -172,7 +172,7 @@ concept DofMapPackEntities
 template <class T>
 concept DofMapPackFacets
     = DofMapPackBase<T> and requires(const std::remove_cvref_t<T>& t) {
-        { t.entities(0, 0, 0) } -> std::convertible_to<std::int32_t>;
+        { t.entities[0, 0, 0] } -> std::convertible_to<std::int32_t>;
       };
 
 /// @brief Data for one form argument (test or trial function) passed

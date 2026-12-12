@@ -10,7 +10,7 @@
 #pragma once
 
 #include "ElementDofLayout.h"
-#include <basix/mdspan.hpp>
+#include <basix/types.h>
 #include <concepts>
 #include <cstdlib>
 #include <dolfinx/common/MPI.h>

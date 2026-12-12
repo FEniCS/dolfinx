@@ -14,7 +14,7 @@
 #include "traits.h"
 #include <algorithm>
 #include <array>
-#include <basix/mdspan.hpp>
+#include <basix/types.h>
 #include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>

@@ -14,7 +14,7 @@
 #include "types.h"
 #include <algorithm>
 #include <array>
-#include <basix/mdspan.hpp>
+#include <basix/types.h>
 #include <boost/unordered/unordered_flat_map.hpp>
 #include <cassert>
 #include <cmath>

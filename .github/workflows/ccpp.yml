@@ -323,6 +323,9 @@ jobs:
           apt-get -y update
           v=$(echo "$CUDA_VERSION" | tr . -)
           apt-get install -y --no-install-recommends cuda-nvcc-$v cuda-cudart-dev-$v
+          # CMake < 4.4 does not know nvcc's C++23 flag (cuda_std_23)
+          pip install cmake
+          cmake --version
           echo "GPU_COMPILER=/usr/local/cuda-$CUDA_VERSION/bin/nvcc" >> $GITHUB_ENV
 
       # ROCm Core SDK from AMD's repository

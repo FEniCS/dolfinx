@@ -107,7 +107,7 @@ mesh::Mesh<T> refinement::uniform_refine(const mesh::Mesh<T>& mesh,
     {
       auto vertices = c_to_v->links(c);
       for (std::size_t i = 0; i < vertices.size(); ++i)
-        vertex_to_x[vertices[i]] = x_dofmap(c, entity_dofs[i]);
+        vertex_to_x[vertices[i]] = x_dofmap[c, entity_dofs[i]];
     }
   }
 

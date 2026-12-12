@@ -14,7 +14,7 @@
 // differs from the argument's, and an active dof transformation.
 
 #include <array>
-#include <basix/mdspan.hpp>
+#include <basix/types.h>
 #include <catch2/catch_test_macros.hpp>
 #include <concepts>
 #include <cstdint>

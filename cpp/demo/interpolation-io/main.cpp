@@ -78,7 +78,7 @@ void interpolate_scalar(std::shared_ptr<mesh::Mesh<U>> mesh,
       {
         std::vector<T> f(x.extent(1));
         for (std::size_t p = 0; p < x.extent(1); ++p)
-          f[p] = std::sin(2 * std::numbers::pi * x(0, p));
+          f[p] = std::sin(2 * std::numbers::pi * x[0, p]);
         return {std::move(f), std::vector<std::size_t>{f.size()}};
       });
 
@@ -141,7 +141,7 @@ void interpolate_nedelec(std::shared_ptr<mesh::Mesh<U>> mesh,
                               {
                                 std::vector<std::int8_t> marked(x.extent(1));
                                 for (std::size_t i = 0; i < x.extent(1); ++i)
-                                  marked[i] = x(0, i) <= 0.5;
+                                  marked[i] = x[0, i] <= 0.5;
                                 return marked;
                               });
   std::vector cells1
@@ -150,7 +150,7 @@ void interpolate_nedelec(std::shared_ptr<mesh::Mesh<U>> mesh,
                               {
                                 std::vector<std::int8_t> marked(x.extent(1));
                                 for (std::size_t i = 0; i < x.extent(1); ++i)
-                                  marked[i] = x(0, i) >= 0.5;
+                                  marked[i] = x[0, i] >= 0.5;
                                 return marked;
                               });
 

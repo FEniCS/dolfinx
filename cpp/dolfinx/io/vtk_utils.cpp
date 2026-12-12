@@ -41,7 +41,7 @@ io::extract_vtk_connectivity(
   {
     // For each cell, get the 'nodes' and place in VTK order
     for (std::size_t i = 0; i < num_nodes; ++i)
-      topology[c * shape[1] + i] = dofmap_x(c, vtkmap[i]);
+      topology[c * shape[1] + i] = dofmap_x[c, vtkmap[i]];
   }
 
   return {std::move(topology), shape};

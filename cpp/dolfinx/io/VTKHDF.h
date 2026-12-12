@@ -14,8 +14,8 @@
 #include <array>
 #include <basix/cell.h>
 #include <basix/finite-element.h>
-#include <basix/mdspan.hpp>
 #include <basix/polyset.h>
+#include <basix/types.h>
 #include <cassert>
 #include <concepts>
 #include <cstddef>
@@ -197,7 +197,7 @@ void write_mesh(const std::filesystem::path& filename,
     local_dm.reserve(g_dofmap.extent(1) * num_cells[i]);
     for (int j = 0; j < num_cells[i]; ++j)
       for (std::size_t k = 0; k < g_dofmap.extent(1); ++k)
-        local_dm.push_back(g_dofmap(j, inverse_perm[k]));
+        local_dm.push_back(g_dofmap[j, inverse_perm[k]]);
 
     std::vector<std::int64_t> global_dm(local_dm.size());
     geom_imap->local_to_global(local_dm, global_dm);

@@ -42,7 +42,7 @@
 #include <vector>
 
 namespace nb = nanobind;
-namespace md = MDSPAN_IMPL_STANDARD_NAMESPACE;
+namespace md = basix::md;
 
 namespace dolfinx_wrappers
 {

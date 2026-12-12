@@ -9,7 +9,7 @@
 #include "cells.h"
 #include <algorithm>
 #include <array>
-#include <basix/mdspan.hpp>
+#include <basix/types.h>
 #include <concepts>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
@@ -133,7 +133,7 @@ tabulate_lagrange_dof_coordinates(const fem::FunctionSpace<T>& V)
     // Extract cell geometry
     for (std::size_t i = 0; i < dofmap_x.extent(1); ++i)
       for (std::size_t j = 0; j < gdim; ++j)
-        coordinate_dofs(i, j) = x_g[3 * dofmap_x(c, i) + j];
+        coordinate_dofs[i, j] = x_g[3 * dofmap_x[c, i] + j];
 
     // Tabulate dof coordinates on cell
     cmap.push_forward(x, coordinate_dofs, phi);
@@ -149,7 +149,7 @@ tabulate_lagrange_dof_coordinates(const fem::FunctionSpace<T>& V)
     {
       std::int32_t dof = dofs[i];
       for (std::size_t j = 0; j < gdim; ++j)
-        coords[3 * dof + j] = x(i, j);
+        coords[3 * dof + j] = x[i, j];
     }
   }
 

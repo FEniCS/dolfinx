@@ -9,7 +9,7 @@
 #include "array.h"
 #include "pycoeff.h"
 #include <array>
-#include <basix/mdspan.hpp>
+#include <basix/types.h>
 #include <cstdint>
 #include <dolfinx/common/types.h>
 #include <dolfinx/fem/DofMap.h>
@@ -50,7 +50,7 @@ namespace dolfinx_wrappers
 {
 namespace nb = nanobind;
 
-namespace md = MDSPAN_IMPL_STANDARD_NAMESPACE;
+namespace md = basix::md;
 
 /// @brief Call `f` with `entities` viewed as a rank-1 mdspan of cells,
 /// or a rank-2 mdspan of (cell, local entity index) pairs.

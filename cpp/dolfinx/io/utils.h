@@ -7,7 +7,7 @@
 #pragma once
 
 #include <array>
-#include <basix/mdspan.hpp>
+#include <basix/types.h>
 #include <boost/unordered/unordered_flat_map.hpp>
 #include <dolfinx/common/log.h>
 #include <dolfinx/common/types.h>
@@ -113,7 +113,7 @@ std::pair<std::vector<std::int32_t>, std::vector<T>> distribute_entity_data(
     {
       std::span entity(entities_v.data() + e * num_vert_per_e, num_vert_per_e);
       for (std::size_t i = 0; i < num_vert_per_e; ++i)
-        entity[i] = ents(e, entity_vertex_dofs[i]);
+        entity[i] = ents[e, entity_vertex_dofs[i]];
       std::ranges::sort(entity);
     }
 
@@ -145,7 +145,7 @@ std::pair<std::vector<std::int32_t>, std::vector<T>> distribute_entity_data(
     for (std::size_t e = 0; e < pm_entities.extent(0); ++e)
     {
       dest0.push_back(
-          dolfinx::MPI::index_owner(size, pm_entities(e, 0), pm_num_nodes_g));
+          dolfinx::MPI::index_owner(size, pm_entities[e, 0], pm_num_nodes_g));
     }
     std::vector<int> perm(dest0.size());
     std::iota(perm.begin(), perm.end(), 0);
@@ -344,7 +344,7 @@ std::pair<std::vector<std::int32_t>, std::vector<T>> distribute_entity_data(
     {
       std::span e_recv(entities.data_handle() + e * entities.extent(1),
                        entities.extent(1));
-      auto [it0, it1] = node_to_rank.equal_range(entities(e, 0));
+      auto [it0, it1] = node_to_rank.equal_range(entities[e, 0]);
       for (auto it = it0; it != it1; ++it)
       {
         int p = it->second;
@@ -461,7 +461,7 @@ std::pair<std::vector<std::int32_t>, std::vector<T>> distribute_entity_data(
       bool entity_found = true;
       for (std::size_t i = 0; i < entities_data.extent(1); ++i)
       {
-        if (auto it = input_idx_to_vertex.find(entities_data(e, i));
+        if (auto it = input_idx_to_vertex.find(entities_data[e, i]);
             it == input_idx_to_vertex.end())
         {
           // As soon as this received index is not in locally owned

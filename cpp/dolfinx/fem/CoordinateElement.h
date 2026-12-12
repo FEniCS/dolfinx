@@ -11,7 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <basix/element-families.h>
-#include <basix/mdspan.hpp>
+#include <basix/types.h>
 #include <cmath>
 #include <concepts>
 #include <cstdint>
@@ -179,7 +179,7 @@ public:
                    J.extent(1));
       for (std::size_t i = 0; i < B.extent(0); ++i)
         for (std::size_t j = 0; j < B.extent(1); ++j)
-          B(i, j) = J(j, i);
+          B[i, j] = J[j, i];
 
       // Zero working memory of BA
       std::fill_n(BA.data_handle(), BA.size(), 0);
@@ -203,7 +203,7 @@ public:
   {
     for (std::size_t i = 0; i < x.extent(0); ++i)
       for (std::size_t j = 0; j < x.extent(1); ++j)
-        x(i, j) = 0;
+        x[i, j] = 0;
 
     // Compute x = phi * cell_geometry;
     math::dot(phi, cell_geometry, x);
@@ -228,13 +228,13 @@ public:
     assert(x.extent(1) == K.extent(1));
     for (std::size_t i = 0; i < X.extent(0); ++i)
       for (std::size_t j = 0; j < X.extent(1); ++j)
-        X(i, j) = 0;
+        X[i, j] = 0;
 
     // Calculate X for each point
     for (std::size_t p = 0; p < x.extent(0); ++p)
       for (std::size_t i = 0; i < K.extent(0); ++i)
         for (std::size_t j = 0; j < K.extent(1); ++j)
-          X(p, i) += K(i, j) * (x(p, j) - x0[j]);
+          X[p, i] += K[i, j] * (x[p, j] - x0[j]);
   }
 
   /// mdspan typedef

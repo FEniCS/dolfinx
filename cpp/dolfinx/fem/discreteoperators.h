@@ -283,7 +283,7 @@ void discrete_curl(const FunctionSpace<T>& V0, const FunctionSpace<T>& V1,
       for (std::size_t phi = 0; phi < Phi0.extent(2); ++phi)   // phi_i
         for (std::size_t d = 0; d < Phi0.extent(3); ++d)       // Comp. of phi
           for (std::size_t dx = 0; dx < dPhi0.extent(2); ++dx) // dx
-            dPhi0(p, phi, dx, d) = Phi0(dx + 1, p, phi, d);
+            dPhi0[p, phi, dx, d] = Phi0[dx + 1, p, phi, d];
 
     for (std::size_t p = 0; p < dPhi0.extent(0); ++p) // point
     {
@@ -307,9 +307,9 @@ void discrete_curl(const FunctionSpace<T>& V0, const FunctionSpace<T>& V1,
     {
       for (std::size_t i = 0; i < curl.extent(1); ++i) // phi_i
       {
-        curl(p, i, 0) = dPhi0(p, i, 1, 2) - dPhi0(p, i, 2, 1);
-        curl(p, i, 1) = dPhi0(p, i, 2, 0) - dPhi0(p, i, 0, 2);
-        curl(p, i, 2) = dPhi0(p, i, 0, 1) - dPhi0(p, i, 1, 0);
+        curl[p, i, 0] = dPhi0[p, i, 1, 2] - dPhi0[p, i, 2, 1];
+        curl[p, i, 1] = dPhi0[p, i, 2, 0] - dPhi0[p, i, 0, 2];
+        curl[p, i, 2] = dPhi0[p, i, 0, 1] - dPhi0[p, i, 1, 0];
       }
     }
 
@@ -324,9 +324,9 @@ void discrete_curl(const FunctionSpace<T>& V0, const FunctionSpace<T>& V1,
       for (std::size_t k = 0; k < curl.extent(2); ++k)   // component
         for (std::size_t p = 0; p < curl.extent(0); ++p) // point
         {
-          T pi_val = Pi_1(j, k * curl.extent(0) + p);
+          T pi_val = Pi_1[j, k * curl.extent(0) + p];
           for (std::size_t i = 0; i < space_dim0; ++i) // V0 basis function
-            Ab[space_dim0 * j + i] += static_cast<U>(pi_val * curl(p, i, k));
+            Ab[space_dim0 * j + i] += static_cast<U>(pi_val * curl[p, i, k]);
         }
 
     if (apply_inverse_dof_transform1)
@@ -630,7 +630,7 @@ void interpolation_matrix(const FunctionSpace<U>& V0,
     for (std::size_t i = 0; i < x_dofs.size(); ++i)
     {
       for (int j = 0; j < gdim; ++j)
-        coord_dofs(i, j) = x_g[3 * x_dofs[i] + j];
+        coord_dofs[i, j] = x_g[3 * x_dofs[i] + j];
     }
 
     // Compute Jacobians and reference points for current cell. For an
@@ -704,7 +704,7 @@ void interpolation_matrix(const FunctionSpace<U>& V0,
       for (std::size_t i = 0; i < dim0; ++i)
         for (std::size_t j = 0; j < value_size0; ++j)
           for (int k = 0; k < bs0; ++k)
-            basis_values(p, i * bs0 + k, j * bs0 + k) = basis0(p, i, j);
+            basis_values[p, i * bs0 + k, j * bs0 + k] = basis0[p, i, j];
 
     // Pull back the physical values to the reference of output space
     for (std::size_t p = 0; p < basis_values.extent(0); ++p)
@@ -727,7 +727,7 @@ void interpolation_matrix(const FunctionSpace<U>& V0,
       for (std::size_t i = 0; i < mapped_values.extent(0); ++i)
         for (std::size_t j = 0; j < mapped_values.extent(1); ++j)
           for (std::size_t k = 0; k < mapped_values.extent(2); ++k)
-            A(i, k, j) = mapped_values(i, j, k);
+            A[i, k, j] = mapped_values[i, j, k];
     }
     else
     {
@@ -750,11 +750,11 @@ void interpolation_matrix(const FunctionSpace<U>& V0,
           for (std::size_t k = 0; k < mapped_values.extent(2); ++k)
             for (std::size_t p = 0; p < num_pts; ++p)
             {
-              U pi_val = Pi_1(idof, k * num_pts + p);
+              U pi_val = Pi_1[idof, k * num_pts + p];
               for (std::size_t i = 0; i < space_dim0; ++i) // V0 basis fn
               {
                 Ab[space_dim0 * idof + i]
-                    += static_cast<T>(pi_val * mapped_values(p, i, k));
+                    += static_cast<T>(pi_val * mapped_values[p, i, k]);
               }
             }
       }
@@ -764,11 +764,11 @@ void interpolation_matrix(const FunctionSpace<U>& V0,
           for (int k = 0; k < bs1; ++k)
             for (std::size_t p = 0; p < num_pts; ++p)
             {
-              U pi_val = Pi_1(idof, p);
+              U pi_val = Pi_1[idof, p];
               for (std::size_t i = 0; i < space_dim0; ++i) // V0 basis fn
               {
                 Ab[space_dim0 * (bs1 * idof + k) + i]
-                    += static_cast<T>(pi_val * mapped_values(p, i, k));
+                    += static_cast<T>(pi_val * mapped_values[p, i, k]);
               }
             }
       }
@@ -790,7 +790,7 @@ void interpolation_matrix(const FunctionSpace<U>& V0,
         {
           for (std::size_t j = 0; j < space_dim0; ++j)
             for (int k = 0; k < row_bs; ++k)
-              A(i * row_bs + k, j) = 0.0;
+              A[i * row_bs + k, j] = 0.0;
         }
         row_added[r] = 1;
       }
