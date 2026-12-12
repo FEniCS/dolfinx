@@ -259,32 +259,14 @@ jobs:
         shell: bash
         run: mkdir -p wheelhouse/
 
-      # Resolve for CPython 3.12. The Basix abi3 wheel also serves the 3.13
-      # and 3.14 clean-install tests. Only the URLs travel with the artifact.
-      - name: Resolve release wheels from the selected index
-        id: dependencies
-        if: ${{ env.BUILD_STACK != 'true' }}
-        env:
-          INDEX_URL: ${{ inputs.dependency_index == 'testpypi' && 'https://test.pypi.org/simple' || 'https://pypi.org/simple' }}
+      - name: Download released dependencies from TestPyPI
+        if: ${{ inputs.dependency_index == 'testpypi' }}
         shell: bash
         run: |
-          version=$(python -c 'from pathlib import Path; import tomlkit; print(tomlkit.parse(Path("dolfinx/python/pyproject.toml").read_text())["project"]["version"])')
-          if [[ "$version" == *.dev* ]]; then
-            if [[ "$INDEX_URL" != "https://pypi.org/simple" ]]; then
-              echo "::error::Selecting TestPyPI dependencies requires a final DOLFINx release"
-              exit 1
-            fi
-            exit 0
-          fi
           source dolfinx/.github/workflows/fenicsx-refs.env
-          python -m pip --isolated install --dry-run --ignore-installed --no-deps \
-            --python-version 3.12 --implementation cp --abi abi3 \
-            --only-binary=:all: --index-url "$INDEX_URL" \
-            --report dependency-wheels.json "fenics-ufl==${ufl_ref#v}" "fenics-basix==${basix_ref#v}" "fenics-ffcx==${ffcx_ref#v}"
-          jq -er '.install[] | "\(.metadata.name) @ \(.download_info.url)#sha256=\(.download_info.archive_info.hashes.sha256)"' \
-            dependency-wheels.json > wheelhouse/release-constraints.txt
-          cat wheelhouse/release-constraints.txt
-          echo "constrained=true" >> "$GITHUB_OUTPUT"
+          python -m pip --isolated download --dest wheelhouse --no-deps --only-binary=:all: \
+            --python-version 3.12 --implementation cp --abi abi3 --index-url https://test.pypi.org/simple \
+            "fenics-ufl==${ufl_ref#v}" "fenics-basix==${basix_ref#v}" "fenics-ffcx==${ffcx_ref#v}"
 
       # The vcpkg overlay ports set the SCOTCH and SuperLU_DIST versions on all platforms.
       - name: Read SCOTCH and SuperLU_DIST versions
@@ -299,9 +281,7 @@ jobs:
           python -m cibuildwheel --output-dir wheelhouse/ dolfinx/python
         env:
           # Environment
-          CIBW_ENVIRONMENT_LINUX: >
-            PIP_FIND_LINKS=/project/wheelhouse
-            ${{ steps.dependencies.outputs.constrained == 'true' && 'PIP_CONSTRAINT=/project/wheelhouse/release-constraints.txt' || '' }}
+          CIBW_ENVIRONMENT_LINUX: PIP_FIND_LINKS=/project/wheelhouse
 
           # When using Homebrew the packaged .so are always built on the macOS
           # SDK version of the current system. Consequently
@@ -309,13 +289,11 @@ jobs:
           # current system.
           CIBW_ENVIRONMENT_MACOS: >
             PIP_FIND_LINKS=$GITHUB_WORKSPACE/wheelhouse
-            ${{ steps.dependencies.outputs.constrained == 'true' && 'PIP_CONSTRAINT=$GITHUB_WORKSPACE/wheelhouse/release-constraints.txt' || '' }}
             MACOSX_DEPLOYMENT_TARGET=$(xcrun --sdk macosx --show-sdk-version)
             CMAKE_PREFIX_PATH=$GITHUB_WORKSPACE/dolfinx-install:$(brew --prefix)
 
           CIBW_ENVIRONMENT_WINDOWS: >
             PIP_FIND_LINKS=$GITHUB_WORKSPACE/wheelhouse
-            ${{ steps.dependencies.outputs.constrained == 'true' && 'PIP_CONSTRAINT=$GITHUB_WORKSPACE/wheelhouse/release-constraints.txt' || '' }}
             CMAKE_PREFIX_PATH=$GITHUB_WORKSPACE/dolfinx-install
             CMAKE_GENERATOR=Ninja
 
@@ -357,7 +335,7 @@ jobs:
             cmake --build superlu_dist-build-dir/ &&
             cmake --install superlu_dist-build-dir/ &&
             echo /usr/local/lib64 > /etc/ld.so.conf.d/usr-local-lib64.conf && ldconfig &&
-            pip -v install ${{ steps.dependencies.outputs.constrained != 'true' && '--pre' || '' }} ${{ env.BUILD_STACK == 'true' && 'wheelhouse/fenics_*.whl' || 'fenics-basix fenics-ffcx' }} &&
+            pip -v install ${{ env.BUILD_STACK == 'true' && '--pre wheelhouse/fenics_*.whl' || inputs.dependency_index == 'testpypi' && 'wheelhouse/fenics_*.whl' || '-r wheel-requirements.txt' }} &&
             pip -v install mpi4py scikit-build-core[pyproject] nanobind &&
             cmake -G Ninja -S dolfinx/cpp -B dolfinx-build-dir/ \
               -DPython3_EXECUTABLE=$(which python) \
@@ -400,7 +378,7 @@ jobs:
               -Denable_openmp=OFF &&
             cmake --build superlu_dist-build-dir/ &&
             sudo cmake --install superlu_dist-build-dir/ &&
-            pip -v install ${{ steps.dependencies.outputs.constrained != 'true' && '--pre' || '' }} ${{ env.BUILD_STACK == 'true' && 'wheelhouse/fenics_*.whl' || 'fenics-basix fenics-ffcx' }} &&
+            pip -v install ${{ env.BUILD_STACK == 'true' && '--pre wheelhouse/fenics_*.whl' || inputs.dependency_index == 'testpypi' && 'wheelhouse/fenics_*.whl' || '-r wheel-requirements.txt' }} &&
             pip -v install wheel mpi4py scikit-build-core[pyproject] nanobind &&
             cmake -G Ninja -S $GITHUB_WORKSPACE/dolfinx/cpp -B $GITHUB_WORKSPACE/dolfinx-build-dir/ \
               -DPython3_EXECUTABLE=$(which python) \
@@ -415,8 +393,8 @@ jobs:
             sudo cmake --install dolfinx-build-dir/
 
           CIBW_BEFORE_BUILD_WINDOWS: >
-            pwsh -NoProfile -Command "if ($env:BUILD_STACK -eq 'true') { pip -v install --pre (Get-ChildItem wheelhouse/fenics_*.whl).FullName }
-            else { pip -v install ${{ steps.dependencies.outputs.constrained != 'true' && '--pre' || '' }} fenics-basix fenics-ffcx }; exit $LASTEXITCODE" &&
+            pwsh -NoProfile -Command "if (Test-Path wheelhouse/fenics_basix-*.whl) { pip -v install ${{ env.BUILD_STACK == 'true' && '--pre' || '' }} (Get-ChildItem wheelhouse/fenics_*.whl).FullName }
+            else { pip -v install -r wheel-requirements.txt }; exit $LASTEXITCODE" &&
             pip -v install mpi4py ninja scikit-build-core[pyproject] nanobind delvewheel &&
             pwsh -NoProfile -Command "cmake -G Ninja -S dolfinx/cpp -B dolfinx-build-dir/
             ('-DPython3_EXECUTABLE=' + (Get-Command python.exe).Source)
@@ -505,7 +483,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: wheelhouse-${{ matrix.os }}
-          path: wheelhouse/*
+          path: ${{ env.BUILD_STACK == 'true' && 'wheelhouse/*' || 'wheelhouse/fenics_dolfinx-*.whl' }}
 
       - name: Test in clean python image with pypi MPICH
         if: runner.os == 'Linux'
@@ -513,14 +491,14 @@ jobs:
           cd dolfinx && sudo git clean -fdx && cd ../
           mkdir -p jit-config/dolfinx
           echo '{ "cffi_extra_compile_args": ["-g0", "-O0" ] }' > jit-config/dolfinx/dolfinx_jit_options.json
-          docker run ${{ steps.dependencies.outputs.constrained == 'true' && '-e PIP_CONSTRAINT=/shared/release-constraints.txt' || '' }} -v "$(pwd)/dolfinx:/dolfinx" -v "$(pwd)/wheelhouse:/shared" -v "$(pwd)/jit-config:/config" \
+          docker run -v "$(pwd)/dolfinx:/dolfinx" -v "$(pwd)/wheelhouse:/shared" -v "$(pwd)/jit-config:/config" \
             --env XDG_CONFIG_HOME=/config python:3.13 \
             /bin/bash -l -c "python -m venv fenicsx-env && source fenicsx-env/bin/activate && pip install --group /dolfinx/python/pyproject.toml:test mpich /shared/fenics_*.whl && mpiexec -n 2 python -m pytest -m 'not adios2 and not petsc4py' /dolfinx/python/test/unit"
 
       - name: Check MPI error message in clean python image
         if: runner.os == 'Linux'
         run: |
-          docker run ${{ steps.dependencies.outputs.constrained == 'true' && '-e PIP_CONSTRAINT=/shared/release-constraints.txt' || '' }} -v "$(pwd)/wheelhouse:/shared" \
+          docker run -v "$(pwd)/wheelhouse:/shared" \
             python:3.13 /bin/bash -l -c "python -m venv fenicsx-env && source fenicsx-env/bin/activate && pip install /shared/fenics_*.whl &&
               python -c 'import dolfinx' 2>&1 | grep 'DOLFINx wheels need' &&
               pip install openmpi &&
@@ -532,7 +510,7 @@ jobs:
           cd dolfinx && sudo git clean -fdx && cd ../
           mkdir -p jit-config/dolfinx
           echo '{ "cffi_extra_compile_args": ["-g0", "-O0" ] }' > jit-config/dolfinx/dolfinx_jit_options.json
-          docker run ${{ steps.dependencies.outputs.constrained == 'true' && '-e PIP_CONSTRAINT=/shared/release-constraints.txt' || '' }} -v "$(pwd)/dolfinx:/dolfinx" -v "$(pwd)/wheelhouse:/shared" -v "$(pwd)/jit-config:/config" \
+          docker run -v "$(pwd)/dolfinx:/dolfinx" -v "$(pwd)/wheelhouse:/shared" -v "$(pwd)/jit-config:/config" \
             --env XDG_CONFIG_HOME=/config python:3.14 \
             /bin/bash -l -c "python -m venv fenicsx-env && source fenicsx-env/bin/activate && pip install --group /dolfinx/python/pyproject.toml:test impi-rt /shared/fenics_*.whl && mpiexec -n 2 python -m pytest -m 'not adios2 and not petsc4py' /dolfinx/python/test/unit"
 
@@ -574,9 +552,16 @@ jobs:
           name: wheelhouse-${{ matrix.os }}
           path: wheelhouse
 
+      - name: Download released dependencies from TestPyPI
+        if: ${{ inputs.dependency_index == 'testpypi' }}
+        shell: bash
+        run: |
+          source dolfinx/.github/workflows/fenicsx-refs.env
+          python -m pip --isolated download --dest wheelhouse --no-deps --only-binary=:all: \
+            --index-url https://test.pypi.org/simple \
+            "fenics-ufl==${ufl_ref#v}" "fenics-basix==${basix_ref#v}" "fenics-ffcx==${ffcx_ref#v}"
+
       - name: Install from the wheels and run tests (macOS)
-        env:
-          PIP_CONSTRAINT: ${{ hashFiles('wheelhouse/release-constraints.txt') != '' && format('{0}/wheelhouse/release-constraints.txt', github.workspace) || '' }}
         if: runner.os == 'macOS'
         run: |
           echo '${{ matrix.jit_options }}' > dolfinx_jit_options.json
@@ -590,8 +575,6 @@ jobs:
 
       # Follows the README so that its PowerShell instructions are tested.
       - name: Install from the wheels and run tests (Windows)
-        env:
-          PIP_CONSTRAINT: ${{ hashFiles('wheelhouse/release-constraints.txt') != '' && format('{0}/wheelhouse/release-constraints.txt', github.workspace) || '' }}
         if: runner.os == 'Windows'
         shell: pwsh
         run: |

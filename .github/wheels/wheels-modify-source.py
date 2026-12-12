@@ -61,6 +61,19 @@ for name, pyproject in projects.items():
         _pin(requirements, name)
     paths[name].write_text(tomlkit.dumps(pyproject), encoding="utf-8")
 
+# pip uses the DOLFINx metadata to install the native build dependencies from PyPI.
+if not args.build_stack:
+    with pathlib.Path("wheel-requirements.txt").open("w", encoding="utf-8") as requirements:
+        if versions["fenics-dolfinx"].is_prerelease:
+            print("--pre", file=requirements)
+        for dependency in projects["fenics-dolfinx"]["project"]["dependencies"]:
+            if canonicalize_name(Requirement(dependency).name) in (
+                "fenics-basix",
+                "fenics-ffcx",
+                "fenics-ufl",
+            ):
+                print(dependency, file=requirements)
+
 init = pathlib.Path("dolfinx/python/dolfinx/__init__.py")
 check = pathlib.Path("dolfinx/.github/wheels/wheels_mpi_check.py.in").read_text(encoding="utf-8")
 text = init.read_text(encoding="utf-8")
