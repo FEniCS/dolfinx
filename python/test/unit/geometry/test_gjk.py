@@ -17,6 +17,11 @@ from dolfinx.geometry import compute_distance_gjk, compute_distances_gjk
 from dolfinx.mesh import create_mesh
 
 
+def atol(dtype, tol=1e-8):
+    """Absolute tolerance ``tol``, but no tighter than ``dtype`` resolves."""
+    return max(tol, 10 * np.finfo(dtype).eps)
+
+
 def gjk(p, q, extended_precision=False):
     """GJK shortest vector, checking that GJK converged."""
     d, converged = compute_distance_gjk(p, q, extended_precision)
@@ -46,7 +51,7 @@ def test_line_point_distance(delta, dtype) -> None:
     d = gjk(line, point)
     distance = np.linalg.norm(d)
     actual_distance = distance_point_to_line_3D(line[0], line[1], point)
-    assert np.isclose(distance, actual_distance, atol=1e-8)
+    assert np.isclose(distance, actual_distance, atol=atol(dtype))
 
 
 @pytest.mark.parametrize("delta", [0.1, 1e-12, 0])
@@ -85,7 +90,7 @@ def test_quad_distance2d(delta, dtype) -> None:
     point = quad_2[0]
     actual_distance = distance_point_to_line_3D(P1, P2, point)
     distance = np.linalg.norm(gjk(quad_1, quad_2))
-    assert np.isclose(distance, actual_distance, atol=1e-8)
+    assert np.isclose(distance, actual_distance, atol=atol(dtype))
 
 
 @pytest.mark.parametrize("delta", [1 * 0.5 ** (3 * i) for i in range(7)])
