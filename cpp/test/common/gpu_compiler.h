@@ -7,6 +7,7 @@
 #pragma once
 
 #include <mpi.h>
+#include <optional>
 
 namespace dolfinx_test
 {
@@ -22,6 +23,7 @@ struct GpuCompilerResults
 /// @brief Run DOLFINx host code compiled by a GPU compiler (nvcc or
 /// HIP).
 /// @param[in] comm MPI communicator.
-/// @return Outcome of each check.
-GpuCompilerResults gpu_compiler_host_code(MPI_Comm comm);
+/// @return Outcome of each check, or nothing if the GPU compiler did
+/// not compile the checks (nvcc, see gpu_compiler.cu).
+std::optional<GpuCompilerResults> gpu_compiler_host_code(MPI_Comm comm);
 } // namespace dolfinx_test

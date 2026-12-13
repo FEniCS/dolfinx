@@ -26,12 +26,25 @@
 #include <functional>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
 
 using namespace dolfinx;
 
+// nvcc (13.3 to 13.5 at least) drops all but the first index of a
+// multidimensional subscript a[i, j] in the host code it generates for
+// templates, so DOLFINx host templates that index mdspans cannot be
+// compiled by nvcc. With nvcc, only what device code needs is compiled:
+// the linear algebra containers and the kernels. Other GPU compilers
+// also compile the host classes and checks below.
+#ifdef __NVCC__
+template class la::Vector<float>;
+template class la::Vector<double>;
+template class la::MatrixCSR<float>;
+template class la::MatrixCSR<double>;
+#else
 // Explicit instantiation compiles every non-template member, not only
 // those used below.
 #define DOLFINX_TEST_INSTANTIATE(T)                                            \
@@ -52,6 +65,7 @@ DOLFINX_TEST_INSTANTIATE(float)
 DOLFINX_TEST_INSTANTIATE(double)
 #undef DOLFINX_TEST_INSTANTIATE
 template class mesh::MeshTags<std::int32_t>;
+#endif
 
 // Check that MatrixCSR and Vector compile with thrust::device_vector as
 // storage. No object is constructed or run; explicit instantiation forces
@@ -84,7 +98,28 @@ __global__ void axpy(int n, double a, const double* x, double* y)
   if (i < n)
     y[i] += a * x[i];
 }
+
+/// Scale row i of A by s[i]: device code indexing an mdspan.
+template <typename T>
+__global__ void scale_rows(md::mdspan<T, md::dextents<std::size_t, 2>> A,
+                           const T* s)
+{
+  std::size_t i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < A.extent(0))
+  {
+    for (std::size_t j = 0; j < A.extent(1); ++j)
+      A[i, j] *= s[i];
+  }
+}
+template __global__ void
+scale_rows<float>(md::mdspan<float, md::dextents<std::size_t, 2>>,
+                  const float*);
+template __global__ void
+scale_rows<double>(md::mdspan<double, md::dextents<std::size_t, 2>>,
+                   const double*);
 } // namespace dolfinx_test
+
+#ifndef __NVCC__
 
 namespace
 {
@@ -220,16 +255,22 @@ std::pair<bool, bool> check_assembly(MPI_Comm comm)
 }
 } // namespace
 
+#endif
+
 //-----------------------------------------------------------------------------
-dolfinx_test::GpuCompilerResults
-dolfinx_test::gpu_compiler_host_code(MPI_Comm comm)
+std::optional<dolfinx_test::GpuCompilerResults>
+dolfinx_test::gpu_compiler_host_code([[maybe_unused]] MPI_Comm comm)
 {
+#ifdef __NVCC__
+  return std::nullopt;
+#else
   auto mesh = std::make_shared<mesh::Mesh<double>>(mesh::create_rectangle(
       comm, {{{0.0, 0.0}, {1.0, 1.0}}}, {8, 8}, mesh::CellType::triangle));
   auto [assembly, assembly_with_bc] = check_assembly(comm);
-  return {.interpolation = check_interpolation(mesh),
-          .submesh = check_submesh(*mesh),
-          .assembly = assembly,
-          .assembly_with_bc = assembly_with_bc};
+  return GpuCompilerResults{.interpolation = check_interpolation(mesh),
+                            .submesh = check_submesh(*mesh),
+                            .assembly = assembly,
+                            .assembly_with_bc = assembly_with_bc};
+#endif
 }
 //-----------------------------------------------------------------------------
