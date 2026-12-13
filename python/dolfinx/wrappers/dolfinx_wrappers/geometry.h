@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <boost/multiprecision/cpp_bin_float.hpp>
+#include <concepts>
 #include <cstdint>
 #include <dolfinx/geometry/BoundingBoxTree.h>
 #include <dolfinx/geometry/gjk.h>
@@ -55,6 +56,13 @@ std::size_t num_points_3d(const nb::ndarray<const T, nb::c_contig>& x,
         std::format("{} must have shape (3,) or (num_points, 3).", name));
   }
 }
+
+/// Higher-precision type for GJK internal computations: `double` for
+/// `float`, 80-bit extended for `double`.
+template <std::floating_point T>
+using extended_precision_t
+    = std::conditional_t<std::is_same_v<T, float>, double,
+                         boost::multiprecision::cpp_bin_float_double_extended>;
 
 /// Declare geometry-related objects (BoundingBoxTree, PointOwnershipData) and
 /// functions for a given scalar type
@@ -209,27 +217,26 @@ void declare_bbtree(nb::module_& m, std::string_view type)
   m.def(
       gjk_name.c_str(),
       [](nb::ndarray<const T, nb::c_contig> p,
-         nb::ndarray<const T, nb::c_contig> q)
+         nb::ndarray<const T, nb::c_contig> q, bool extended_precision)
       {
         std::size_t p_s0 = num_points_3d(p, "p");
         std::size_t q_s0 = num_points_3d(q, "q");
         std::span<const T> _p(p.data(), 3 * p_s0), _q(q.data(), 3 * q_s0);
-        // Use double when T==float, and double_extended when T==double
-        using U = std::conditional_t<
-            std::is_same_v<T, float>, double,
-            boost::multiprecision::cpp_bin_float_double_extended>;
-
         std::array<T, 3> d
-            = dolfinx::geometry::compute_distance_gjk<T, U>(_p, _q);
+            = extended_precision
+                  ? dolfinx::geometry::compute_distance_gjk<
+                        T, extended_precision_t<T>>(_p, _q)
+                  : dolfinx::geometry::compute_distance_gjk<T>(_p, _q);
         return nb::ndarray<T, nb::numpy>(d.data(), {d.size()}).cast();
       },
-      nb::arg("p"), nb::arg("q"));
+      nb::arg("p"), nb::arg("q"), nb::arg("extended_precision"));
 
   std::string gjks_name = std::string("compute_distances_gjk_").append(type);
   m.def(
       gjks_name.c_str(),
       [](const std::vector<nb::ndarray<const T, nb::c_contig>>& bodies,
-         nb::ndarray<const T, nb::c_contig> q, int num_threads)
+         nb::ndarray<const T, nb::c_contig> q, int num_threads,
+         bool extended_precision)
       {
         std::size_t q_s0 = num_points_3d(q, "q");
         std::span<const T> _q(q.data(), 3 * q_s0);
@@ -245,17 +252,17 @@ void declare_bbtree(nb::module_& m, std::string_view type)
               return std::span<const T>(body.data(), 3 * body_s0);
             });
 
-        using U = std::conditional_t<
-            std::is_same_v<T, float>, double,
-            boost::multiprecision::cpp_bin_float_double_extended>;
-
         std::vector<T> distances
-            = dolfinx::geometry::compute_distances_gjk<T, U>(_bodies, _q,
-                                                             num_threads);
+            = extended_precision
+                  ? dolfinx::geometry::compute_distances_gjk<
+                        T, extended_precision_t<T>>(_bodies, _q, num_threads)
+                  : dolfinx::geometry::compute_distances_gjk<T>(_bodies, _q,
+                                                                num_threads);
         return dolfinx_wrappers::as_nbarray(std::move(distances),
                                             {distances.size() / 3, 3});
       },
-      nb::arg("bodies"), nb::arg("q"), nb::arg("num_threads"));
+      nb::arg("bodies"), nb::arg("q"), nb::arg("num_threads"),
+      nb::arg("extended_precision"));
 
   m.def(
       "squared_distance",

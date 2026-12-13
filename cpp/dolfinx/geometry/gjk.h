@@ -9,7 +9,6 @@
 
 #include <algorithm>
 #include <array>
-#include <boost/multiprecision/cpp_bin_float.hpp>
 #include <cassert>
 #include <cmath>
 #include <concepts>
@@ -382,11 +381,12 @@ int support(std::span<const T> bd, const std::array<T, 3>& v)
 /// @param[in] q0 Body 2 list of points, `shape=(num_points, 3)`. Row-major
 /// storage.
 /// @tparam T Floating point type
-/// @tparam U Floating point type used for geometry computations internally,
-/// which should be higher precision than T, to maintain accuracy.
+/// @tparam U Scalar type for internal geometric computations. Defaults
+/// to `T`. A higher-precision type (e.g. `long double` or
+/// `boost::multiprecision::cpp_bin_float_double_extended`) improves
+/// robustness for nearly touching or badly scaled bodies at extra cost.
 /// @return shortest vector between bodies
-template <std::floating_point T,
-          typename U = boost::multiprecision::cpp_bin_float_double_extended>
+template <std::floating_point T, typename U = T>
 std::array<T, 3> compute_distance_gjk(std::span<const T> p0,
                                       std::span<const T> q0)
 {
@@ -419,9 +419,7 @@ std::array<T, 3> compute_distance_gjk(std::span<const T> p0,
     std::array<U, 3> x_k_normalized = x_k;
     if (x_norm2 > eps * eps)
     {
-      // ADL lookup:
-      // If U is double/float use std::sqrt
-      // If U is a boost::multiprecision member use boost::multiprecision::sqrt
+      // std::sqrt for built-in types, otherwise found by ADL
       using std::sqrt;
       U inv_norm = U(1.0) / sqrt(x_norm2);
       x_k_normalized[0] *= inv_norm;
@@ -503,11 +501,15 @@ std::array<T, 3> compute_distance_gjk(std::span<const T> p0,
     }
     simplex_size = j;
 
-    // Origin is in the interior of a tetrahedron: bodies intersect. Exit
-    // here, since rounding can leave |x_k| above the tolerance of the 3rd
-    // exit condition and the simplex cannot grow further.
+    // Origin is in the interior of a tetrahedron: bodies intersect and
+    // the distance is exactly zero. Exit here, since rounding can leave
+    // |x_k| above the tolerance of the 3rd exit condition and the
+    // simplex cannot grow further.
     if (simplex_size == 4)
+    {
+      x_k = {0.0, 0.0, 0.0};
       break;
+    }
 
     // 2nd exit condition - strict monotonicity
     const U x_next_norm2 = impl_gjk::dot3(x_k, x_k);
@@ -538,12 +540,11 @@ std::array<T, 3> compute_distance_gjk(std::span<const T> p0,
 /// @param[in] num_threads Number of threads to use. Must be >= 1.
 ///
 /// @tparam T Floating point type
-/// @tparam U Floating point type used for geometry computations internally,
-/// which should be higher precision than T, to maintain accuracy.
+/// @tparam U Scalar type for internal geometric computations, see
+/// compute_distance_gjk.
 /// @return For each body in `p_j`, return the shortest distance vector to
 /// body 2. Shape (num_points, 3).
-template <std::floating_point T,
-          typename U = boost::multiprecision::cpp_bin_float_double_extended>
+template <std::floating_point T, typename U = T>
 std::vector<T>
 compute_distances_gjk(const std::vector<std::span<const T>>& bodies,
                       std::span<const T> q, int num_threads)
@@ -558,7 +559,6 @@ compute_distances_gjk(const std::vector<std::span<const T>>& bodies,
       {
         for (std::int64_t i = c0; i < c1; ++i)
         {
-          // Using U explicitly as the internal precision type
           std::array<T, 3> dist = compute_distance_gjk<T, U>(bodies[i], q);
           std::ranges::copy(dist, std::next(results.begin(), 3 * i));
         }

@@ -282,7 +282,9 @@ def squared_distance(
     return _cpp.geometry.squared_distance(mesh._cpp_object, dim, entities, points)  # type: ignore[arg-type,return-value]
 
 
-def compute_distance_gjk(p: npt.NDArray[Real], q: npt.NDArray[Real]) -> npt.NDArray[Real]:
+def compute_distance_gjk(
+    p: npt.NDArray[Real], q: npt.NDArray[Real], extended_precision: bool = False
+) -> npt.NDArray[Real]:
     """Compute the distance between two convex bodies.
 
     Each body is defined by a set of points. Uses the
@@ -291,6 +293,10 @@ def compute_distance_gjk(p: npt.NDArray[Real], q: npt.NDArray[Real]) -> npt.NDAr
     Args:
         p: Body 1 list of points (``shape=(num_points, gdim)``).
         q: Body 2 list of points (``shape=(num_points, gdim)``).
+        extended_precision: If ``True``, compute internally in higher
+            precision than the input type (``float64`` for ``float32``
+            input, 80-bit extended for ``float64`` input). More robust
+            for nearly touching or badly scaled bodies, but slower.
 
     Returns:
         Shortest vector between the two bodies.
@@ -298,14 +304,17 @@ def compute_distance_gjk(p: npt.NDArray[Real], q: npt.NDArray[Real]) -> npt.NDAr
     if p.dtype != q.dtype:
         raise ValueError("p and q must have the same dtype.")
     if np.issubdtype(p.dtype, np.float32):
-        return _cpp.geometry.compute_distance_gjk_float32(p, q)  # type: ignore[arg-type,return-value]
+        return _cpp.geometry.compute_distance_gjk_float32(p, q, extended_precision)  # type: ignore[arg-type,return-value]
     elif np.issubdtype(p.dtype, np.float64):
-        return _cpp.geometry.compute_distance_gjk_float64(p, q)  # type: ignore[arg-type,return-value]
+        return _cpp.geometry.compute_distance_gjk_float64(p, q, extended_precision)  # type: ignore[arg-type,return-value]
     raise TypeError("Invalid dtype in compute_distance_gjk")
 
 
 def compute_distances_gjk(
-    bodies: list[npt.NDArray[Real]], q: npt.NDArray[Real], num_threads: int
+    bodies: list[npt.NDArray[Real]],
+    q: npt.NDArray[Real],
+    num_threads: int,
+    extended_precision: bool = False,
 ) -> npt.NDArray[Real]:
     """Compute the distance between a set of convex bodies.
 
@@ -320,6 +329,9 @@ def compute_distances_gjk(
             (``shape=(num_points_i, 3, gdim)``).
         q: Body 2 list of points (``shape=(num_points_2, 3)``).
         num_threads: Number of threads to use for GJK computation.
+        extended_precision: If ``True``, compute internally in higher
+            precision than the input type. See
+            :func:`compute_distance_gjk`.
 
     Returns:
         Shortest vector between the two bodies.
@@ -327,9 +339,19 @@ def compute_distances_gjk(
     if not all(p.dtype == q.dtype for p in bodies):
         raise ValueError("All bodies and q must have the same dtype.")
     if np.issubdtype(q.dtype, np.float32):
-        return _cpp.geometry.compute_distances_gjk_float32(bodies, q, num_threads)  # type: ignore[arg-type,return-value]
+        return _cpp.geometry.compute_distances_gjk_float32(  # type: ignore[return-value]
+            bodies,  # type: ignore[arg-type]
+            q,  # type: ignore[arg-type]
+            num_threads,
+            extended_precision,
+        )
     elif np.issubdtype(q.dtype, np.float64):
-        return _cpp.geometry.compute_distances_gjk_float64(bodies, q, num_threads)  # type: ignore[arg-type,return-value]
+        return _cpp.geometry.compute_distances_gjk_float64(  # type: ignore[return-value]
+            bodies,  # type: ignore[arg-type]
+            q,  # type: ignore[arg-type]
+            num_threads,
+            extended_precision,
+        )
     raise TypeError("Invalid dtype in compute_distances_gjk")
 
 

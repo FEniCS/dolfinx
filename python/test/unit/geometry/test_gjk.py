@@ -102,14 +102,20 @@ def test_tetra_collision_3d(delta) -> None:
         assert np.isclose(distance, actual_distance, atol=1e-15)
 
 
-@pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_point_enclosed_by_tetrahedron_simplex(dtype) -> None:
+@pytest.mark.parametrize(
+    "dtype,extended_precision",
+    [(np.float32, True), (np.float64, False), (np.float64, True)],
+)
+def test_point_enclosed_by_tetrahedron_simplex(dtype, extended_precision) -> None:
     """Check that GJK returns a zero distance when its simplex encloses the origin.
 
     The point lies just inside the hull of the nodes of a P2 tetrahedron.
     GJK ends on a tetrahedron enclosing the origin, but rounding leaves the
     residual above the exit tolerance. GJK used to keep iterating and write
     a fifth vertex past its simplex array.
+
+    The point is ~1.9e-6 inside the hull, which float32 arithmetic
+    cannot resolve, so float32 is tested with extended precision only.
     """
     nodes = np.array(
         [
@@ -127,7 +133,7 @@ def test_point_enclosed_by_tetrahedron_simplex(dtype) -> None:
         dtype=dtype,
     )
     point = np.array([[-1.492347, 0.107545, 1.069778]], dtype=dtype)
-    d = compute_distance_gjk(point, nodes)
+    d = compute_distance_gjk(point, nodes, extended_precision)
     assert d.dtype == dtype
     eps = np.finfo(dtype).eps
     assert np.linalg.norm(d) < 10 * eps * np.abs(nodes).max()
@@ -162,7 +168,8 @@ def test_hex_collision_3d(delta) -> None:
 @pytest.mark.parametrize("delta", [1e8, 1.0, 1e-6, 1e-12])
 @pytest.mark.parametrize("scale", [1000.0, 1.0, 1e-4])
 @pytest.mark.parametrize("dtype", [np.float64])
-def test_cube_distance(delta, scale, dtype) -> None:
+@pytest.mark.parametrize("extended_precision", [False, True])
+def test_cube_distance(delta, scale, dtype, extended_precision) -> None:
     cubes = [
         scale
         * np.array(
@@ -207,7 +214,7 @@ def test_cube_distance(delta, scale, dtype) -> None:
             c1rot = r.apply(cube1)
             assert c0rot.dtype == dtype
             assert c1rot.dtype == dtype
-            d = compute_distance_gjk(c0rot, c1rot)
+            d = compute_distance_gjk(c0rot, c1rot, extended_precision)
             assert d.dtype == dtype
             distance = np.linalg.norm(d)
             assert np.isclose(distance, delta)
