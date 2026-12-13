@@ -46,7 +46,6 @@ struct dofmap_t
 /// once per cell type to avoid a connectivity lookup per cell
 struct required_entity_data
 {
-  std::size_t d;
   std::int32_t local_offset;
   int num_entity_dofs_expected;
   const std::vector<std::vector<int>>* e_dofs_d;
@@ -327,7 +326,7 @@ build_basic_dofmaps(
   for (std::size_t i = 0; i < num_cell_types; ++i)
   {
     mesh::CellType cell_type = topology.entity_types(D)[i];
-    const std::vector<std::vector<std::vector<int>>> entity_dofs
+    const std::vector<std::vector<std::vector<int>>>& entity_dofs
         = element_dof_layouts[i].entity_dofs_all();
     assert(entity_dofs.size() == D + 1);
 
@@ -363,7 +362,7 @@ build_basic_dofmaps(
         continue;
 
       required_entities.push_back(
-          {d, local_entity_offsets[k], num_entity_dofs_et[k], &entity_dofs[d],
+          {local_entity_offsets[k], num_entity_dofs_et[k], &entity_dofs[d],
            &cell_entity_types[d], topology.entity_types(d)[et], c});
     }
 
@@ -397,15 +396,15 @@ build_basic_dofmaps(
   {
     const int num_entity_dofs = num_entity_dofs_et[k];
     const common::IndexMap& map = *topo_index_maps[k];
+    const std::int32_t size_local = map.size_local();
+    const std::int64_t global0 = map.local_range()[0];
+    std::span<const std::int64_t> ghosts = map.ghosts();
     common::for_each_range(
-        map.size_local() + map.num_ghosts(), num_threads,
-        [&map, &local_to_global, &dof_entity, num_entity_dofs, k,
-         offset = local_entity_offsets[k],
-         global_entity_offsets](std::int32_t e0, std::int32_t e1)
+        size_local + map.num_ghosts(), num_threads,
+        [&local_to_global, &dof_entity, num_entity_dofs, k,
+         offset = local_entity_offsets[k], global_entity_offsets, size_local,
+         global0, ghosts](std::int32_t e0, std::int32_t e1)
         {
-          const std::int32_t size_local = map.size_local();
-          const std::int64_t global0 = map.local_range()[0];
-          std::span<const std::int64_t> ghosts = map.ghosts();
           for (std::int32_t e = e0; e < e1; ++e)
           {
             const std::int64_t e_global
@@ -420,7 +419,7 @@ build_basic_dofmaps(
           }
         });
     global_entity_offsets += num_entity_dofs * map.size_global();
-    global_start += num_entity_dofs * map.local_range()[0];
+    global_start += num_entity_dofs * global0;
   }
 
   return {std::move(dofs), std::move(local_to_global), std::move(dof_entity),
