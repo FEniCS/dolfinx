@@ -8,6 +8,7 @@
 #include "dofmapbuilder.h"
 #include "ElementDofLayout.h"
 #include <algorithm>
+#include <cassert>
 #include <cstdint>
 #include <cstdlib>
 #include <dolfinx/common/IndexMap.h>
@@ -68,7 +69,8 @@ void build_cell_dofs(std::span<std::int32_t> dofs, std::int32_t width,
   for (std::int32_t c = c0; c < c1; ++c)
   {
     // Wrap dofs for cell c
-    std::span<std::int32_t> dofs_c = dofs.subspan(c * width, width);
+    std::span<std::int32_t> dofs_c
+        = dofs.subspan(static_cast<std::size_t>(c) * width, width);
 
     // Iterate over required entities for this element, dimension and type
     for (const required_entity_data& re : required_entities)
@@ -90,7 +92,8 @@ void build_cell_dofs(std::span<std::int32_t> dofs, std::int32_t width,
         {
           const std::vector<int>& e_dofs_d_e = e_dofs_d[e];
           std::size_t num_entity_dofs = e_dofs_d_e.size();
-          assert((int)num_entity_dofs == re.num_entity_dofs_expected);
+          assert(static_cast<int>(num_entity_dofs)
+                 == re.num_entity_dofs_expected);
           std::int32_t e_index_local = c_to_e[w];
           ++w;
 
@@ -216,6 +219,7 @@ reorder_owned(const std::vector<dofmap_t>& dofmaps, std::int32_t owned_size,
 /// @param [in] mesh The mesh to build the dofmap on
 /// @param [in] topology The mesh topology
 /// @param [in] element_dof_layout The layout of dofs on each cell type
+/// @param [in] num_threads Number of threads. Must be >= 1.
 /// @return Returns: * dofmaps for each cell type (local to the process)
 ///                  * local-to-global map for each local dof
 ///                  * local-to-entity map for each local dof
@@ -299,7 +303,8 @@ build_basic_dofmaps(
           {
             std::size_t k = std::ranges::distance(required_dim_et.begin(),
                                                   required_entity_it);
-            if (num_entity_dofs_et[k] != (int)entity_dofs_d[e].size())
+            if (num_entity_dofs_et[k]
+                != static_cast<std::int32_t>(entity_dofs_d[e].size()))
               throw std::invalid_argument("Incompatible elements detected.");
           }
         }
@@ -335,7 +340,7 @@ build_basic_dofmaps(
                              + topology.index_maps(D)[i]->num_ghosts();
     std::int32_t dofmap_width = element_dof_layouts[i].num_dofs();
     dofs[i].width = dofmap_width;
-    dofs[i].array.resize(num_cells * dofmap_width);
+    dofs[i].array.resize(static_cast<std::size_t>(num_cells) * dofmap_width);
     logger().info("Cell type: {} dofmap: {}x{}", i, num_cells, dofmap_width);
 
     std::vector<std::vector<mesh::CellType>> cell_entity_types(D + 1);
