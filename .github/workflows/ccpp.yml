@@ -358,10 +358,15 @@ jobs:
             -B build -S cpp/
           cmake --build build
 
+      # With nvcc the host checks are not compiled and the test is
+      # skipped (see cpp/test/common/gpu_compiler.cu), for which Catch2
+      # returns a non-zero exit code unless --allow-running-no-tests.
       - name: Run GPU-compiler unit test (serial and MPI np=2)
         run: |
-          build/test/unittests "[gpu]"
-          mpirun -np 2 build/test/unittests "[gpu]"
+          build/test/unittests "[gpu]" $CATCH_ARGS
+          mpirun -np 2 build/test/unittests "[gpu]" $CATCH_ARGS
+        env:
+          CATCH_ARGS: ${{ matrix.language == 'CUDA' && '--allow-running-no-tests' || '' }}
 
   build-and-publish-docs:
     runs-on: ubuntu-26.04
