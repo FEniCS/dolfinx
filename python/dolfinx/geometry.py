@@ -283,8 +283,11 @@ def squared_distance(
 
 
 def compute_distance_gjk(
-    p: npt.NDArray[Real], q: npt.NDArray[Real], extended_precision: bool = False
-) -> npt.NDArray[Real]:
+    p: npt.NDArray[Real],
+    q: npt.NDArray[Real],
+    extended_precision: bool = False,
+    max_iterations: int = 15,
+) -> tuple[npt.NDArray[Real], bool]:
     """Compute the distance between two convex bodies.
 
     Each body is defined by a set of points. Uses the
@@ -297,17 +300,25 @@ def compute_distance_gjk(
             precision than the input type (``float64`` for ``float32``
             input, 80-bit extended for ``float64`` input). More robust
             for nearly touching or badly scaled bodies, but slower.
+        max_iterations: Maximum number of GJK iterations.
 
     Returns:
-        Shortest vector between the two bodies.
+        Shortest vector between the two bodies, and ``True`` if GJK
+        converged within ``max_iterations``. If not converged, the
+        vector is the last iterate, whose norm is an upper bound on the
+        distance; retrying with ``extended_precision=True`` or more
+        iterations may converge.
     """
     if p.dtype != q.dtype:
         raise ValueError("p and q must have the same dtype.")
     if np.issubdtype(p.dtype, np.float32):
-        return _cpp.geometry.compute_distance_gjk_float32(p, q, extended_precision)  # type: ignore[arg-type,return-value]
+        gjk = _cpp.geometry.compute_distance_gjk_float32
     elif np.issubdtype(p.dtype, np.float64):
-        return _cpp.geometry.compute_distance_gjk_float64(p, q, extended_precision)  # type: ignore[arg-type,return-value]
-    raise TypeError("Invalid dtype in compute_distance_gjk")
+        gjk = _cpp.geometry.compute_distance_gjk_float64  # type: ignore[assignment]
+    else:
+        raise TypeError("Invalid dtype in compute_distance_gjk")
+    d, converged = gjk(p, q, extended_precision, max_iterations)  # type: ignore[arg-type]
+    return d, converged  # type: ignore[return-value]
 
 
 def compute_distances_gjk(
@@ -315,7 +326,8 @@ def compute_distances_gjk(
     q: npt.NDArray[Real],
     num_threads: int,
     extended_precision: bool = False,
-) -> npt.NDArray[Real]:
+    max_iterations: int = 15,
+) -> tuple[npt.NDArray[Real], npt.NDArray[np.bool_]]:
     """Compute the distance between a set of convex bodies.
 
     For each convex body defined in `bodies`;
@@ -332,27 +344,24 @@ def compute_distances_gjk(
         extended_precision: If ``True``, compute internally in higher
             precision than the input type. See
             :func:`compute_distance_gjk`.
+        max_iterations: Maximum number of GJK iterations per body.
 
     Returns:
-        Shortest vector between the two bodies.
+        Shortest vector from each body to ``q``
+        (``shape=(num_bodies, 3)``), and for each body whether GJK
+        converged (``shape=(num_bodies,)``). See
+        :func:`compute_distance_gjk`.
     """
     if not all(p.dtype == q.dtype for p in bodies):
         raise ValueError("All bodies and q must have the same dtype.")
     if np.issubdtype(q.dtype, np.float32):
-        return _cpp.geometry.compute_distances_gjk_float32(  # type: ignore[return-value]
-            bodies,  # type: ignore[arg-type]
-            q,  # type: ignore[arg-type]
-            num_threads,
-            extended_precision,
-        )
+        gjk = _cpp.geometry.compute_distances_gjk_float32
     elif np.issubdtype(q.dtype, np.float64):
-        return _cpp.geometry.compute_distances_gjk_float64(  # type: ignore[return-value]
-            bodies,  # type: ignore[arg-type]
-            q,  # type: ignore[arg-type]
-            num_threads,
-            extended_precision,
-        )
-    raise TypeError("Invalid dtype in compute_distances_gjk")
+        gjk = _cpp.geometry.compute_distances_gjk_float64  # type: ignore[assignment]
+    else:
+        raise TypeError("Invalid dtype in compute_distances_gjk")
+    d, converged = gjk(bodies, q, num_threads, extended_precision, max_iterations)  # type: ignore[arg-type]
+    return d, converged.view(np.bool_)  # type: ignore[return-value]
 
 
 def determine_point_ownership(

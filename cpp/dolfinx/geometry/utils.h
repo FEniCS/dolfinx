@@ -23,11 +23,34 @@
 #include <numeric>
 #include <optional>
 #include <span>
+#include <spdlog/spdlog.h>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 namespace dolfinx::geometry
 {
+namespace impl
+{
+/// @brief Shortest vector between two convex bodies by GJK, computed in
+/// `T` and retried in `long double` if not converged.
+///
+/// Logs a warning and returns the best estimate if the retry does not
+/// converge either; throwing could desynchronise collective callers.
+template <std::floating_point T>
+std::array<T, 3> distance_gjk(std::span<const T> p, std::span<const T> q)
+{
+  auto [d, converged] = compute_distance_gjk<T>(p, q);
+  if (!converged)
+  {
+    std::tie(d, converged) = compute_distance_gjk<T, long double>(p, q);
+    if (!converged)
+      spdlog::warn("GJK did not converge. Using best estimate.");
+  }
+  return d;
+}
+} // namespace impl
+
 /// @brief Information on the ownership of points distributed across
 /// processes.
 /// @tparam T Mesh geometry floating type.
@@ -83,7 +106,7 @@ std::vector<T> shortest_vector(const mesh::Mesh<T>& mesh, int dim,
       }
 
       std::array<T, 3> d
-          = compute_distance_gjk<T>(points.subspan(3 * e, 3), nodes);
+          = impl::distance_gjk<T>(points.subspan(3 * e, 3), nodes);
       shortest_vectors.insert(shortest_vectors.end(), d.begin(), d.end());
     }
   }
@@ -124,7 +147,7 @@ std::vector<T> shortest_vector(const mesh::Mesh<T>& mesh, int dim,
       }
 
       std::array<T, 3> d
-          = compute_distance_gjk<T>(points.subspan(3 * e, 3), nodes);
+          = impl::distance_gjk<T>(points.subspan(3 * e, 3), nodes);
       shortest_vectors.insert(shortest_vectors.end(), d.begin(), d.end());
     }
   }
@@ -285,7 +308,7 @@ T squared_distance_entity(const mesh::Mesh<T>& mesh, int dim,
         scratch.nodes[3 * i + j] = geom_dofs[pos + j];
     }
 
-    d = compute_distance_gjk<T>(
+    d = impl::distance_gjk<T>(
         point, std::span<const T>(scratch.nodes.data(), 3 * dofs.size()));
   }
   else
@@ -320,7 +343,7 @@ T squared_distance_entity(const mesh::Mesh<T>& mesh, int dim,
         scratch.nodes[3 * i + j] = geom_dofs[pos + j];
     }
 
-    d = compute_distance_gjk<T>(
+    d = impl::distance_gjk<T>(
         point,
         std::span<const T>(scratch.nodes.data(), 3 * entity_dofs.size()));
   }
@@ -648,8 +671,7 @@ std::int32_t compute_first_colliding_cell(const mesh::Mesh<T>& mesh,
                   std::next(cell_dofs.begin(), 3 * i));
     }
 
-    std::array<T, 3> shortest_vector
-        = compute_distance_gjk<T>(point, cell_dofs);
+    std::array<T, 3> shortest_vector = impl::distance_gjk<T>(point, cell_dofs);
     T d2 = std::reduce(shortest_vector.begin(), shortest_vector.end(), T(0),
                        [](auto d, auto e) { return d + e * e; });
     if (d2 < tol)
@@ -1029,7 +1051,7 @@ determine_point_ownership(const mesh::Mesh<T>& mesh, std::span<const T> points,
             for (std::size_t k = 0; k < 3; ++k)
               coordinate_dofs[3 * j + k] = geom_dofs[pos + k];
           }
-          const std::array<T, 3> d = compute_distance_gjk<T>(
+          const std::array<T, 3> d = impl::distance_gjk<T>(
               std::span<const T>(point.data(), point.size()),
               std::span<const T>(coordinate_dofs.data(), 3 * dofs.size()));
           if (T current_distance = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];

@@ -13,8 +13,15 @@ from scipy.spatial.transform import Rotation
 import ufl
 from basix.ufl import element
 from dolfinx import geometry
-from dolfinx.geometry import compute_distance_gjk
+from dolfinx.geometry import compute_distance_gjk, compute_distances_gjk
 from dolfinx.mesh import create_mesh
+
+
+def gjk(p, q, extended_precision=False):
+    """GJK shortest vector, checking that GJK converged."""
+    d, converged = compute_distance_gjk(p, q, extended_precision)
+    assert converged
+    return d
 
 
 def distance_point_to_line_3D(P1, P2, point):
@@ -36,7 +43,7 @@ def test_line_point_distance(delta, dtype) -> None:
     point_on_line = line[0] + 0.27 * (line[1] - line[0])
     normal = np.cross(line[0], line[1])
     point = point_on_line + delta * normal
-    d = compute_distance_gjk(line, point)
+    d = gjk(line, point)
     distance = np.linalg.norm(d)
     actual_distance = distance_point_to_line_3D(line[0], line[1], point)
     assert np.isclose(distance, actual_distance, atol=1e-8)
@@ -50,7 +57,7 @@ def test_line_line_distance(delta, dtype) -> None:
     normal = np.cross(line[0], line[1])
     point = point_on_line + delta * normal
     line_2 = np.array([point, [2, 5, 6]], dtype=dtype)
-    distance = np.linalg.norm(compute_distance_gjk(line, line_2))
+    distance = np.linalg.norm(gjk(line, line_2))
     actual_distance = distance_point_to_line_3D(line[0], line[1], line_2[0])
     assert np.isclose(distance, actual_distance, atol=1e-7)
 
@@ -64,7 +71,7 @@ def test_tri_distance(delta, dtype) -> None:
     P2 = tri_1[1]
     point = tri_2[0]
     actual_distance = distance_point_to_line_3D(P1, P2, point)
-    distance = np.linalg.norm(compute_distance_gjk(tri_1, tri_2))
+    distance = np.linalg.norm(gjk(tri_1, tri_2))
     assert np.isclose(distance, actual_distance, atol=1e-6)
 
 
@@ -77,7 +84,7 @@ def test_quad_distance2d(delta, dtype) -> None:
     P2 = quad_1[3]
     point = quad_2[0]
     actual_distance = distance_point_to_line_3D(P1, P2, point)
-    distance = np.linalg.norm(compute_distance_gjk(quad_1, quad_2))
+    distance = np.linalg.norm(gjk(quad_1, quad_2))
     assert np.isclose(distance, actual_distance, atol=1e-8)
 
 
@@ -86,7 +93,7 @@ def test_tetra_distance_3d(delta) -> None:
     tetra_1 = np.array([[0, 0, 0.2], [1, 0, 0.1], [0, 1, 0.3], [0, 0, 1]], dtype=np.float64)
     tetra_2 = np.array([[0, 0, -3], [1, 0, -3], [0, 1, -3], [0.5, 0.3, -delta]], dtype=np.float64)
     actual_distance = distance_point_to_plane_3D(tetra_1[0], tetra_1[1], tetra_1[2], tetra_2[3])
-    distance = np.linalg.norm(compute_distance_gjk(tetra_1, tetra_2))
+    distance = np.linalg.norm(gjk(tetra_1, tetra_2))
     assert np.isclose(distance, actual_distance, atol=1e-15)
 
 
@@ -95,7 +102,7 @@ def test_tetra_collision_3d(delta) -> None:
     tetra_1 = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], dtype=np.float64)
     tetra_2 = np.array([[0, 0, -3], [1, 0, -3], [0, 1, -3], [0.5, 0.3, -delta]], dtype=np.float64)
     actual_distance = distance_point_to_plane_3D(tetra_1[0], tetra_1[1], tetra_1[2], tetra_2[3])
-    distance = np.linalg.norm(compute_distance_gjk(tetra_1, tetra_2))
+    distance = np.linalg.norm(gjk(tetra_1, tetra_2))
     if delta < 0:
         assert np.isclose(distance, 0, atol=1e-15)
     else:
@@ -133,7 +140,7 @@ def test_point_enclosed_by_tetrahedron_simplex(dtype, extended_precision) -> Non
         dtype=dtype,
     )
     point = np.array([[-1.492347, 0.107545, 1.069778]], dtype=dtype)
-    d = compute_distance_gjk(point, nodes, extended_precision)
+    d = gjk(point, nodes, extended_precision)
     assert d.dtype == dtype
     eps = np.finfo(dtype).eps
     assert np.linalg.norm(d) < 10 * eps * np.abs(nodes).max()
@@ -158,7 +165,7 @@ def test_hex_collision_3d(delta) -> None:
     hex_2[:4, :] = quad_1
     hex_2[4:, :] = quad_2
     actual_distance = np.linalg.norm(np.array([1, 1, P0[2]], dtype=np.float64) - hex_2[0])
-    distance = np.linalg.norm(compute_distance_gjk(hex_1, hex_2))
+    distance = np.linalg.norm(gjk(hex_1, hex_2))
     if P0[0] < 1:
         assert np.isclose(distance, 0, atol=1e-15)
     else:
@@ -214,7 +221,7 @@ def test_cube_distance(delta, scale, dtype, extended_precision) -> None:
             c1rot = r.apply(cube1)
             assert c0rot.dtype == dtype
             assert c1rot.dtype == dtype
-            d = compute_distance_gjk(c0rot, c1rot, extended_precision)
+            d = gjk(c0rot, c1rot, extended_precision)
             assert d.dtype == dtype
             distance = np.linalg.norm(d)
             assert np.isclose(distance, delta)
@@ -255,3 +262,33 @@ def test_collision_2nd_order_triangle(dtype) -> None:
     # point = np.array([0.25, 0.89320760, 0])
     distance = geometry.squared_distance(mesh, mesh.topology.dim - 1, np.array([2]), point)
     assert np.isclose(distance, 0)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_not_converged(dtype) -> None:
+    """Check the convergence flag when the iteration limit is reached."""
+    rng = np.random.default_rng(1)
+    p = rng.random((20, 3)).astype(dtype)
+    q = (rng.random((20, 3)) + np.array([3.0, 2.0, 1.0])).astype(dtype)
+
+    d_ref, converged = compute_distance_gjk(p, q)
+    assert converged
+    assert d_ref.dtype == dtype
+
+    # One iteration cannot confirm convergence; the last iterate is an
+    # upper bound on the distance
+    d, converged = compute_distance_gjk(p, q, max_iterations=1)
+    assert not converged
+    assert np.linalg.norm(d) >= np.linalg.norm(d_ref)
+
+    distances, converged = compute_distances_gjk([p, p], q, 2, max_iterations=1)
+    assert converged.dtype == np.bool_
+    assert converged.shape == (2,)
+    assert not converged.any()
+
+    distances, converged = compute_distances_gjk([p, p], q, 2)
+    assert converged.all()
+    assert np.allclose(distances, [d_ref, d_ref])
+
+    with pytest.raises(ValueError):
+        compute_distance_gjk(p, q, max_iterations=0)

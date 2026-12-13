@@ -20,6 +20,7 @@
 #include <span>
 #include <spdlog/spdlog.h>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace dolfinx::geometry
@@ -380,20 +381,27 @@ int support(std::span<const T> bd, const std::array<T, 3>& v)
 /// storage.
 /// @param[in] q0 Body 2 list of points, `shape=(num_points, 3)`. Row-major
 /// storage.
+/// @param[in] max_iterations Maximum number of GJK iterations. Must be
+/// >= 1.
 /// @tparam T Floating point type
 /// @tparam U Scalar type for internal geometric computations. Defaults
 /// to `T`. A higher-precision type (e.g. `long double` or
 /// `boost::multiprecision::cpp_bin_float_double_extended`) improves
 /// robustness for nearly touching or badly scaled bodies at extra cost.
-/// @return shortest vector between bodies
+/// @return Shortest vector between the bodies, and `true` if GJK
+/// converged within `max_iterations`. If not converged, the vector is
+/// the last iterate, whose norm is an upper bound on the distance; a
+/// retry with a higher-precision `U` or more iterations may converge.
 template <std::floating_point T, typename U = T>
-std::array<T, 3> compute_distance_gjk(std::span<const T> p0,
-                                      std::span<const T> q0)
+std::pair<std::array<T, 3>, bool> compute_distance_gjk(std::span<const T> p0,
+                                                       std::span<const T> q0,
+                                                       int max_iterations = 15)
 {
   assert(p0.size() % 3 == 0);
   assert(q0.size() % 3 == 0);
+  if (max_iterations <= 0)
+    throw std::invalid_argument("max_iterations must be >= 1.");
 
-  constexpr int maxk = 15; // Maximum number of iterations of the GJK algorithm
   const U eps = 1000 * std::numeric_limits<U>::epsilon();
 
   // Initialize distance vector x_k
@@ -410,7 +418,7 @@ std::array<T, 3> compute_distance_gjk(std::span<const T> p0,
   std::size_t simplex_size = 1;
   // Begin GJK iteration
   int k;
-  for (k = 0; k < maxk; ++k)
+  for (k = 0; k < max_iterations; ++k)
   {
 
     // Compute the squared norm of current iterate to normalize support search
@@ -521,10 +529,9 @@ std::array<T, 3> compute_distance_gjk(std::span<const T> p0,
       break;
   }
 
-  if (k == maxk)
-    throw std::runtime_error("GJK error - max iteration limit reached");
-  return {static_cast<T>(x_k[0]), static_cast<T>(x_k[1]),
-          static_cast<T>(x_k[2])};
+  return {
+      {static_cast<T>(x_k[0]), static_cast<T>(x_k[1]), static_cast<T>(x_k[2])},
+      k < max_iterations};
 }
 
 /// @brief Compute the distance between a sequence of convex bodies `p0, ...,
@@ -538,33 +545,43 @@ std::array<T, 3> compute_distance_gjk(std::span<const T> p0,
 /// @param[in] q Body 2 list of points, `shape=(num_points, 3)`. Row-major
 /// storage.
 /// @param[in] num_threads Number of threads to use. Must be >= 1.
+/// @param[in] max_iterations Maximum number of GJK iterations per body.
+/// Must be >= 1.
 ///
 /// @tparam T Floating point type
 /// @tparam U Scalar type for internal geometric computations, see
 /// compute_distance_gjk.
-/// @return For each body in `p_j`, return the shortest distance vector to
-/// body 2. Shape (num_points, 3).
+/// @return For each body in `p_j`, the shortest distance vector to body
+/// 2 (`shape=(num_bodies, 3)`, row-major), and a flag per body that is
+/// 1 if GJK converged and 0 otherwise (see compute_distance_gjk).
 template <std::floating_point T, typename U = T>
-std::vector<T>
+std::pair<std::vector<T>, std::vector<std::uint8_t>>
 compute_distances_gjk(const std::vector<std::span<const T>>& bodies,
-                      std::span<const T> q, int num_threads)
+                      std::span<const T> q, int num_threads,
+                      int max_iterations = 15)
 {
   if (num_threads <= 0)
     throw std::invalid_argument("num_threads must be >= 1.");
+  if (max_iterations <= 0)
+    throw std::invalid_argument("max_iterations must be >= 1.");
 
   std::vector<T> results(bodies.size() * 3);
+  std::vector<std::uint8_t> converged(bodies.size());
   common::for_each_range(
       bodies.size(), num_threads,
-      [&results, &bodies, q](std::int64_t c0, std::int64_t c1)
+      [&results, &converged, &bodies, q, max_iterations](std::int64_t c0,
+                                                         std::int64_t c1)
       {
         for (std::int64_t i = c0; i < c1; ++i)
         {
-          std::array<T, 3> dist = compute_distance_gjk<T, U>(bodies[i], q);
+          auto [dist, conv]
+              = compute_distance_gjk<T, U>(bodies[i], q, max_iterations);
           std::ranges::copy(dist, std::next(results.begin(), 3 * i));
+          converged[i] = conv;
         }
       });
 
-  return results;
+  return {std::move(results), std::move(converged)};
 }
 
 } // namespace dolfinx::geometry
