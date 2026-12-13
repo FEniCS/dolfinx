@@ -770,7 +770,7 @@ def prepare_matrix_bcs(
     """
     _check_diagonal_dtype(diag, PETSc.ScalarType)
     # A scalar copy, so freezing arrays below cannot touch the caller's
-    diag = PETSc.ScalarType(diag)
+    diag = np.dtype(PETSc.ScalarType).type(diag)
     V0, V1 = _form_block_spaces(a)
     row_markers, column_markers = _matrix_bc_data(V0, V1, bcs)
     ghosts = _diag_on_ghost_rows(A, a)
