@@ -1646,8 +1646,8 @@ Mesh<typename std::remove_reference_t<typename U::value_type>> create_mesh(
       = dolfinx::MPI::distribute_data(comm, nodes1, commg, x, xshape[1]);
 
   // Create geometry object
-  Geometry geometry
-      = create_geometry(topology, elements, nodes1, nodes2, coords, xshape[1]);
+  Geometry geometry = create_geometry(topology, elements, nodes1, nodes2,
+                                      coords, xshape[1], nullptr, num_threads);
 
 #ifndef NDEBUG
   // Nodes in `x` that no cell references are dropped silently.

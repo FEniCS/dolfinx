@@ -232,6 +232,8 @@ Geometry(std::shared_ptr<const common::IndexMap>, U&&,
 /// @param[in] dim Geometric dimension (1, 2, or 3).
 /// @param[in] reorder_fn Function for re-ordering the degree-of-freedom
 /// map associated with the geometry data.
+/// @param[in] num_threads Number of threads for building the geometry
+/// dofmap. Must be >= 1.
 /// @pre `nodes` must be sorted.
 /// @pre If the coordinate element needs DOF permutations, i.e.
 /// `elements.front().needs_dof_permutations()`, then
@@ -248,7 +250,8 @@ create_geometry(const Topology& topology,
                 std::span<const std::int64_t> xdofs, const U& x, int dim,
                 const std::function<std::vector<int>(
                     const graph::AdjacencyList<std::int32_t>&)>& reorder_fn
-                = nullptr)
+                = nullptr,
+                int num_threads = 1)
 {
   logger().info("Create Geometry (multiple)");
 
@@ -272,7 +275,7 @@ create_geometry(const Topology& topology,
   //  Build 'geometry' dofmap on the topology
   auto [_dof_index_map, bs, dofmaps]
       = fem::build_dofmap_data(topology.index_maps(topology.dim())[0]->comm(),
-                               topology, dof_layouts, reorder_fn);
+                               topology, dof_layouts, reorder_fn, num_threads);
   auto dof_index_map
       = std::make_shared<common::IndexMap>(std::move(_dof_index_map));
 
