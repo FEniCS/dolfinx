@@ -50,7 +50,7 @@ struct scalar_value<T, std::void_t<typename T::value_type>>
 template <scalar T>
 using scalar_value_t = typename scalar_value<T>::type;
 
-/// @private mdspan/mdarray namespace
+/// @private mdspan namespace
 namespace md = basix::md;
 
 /// @brief Concept for a rank-2 mdspan-like type: exposes a
