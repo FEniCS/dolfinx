@@ -28,11 +28,13 @@
 #include <dolfinx/graph/AdjacencyList.h>
 #include <dolfinx/graph/partition.h>
 #include <dolfinx/graph/partitioners.h>
+#include <dolfinx/mesh/Geometry.h>
 #include <dolfinx/mesh/Mesh.h>
 #include <dolfinx/mesh/Topology.h>
 #include <dolfinx/mesh/cell_types.h>
 #include <dolfinx/mesh/graphbuild.h>
 #include <dolfinx/mesh/utils.h>
+#include <memory>
 #include <mpi.h>
 #include <optional>
 #include <random>
@@ -59,7 +61,7 @@ struct Fingerprint
 };
 
 /// @brief Build the cube mesh with `num_threads` threads and fingerprint
-/// its topology.
+/// its topology and geometry dofmap.
 Fingerprint build(MPI_Comm comm, std::span<const std::int64_t> cells,
                   std::span<const double> x, std::array<std::size_t, 2> xshape,
                   int num_threads,
@@ -103,6 +105,17 @@ Fingerprint build(MPI_Comm comm, std::span<const std::int64_t> cells,
 
   const std::vector<std::int32_t>& ipf = mesh.topology()->interprocess_facets();
   f.ints.insert(f.ints.end(), ipf.begin(), ipf.end());
+
+  const mesh::Geometry<double>& geometry = mesh.geometry();
+  std::shared_ptr<const common::IndexMap> gim = geometry.index_map();
+  f.ints.insert(f.ints.end(), {gim->size_local(), gim->num_ghosts()});
+  f.ints.insert(f.ints.end(), gim->ghosts().begin(), gim->ghosts().end());
+  f.ints.insert(f.ints.end(), gim->owners().begin(), gim->owners().end());
+  for (auto dofmap : geometry.dofmaps())
+  {
+    std::span<const std::int32_t> gdofs(dofmap.data_handle(), dofmap.size());
+    f.ints.insert(f.ints.end(), gdofs.begin(), gdofs.end());
+  }
 
   f.perms = mesh.topology()->get_cell_permutation_info();
   return f;
