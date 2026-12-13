@@ -6,7 +6,7 @@
 
 #pragma once
 
-#include <basix/mdspan.hpp>
+#include <basix/types.h>
 #include <complex>
 #include <concepts>
 #include <cstddef>
@@ -51,7 +51,7 @@ template <scalar T>
 using scalar_value_t = typename scalar_value<T>::type;
 
 /// @private mdspan/mdarray namespace
-namespace md = MDSPAN_IMPL_STANDARD_NAMESPACE;
+namespace md = basix::md;
 
 /// @brief Concept for a rank-2 mdspan-like type: exposes a
 /// `value_type`, has static `rank() == 2`, and supports two-index access
