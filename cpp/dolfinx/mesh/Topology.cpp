@@ -11,6 +11,7 @@
 #include "utils.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <boost/sort/sort.hpp>
 #include <boost/unordered/unordered_flat_map.hpp>
 #include <cstdint>
@@ -22,6 +23,7 @@
 #include <dolfinx/graph/partition.h>
 #include <format>
 #include <iterator>
+#include <limits>
 #include <numeric>
 #include <optional>
 #include <random>
@@ -303,6 +305,104 @@ determine_sharing_ranks(MPI_Comm comm, std::span<const std::int64_t> indices,
   return graph::AdjacencyList(std::move(data), std::move(graph_offsets));
 }
 
+/// @brief Sorted unique values of the concatenated `lists`.
+///
+/// If the values span a range no wider than their number, each value
+/// is marked in a byte array over the range, which is then read in
+/// order. This avoids copying and sorting the values, and needs less
+/// memory than the copy. Otherwise the values are copied and sorted.
+///
+/// @param[in] lists Lists of values.
+/// @param[in] num_threads Number of threads.
+/// @return Sorted unique values.
+std::vector<std::int64_t>
+sorted_unique(const std::vector<std::span<const std::int64_t>>& lists,
+              int num_threads)
+{
+  std::size_t size = 0;
+  for (std::span<const std::int64_t> l : lists)
+    size += l.size();
+  if (size == 0)
+    return {};
+
+  // Range of the values
+  std::int64_t vmin = std::numeric_limits<std::int64_t>::max();
+  std::int64_t vmax = std::numeric_limits<std::int64_t>::min();
+  for (std::span<const std::int64_t> l : lists)
+  {
+    if (l.empty())
+      continue;
+    std::vector<std::array<std::int64_t, 2>> range_t(num_threads, {vmin, vmax});
+    common::for_each_range(l.size(), num_threads,
+                           [l, &range_t](int t, std::size_t i0, std::size_t i1)
+                           {
+                             auto [it0, it1] = std::ranges::minmax_element(
+                                 l.subspan(i0, i1 - i0));
+                             range_t[t] = {*it0, *it1};
+                           });
+    for (std::array<std::int64_t, 2> r : range_t)
+    {
+      vmin = std::min(vmin, r[0]);
+      vmax = std::max(vmax, r[1]);
+    }
+  }
+
+  // Unsigned, so a wide range cannot overflow
+  if (std::uint64_t width
+      = static_cast<std::uint64_t>(vmax) - static_cast<std::uint64_t>(vmin);
+      width < size)
+  {
+    // Mark values. Threads may mark the same value, so stores are
+    // atomic.
+    std::vector<std::uint8_t> marked(width + 1, 0);
+    for (std::span<const std::int64_t> l : lists)
+    {
+      common::for_each_range(l.size(), num_threads,
+                             [l, &marked, vmin](std::size_t i0, std::size_t i1)
+                             {
+                               for (std::int64_t v : l.subspan(i0, i1 - i0))
+                               {
+                                 std::atomic_ref<std::uint8_t>(marked[v - vmin])
+                                     .store(1, std::memory_order_relaxed);
+                               }
+                             });
+    }
+
+    // Read marked values in order
+    std::vector<std::vector<std::int64_t>> values_t(num_threads);
+    common::for_each_range(
+        marked.size(), num_threads,
+        [&marked, &values_t, vmin](int t, std::int64_t i0, std::int64_t i1)
+        {
+          for (std::int64_t i = i0; i < i1; ++i)
+          {
+            if (marked[i])
+              values_t[t].push_back(vmin + i);
+          }
+        });
+    return common::concatenate(std::move(values_t));
+  }
+  else
+  {
+    std::vector<std::int64_t> values;
+    values.reserve(size);
+    for (std::span<const std::int64_t> l : lists)
+      values.insert(values.end(), l.begin(), l.end());
+
+    if (num_threads > 1)
+    {
+      boost::sort::block_indirect_sort(values.begin(), values.end(),
+                                       num_threads);
+    }
+    else
+      dolfinx::radix_sort(values);
+
+    auto [unique_end, range_end] = std::ranges::unique(values);
+    values.erase(unique_end, range_end);
+    return values;
+  }
+}
+//-----------------------------------------------------------------------------
 /// @brief Build ownership groups (owned/unowned) of vertices, excluding
 /// vertices of undetermined ownership.
 ///
@@ -328,47 +428,11 @@ std::array<std::vector<std::int64_t>, 2> vertex_ownership_groups(
   common::Timer timer("Topology: determine vertex ownership groups (owned, "
                       "undetermined, unowned)");
 
-  // Build set of 'local' cell vertices (attached to an owned cell)
-  std::vector<std::int64_t> local_vertex_set;
-  local_vertex_set.reserve(
-      std::accumulate(cells_owned.begin(), cells_owned.end(), 0,
-                      [](std::size_t s, auto& v) { return s + v.size(); }));
-  for (auto c : cells_owned)
-    local_vertex_set.insert(local_vertex_set.end(), c.begin(), c.end());
-
-  {
-    if (num_threads > 1)
-    {
-      boost::sort::block_indirect_sort(local_vertex_set.begin(),
-                                       local_vertex_set.end(), num_threads);
-    }
-    else
-      dolfinx::radix_sort(local_vertex_set);
-
-    auto [unique_end, range_end] = std::ranges::unique(local_vertex_set);
-    local_vertex_set.erase(unique_end, range_end);
-  }
-
-  // Build set of ghost cell vertices (attached to a ghost cell)
-  std::vector<std::int64_t> ghost_vertex_set;
-  ghost_vertex_set.reserve(
-      std::accumulate(cells_ghost.begin(), cells_ghost.end(), 0,
-                      [](std::size_t s, auto& v) { return s + v.size(); }));
-  for (auto c : cells_ghost)
-    ghost_vertex_set.insert(ghost_vertex_set.end(), c.begin(), c.end());
-
-  {
-    if (num_threads > 1)
-    {
-      boost::sort::block_indirect_sort(ghost_vertex_set.begin(),
-                                       ghost_vertex_set.end(), num_threads);
-    }
-    else
-      dolfinx::radix_sort(ghost_vertex_set);
-
-    auto [unique_end, range_end] = std::ranges::unique(ghost_vertex_set);
-    ghost_vertex_set.erase(unique_end, range_end);
-  }
+  // Sorted vertices attached to an owned cell, and to a ghost cell
+  const std::vector<std::int64_t> local_vertex_set
+      = sorted_unique(cells_owned, num_threads);
+  const std::vector<std::int64_t> ghost_vertex_set
+      = sorted_unique(cells_ghost, num_threads);
 
   // Build difference 1: Vertices attached only to owned cells, and
   // therefore owned by this rank
