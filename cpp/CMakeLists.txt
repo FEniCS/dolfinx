@@ -13,7 +13,7 @@ endif()
 # Set project name and version number
 project(
   DOLFINX
-  VERSION "0.12.0.0"
+  VERSION "0.13.0.0"
   DESCRIPTION
     "The finite element problem solving environment of the FEniCS Project"
   HOMEPAGE_URL "https://fenicsproject.org"
@@ -398,7 +398,7 @@ if(DOLFINX_BASIX_PYTHON)
   endif()
 endif()
 
-find_package(Basix 0.12 REQUIRED CONFIG)
+find_package(Basix 0.13 REQUIRED CONFIG)
 set_package_properties(
   basix
   PROPERTIES
@@ -542,7 +542,7 @@ endif()
 if(_DOLFINX_USE_SUPERLU_DIST)
   # PETSc may have installed SuperLU_DIST in its prefix.
   dolfinx_prepend_pkgconfig_path(PETSC_DIR)
-  find_package(SuperLU_DIST 9.3.2 ${_REQUIRE_SUPERLU_DIST_KEYWORD} MODULE)
+  find_package(SuperLU_DIST 9.4.0 ${_REQUIRE_SUPERLU_DIST_KEYWORD} MODULE)
 endif()
 
 # ------------------------------------------------------------------------------

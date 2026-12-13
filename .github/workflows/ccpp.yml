@@ -318,7 +318,7 @@ jobs:
       - name: Install nvcc
         if: matrix.language == 'CUDA'
         run: |
-          wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64/cuda-keyring_1.1-1_all.deb
+          wget -q --max-redirect=0 https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64/cuda-keyring_1.1-1_all.deb
           dpkg -i cuda-keyring_1.1-1_all.deb
           apt-get -y update
           v=$(echo "$CUDA_VERSION" | tr . -)
@@ -331,7 +331,7 @@ jobs:
         if: matrix.language == 'HIP'
         run: |
           mkdir -p /etc/apt/keyrings
-          wget -qO /etc/apt/keyrings/rocm.asc https://stable.repo.amd.com/rocm/gpg/packages.gpg
+          wget -q --max-redirect=0 -O /etc/apt/keyrings/rocm.asc https://stable.repo.amd.com/rocm/gpg/packages.gpg
           echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.asc] https://stable.repo.amd.com/rocm/core/packages/ubuntu2604 stable main" \
             > /etc/apt/sources.list.d/rocm.list
           apt-get -y update
@@ -410,7 +410,7 @@ jobs:
           apt-get install -y --no-install-recommends graphviz
           cd $RUNNER_TEMP
           DOXYGEN_TAG=Release_$(echo ${DOXYGEN_VERSION} | tr . _)
-          wget -nv https://github.com/doxygen/doxygen/releases/download/${DOXYGEN_TAG}/doxygen-${DOXYGEN_VERSION}.linux.bin.tar.gz
+          wget -nv --https-only https://github.com/doxygen/doxygen/releases/download/${DOXYGEN_TAG}/doxygen-${DOXYGEN_VERSION}.linux.bin.tar.gz
           tar -xzf doxygen-${DOXYGEN_VERSION}.linux.bin.tar.gz doxygen-${DOXYGEN_VERSION}/bin/doxygen
           rm doxygen-${DOXYGEN_VERSION}.linux.bin.tar.gz
           echo "$RUNNER_TEMP/doxygen-${DOXYGEN_VERSION}/bin" >> $GITHUB_PATH
@@ -435,7 +435,7 @@ jobs:
       - name: Check C++ documentation math with MathJax
         working-directory: cpp/doc
         run: |
-          npm install --no-save --no-audit --no-fund @mathjax/src@4.1.3
+          npm install --ignore-scripts --no-save --no-audit --no-fund @mathjax/src@4.1.3
           node check_math.mjs build/html
       - name: Upload C++ Doxygen documentation artifact
         uses: actions/upload-artifact@v7
