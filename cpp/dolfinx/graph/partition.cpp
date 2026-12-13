@@ -143,10 +143,10 @@ DistributionPlan compute_distribution_plan(
     while (it != plan.dest_to_index.end())
     {
       plan.dest.push_back(it->front());
-      auto it1
-          = std::find_if(it, plan.dest_to_index.end(),
-                         [r = plan.dest.back()](const std::array<int, 3>& e)
-                         { return e[0] != r; });
+      auto it1 = std::ranges::find_if(
+          it, plan.dest_to_index.end(),
+          [r = plan.dest.back()](const std::array<int, 3>& e)
+          { return e[0] != r; });
       plan.num_items_per_dest.push_back(std::ranges::distance(it, it1));
       it = it1;
     }
@@ -231,7 +231,9 @@ struct RecvRows
   /// Number of entries per row.
   std::size_t width;
 
-  /// Row `q`.
+  /// @brief Received row `q`.
+  /// @param[in] q Row index, in source rank order.
+  /// @return Entries of row `q`.
   std::span<const std::int64_t> operator()(std::size_t q) const
   {
     if (q < self0)
@@ -301,7 +303,8 @@ void unpack_recv_rows(const RecvRows& rows, std::size_t shape1, std::size_t q0,
       ++ghost_pos;
     }
 
-    std::copy_n(row.begin(), shape1, std::next(data.begin(), pos * shape1));
+    std::ranges::copy_n(row.begin(), shape1,
+                        std::next(data.begin(), pos * shape1));
     global_indices[pos] = info[1];
     src_ranks[pos] = src[p];
   }
@@ -358,7 +361,9 @@ graph::build::distribute(MPI_Comm comm,
   // Get the maximum number of edges for a node
   int shape1 = 0;
   {
-    int shape1_local = list.num_nodes() > 0 ? list.links(0).size() : 0;
+    int shape1_local = 0;
+    for (std::int32_t i = 0; i < list.num_nodes(); ++i)
+      shape1_local = std::max(shape1_local, list.num_links(i));
     MPI_Allreduce(&shape1_local, &shape1, 1, MPI_INT, MPI_MAX, comm);
   }
 
@@ -525,11 +530,12 @@ graph::build::distribute(MPI_Comm comm, std::span<const std::int64_t> list,
 
   // Rows sent to self bypass MPI. Self is a destination iff it is a
   // source, with the same row count.
-  std::vector<std::int32_t> send_count = plan.num_items_per_dest;
+  std::vector<int> send_count(plan.num_items_per_dest.begin(),
+                              plan.num_items_per_dest.end());
   std::vector<int> recv_count = plan.num_items_recv;
   send_count.reserve(1); // Non-null data() for MPI if empty
   recv_count.reserve(1);
-  std::vector<std::int32_t> mpi_recv_disp = recv_disp;
+  std::vector<int> mpi_recv_disp(recv_disp.begin(), recv_disp.end());
   std::size_t self0 = recv_disp.back(), self1 = recv_disp.back();
   std::span<const std::int64_t> self_rows;
   if (auto it = std::ranges::lower_bound(plan.src, rank);

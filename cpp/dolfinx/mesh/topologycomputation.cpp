@@ -37,6 +37,8 @@ using namespace dolfinx;
 namespace
 {
 /// @brief Sort four values in place with a sorting network.
+/// @param[in,out] a Values to sort.
+/// @param[in] less Strict weak ordering.
 template <typename T, typename Compare>
 void sort4(std::array<T, 4>& a, Compare less)
 {
@@ -103,7 +105,7 @@ void build_quadrilateral_list(
             { return global_vertices[i0] < global_vertices[i1]; });
       auto it = std::ranges::find(perm, 3 - perm[0]);
       assert(it != perm.end());
-      std::rotate(it, std::next(it), perm.end());
+      std::ranges::rotate(it, std::next(it), perm.end());
 
       for (std::size_t j = 0; j < 4; ++j)
       {
@@ -318,7 +320,7 @@ build_candidates(std::int32_t e0, std::int32_t e1,
     auto it = entity_ranks.begin();
     while (it != entity_ranks.end())
     {
-      auto it1 = std::upper_bound(it, entity_ranks.end(), *it);
+      auto it1 = std::ranges::upper_bound(it, entity_ranks.end(), *it);
       if (std::ranges::distance(it, it1) == num_vertices_per_e)
       {
         if (!have_vglobal)
@@ -753,9 +755,10 @@ void build_entity_vertices(std::size_t e0, std::size_t e1,
   {
     const std::size_t idx = representatives.empty() ? e : representatives[e];
     const std::size_t output = local_index[e];
-    std::copy_n(std::next(entity_list.begin(), idx * num_vertices_per_entity),
-                num_vertices_per_entity,
-                std::next(ev.begin(), output * num_vertices_per_entity));
+    std::ranges::copy_n(
+        std::next(entity_list.begin(), idx * num_vertices_per_entity),
+        num_vertices_per_entity,
+        std::next(ev.begin(), output * num_vertices_per_entity));
   }
 }
 //-----------------------------------------------------------------------------

@@ -33,6 +33,7 @@
 #include <dolfinx/mesh/cell_types.h>
 #include <dolfinx/mesh/graphbuild.h>
 #include <dolfinx/mesh/utils.h>
+#include <mpi.h>
 #include <optional>
 #include <random>
 #include <span>

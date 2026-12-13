@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/common/local_range.h>
+#include <mpi.h>
 #include <utility>
 #include <vector>
 
