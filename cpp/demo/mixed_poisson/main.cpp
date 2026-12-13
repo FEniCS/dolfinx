@@ -116,6 +116,7 @@
 #include <dolfinx/fem/Constant.h>
 #include <dolfinx/fem/petsc.h>
 #include <dolfinx/la/petsc.h>
+#include <iostream>
 #include <map>
 #include <memory>
 #include <petscksp.h>
