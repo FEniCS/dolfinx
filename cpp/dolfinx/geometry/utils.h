@@ -30,27 +30,6 @@
 
 namespace dolfinx::geometry
 {
-namespace impl
-{
-/// @brief Shortest vector between two convex bodies by GJK, computed in
-/// `T` and retried in `long double` if not converged.
-///
-/// Logs a warning and returns the best estimate if the retry does not
-/// converge either; throwing could desynchronise collective callers.
-template <std::floating_point T>
-std::array<T, 3> distance_gjk(std::span<const T> p, std::span<const T> q)
-{
-  auto [d, converged] = compute_distance_gjk<T>(p, q);
-  if (!converged)
-  {
-    std::tie(d, converged) = compute_distance_gjk<T, long double>(p, q);
-    if (!converged)
-      spdlog::warn("GJK did not converge. Using best estimate.");
-  }
-  return d;
-}
-} // namespace impl
-
 /// @brief Information on the ownership of points distributed across
 /// processes.
 /// @tparam T Mesh geometry floating type.
@@ -105,8 +84,13 @@ std::vector<T> shortest_vector(const mesh::Mesh<T>& mesh, int dim,
           nodes[3 * i + j] = geom_dofs[pos + j];
       }
 
-      std::array<T, 3> d
-          = impl::distance_gjk<T>(points.subspan(3 * e, 3), nodes);
+      auto [d, converged]
+          = compute_distance_gjk<T>(points.subspan(3 * e, 3), nodes);
+      if (!converged)
+      {
+        spdlog::warn("GJK did not converge for entity {}. Using estimate.",
+                     entities[e]);
+      }
       shortest_vectors.insert(shortest_vectors.end(), d.begin(), d.end());
     }
   }
@@ -146,8 +130,13 @@ std::vector<T> shortest_vector(const mesh::Mesh<T>& mesh, int dim,
           nodes[3 * i + j] = geom_dofs[pos + j];
       }
 
-      std::array<T, 3> d
-          = impl::distance_gjk<T>(points.subspan(3 * e, 3), nodes);
+      auto [d, converged]
+          = compute_distance_gjk<T>(points.subspan(3 * e, 3), nodes);
+      if (!converged)
+      {
+        spdlog::warn("GJK did not converge for entity {}. Using estimate.",
+                     entities[e]);
+      }
       shortest_vectors.insert(shortest_vectors.end(), d.begin(), d.end());
     }
   }
@@ -296,6 +285,7 @@ T squared_distance_entity(const mesh::Mesh<T>& mesh, int dim,
   auto x_dofmap = geometry.dofmaps().front();
 
   std::array<T, 3> d;
+  bool converged = false;
   if (dim == tdim)
   {
     assert(entity >= 0);
@@ -308,7 +298,7 @@ T squared_distance_entity(const mesh::Mesh<T>& mesh, int dim,
         scratch.nodes[3 * i + j] = geom_dofs[pos + j];
     }
 
-    d = impl::distance_gjk<T>(
+    std::tie(d, converged) = compute_distance_gjk<T>(
         point, std::span<const T>(scratch.nodes.data(), 3 * dofs.size()));
   }
   else
@@ -343,11 +333,13 @@ T squared_distance_entity(const mesh::Mesh<T>& mesh, int dim,
         scratch.nodes[3 * i + j] = geom_dofs[pos + j];
     }
 
-    d = impl::distance_gjk<T>(
+    std::tie(d, converged) = compute_distance_gjk<T>(
         point,
         std::span<const T>(scratch.nodes.data(), 3 * entity_dofs.size()));
   }
 
+  if (!converged)
+    spdlog::warn("GJK did not converge for entity {}. Using estimate.", entity);
   return d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
 }
 
@@ -671,11 +663,20 @@ std::int32_t compute_first_colliding_cell(const mesh::Mesh<T>& mesh,
                   std::next(cell_dofs.begin(), 3 * i));
     }
 
-    std::array<T, 3> shortest_vector = impl::distance_gjk<T>(point, cell_dofs);
+    auto [shortest_vector, converged]
+        = compute_distance_gjk<T>(point, cell_dofs);
     T d2 = std::reduce(shortest_vector.begin(), shortest_vector.end(), T(0),
                        [](auto d, auto e) { return d + e * e; });
+    // A non-converged estimate is an upper bound on the distance, so
+    // d2 < tol still proves a collision
     if (d2 < tol)
       return cell;
+    else if (!converged)
+    {
+      spdlog::warn("GJK did not converge for cell {}. Treating as not "
+                   "colliding.",
+                   cell);
+    }
   }
 
   return -1;
@@ -1051,9 +1052,14 @@ determine_point_ownership(const mesh::Mesh<T>& mesh, std::span<const T> points,
             for (std::size_t k = 0; k < 3; ++k)
               coordinate_dofs[3 * j + k] = geom_dofs[pos + k];
           }
-          const std::array<T, 3> d = impl::distance_gjk<T>(
+          const auto [d, converged] = compute_distance_gjk<T>(
               std::span<const T>(point.data(), point.size()),
               std::span<const T>(coordinate_dofs.data(), 3 * dofs.size()));
+          if (!converged)
+          {
+            spdlog::warn("GJK did not converge for cell {}. Using estimate.",
+                         cell);
+          }
           if (T current_distance = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
               current_distance < shortest_distance)
           {
