@@ -14,7 +14,7 @@
 #include "traits.h"
 #include <algorithm>
 #include <array>
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <concepts>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
@@ -188,7 +188,7 @@ template <typename V, MDSpan2Int32 XD, std::floating_point U,
 void assemble_entities_vector(
     V&& b, GeometryPack<XD, U> geometry,
     md::mdspan<const std::int32_t,
-               std::extents<std::size_t, md::dynamic_extent, 2>>
+               md::extents<std::size_t, md::dynamic_extent, 2>>
         entities,
     const FormArgumentEntities<T> auto& arg0, const FEkernel<T, U> auto& kernel,
     std::span<const T> constants,
@@ -285,7 +285,7 @@ template <typename V, MDSpan2Int32 XD, std::floating_point U,
 void assemble_interior_facets_vector(
     V&& b, GeometryPack<XD, U> geometry,
     md::mdspan<const std::int32_t,
-               std::extents<std::size_t, md::dynamic_extent, 2, 2>>
+               md::extents<std::size_t, md::dynamic_extent, 2, 2>>
         facets,
     const FormArgumentFacets<T> auto& arg0, const FEkernel<T, U> auto& kernel,
     std::span<const T> constants,

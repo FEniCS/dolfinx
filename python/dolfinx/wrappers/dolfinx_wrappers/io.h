@@ -8,8 +8,8 @@
 
 #include "array.h"
 #include "mpi_wrappers.h"
-#include <basix/mdspan.hpp>
 #include <cstdint>
+#include <dolfinx/common/types.h>
 #include <dolfinx/fem/ElementDofLayout.h>
 #include <dolfinx/fem/Function.h>
 #include <dolfinx/io/VTKFile.h>
@@ -41,7 +41,7 @@ namespace dolfinx_wrappers
 {
 namespace nb = nanobind;
 
-namespace md = MDSPAN_IMPL_STANDARD_NAMESPACE;
+namespace md = dolfinx::md;
 
 template <typename T, std::size_t ndim>
 using mdspan_t = md::mdspan<const T, md::dextents<std::size_t, ndim>>;

@@ -110,7 +110,7 @@
 #include "mixed_poisson.h"
 #include <basix/cell.h>
 #include <basix/finite-element.h>
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <cmath>
 #include <dolfinx.h>
 #include <dolfinx/fem/Constant.h>
