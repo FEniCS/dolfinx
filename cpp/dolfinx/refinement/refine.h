@@ -155,6 +155,8 @@ struct IdentityPartitionerPlaceholder
 /// @param[in] ghost_mode Ghost mode of the refined mesh, passed to
 /// `partitioner` when it is a graph::partition_fn. Has no effect for
 /// the default partitioner.
+/// @param[in] num_threads Number of threads to use for the refinement
+/// and for creating the refined mesh. Must be >= 1.
 /// @return New mesh, and optional parent cell indices and parent facet
 /// indices. The parent data is in the order of the refined cells before
 /// distribution, not the order of the cells in the new mesh. The two
@@ -167,8 +169,11 @@ refine(const mesh::Mesh<T>& mesh,
        std::variant<IdentityPartitionerPlaceholder, graph::partition_fn>
            partitioner = IdentityPartitionerPlaceholder(),
        Option option = Option::parent_cell,
-       mesh::GhostMode ghost_mode = mesh::GhostMode::none)
+       mesh::GhostMode ghost_mode = mesh::GhostMode::none, int num_threads = 1)
 {
+  if (num_threads < 1)
+    throw std::invalid_argument("num_threads must be >= 1.");
+
   auto topology = mesh.topology();
   assert(topology);
   if (!mesh::is_simplex(topology->cell_type()))
@@ -177,7 +182,7 @@ refine(const mesh::Mesh<T>& mesh,
   auto [cell_adj, new_vertex_coords, xshape, parent_cell, parent_facet]
       = (topology->cell_type() == mesh::CellType::interval)
             ? interval::compute_refinement_data(mesh, edges, option)
-            : plaza::compute_refinement_data(mesh, edges, option);
+            : plaza::compute_refinement_data(mesh, edges, option, num_threads);
 
   if (std::holds_alternative<IdentityPartitionerPlaceholder>(partitioner))
   {
@@ -196,7 +201,7 @@ refine(const mesh::Mesh<T>& mesh,
       mesh.geometry().cmaps().front(), mesh.comm(), new_vertex_coords, xshape,
       graph::Partitioner{
           .fn = std::move(std::get<graph::partition_fn>(partitioner))},
-      ghost_mode, 2, 1);
+      ghost_mode, 2, num_threads);
 
   // Report the number of refined cells
   const int D = topology->dim();

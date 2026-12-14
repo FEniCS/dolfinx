@@ -7,8 +7,13 @@
 
 #include "plaza.h"
 #include "utils.h"
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/Timer.h>
+#include <dolfinx/common/threading.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <dolfinx/mesh/Geometry.h>
 #include <dolfinx/mesh/Mesh.h>
@@ -17,6 +22,7 @@
 #include <dolfinx/mesh/utils.h>
 #include <limits>
 #include <numeric>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
@@ -189,8 +195,12 @@ void plaza::impl::enforce_rules(MPI_Comm comm,
                                 const graph::AdjacencyList<int>& shared_edges,
                                 std::span<std::int8_t> marked_edges,
                                 const mesh::Topology& topology,
-                                std::span<const std::int32_t> long_edge)
+                                std::span<const std::int32_t> long_edge,
+                                int num_threads)
 {
+  if (num_threads < 1)
+    throw std::invalid_argument("num_threads must be >= 1.");
+
   common::Timer t0("PLAZA: Enforce rules");
 
   // Enforce rule, that if any edge of a face is marked, longest edge
@@ -212,39 +222,75 @@ void plaza::impl::enforce_rules(MPI_Comm comm,
   const int num_neighbors = indegree;
   std::vector<std::vector<std::int32_t>> marked_for_update(num_neighbors);
 
+  // Per sub-range of faces: the number of faces that marked an edge,
+  // and the newly marked edges to send to each neighbour
+  const int num_ranges = common::num_sub_ranges(num_faces, num_threads);
+  std::vector<std::int32_t> update_count_t(num_ranges);
+  std::vector<std::vector<std::vector<std::int32_t>>> marked_for_update_t(
+      num_ranges, std::vector<std::vector<std::int32_t>>(num_neighbors));
+
   std::int32_t update_count = 1;
   while (update_count > 0)
   {
-    update_count = 0;
     update_logical_edgefunction(comm, marked_for_update, marked_edges, *map_e);
     for (int i = 0; i < num_neighbors; ++i)
       marked_for_update[i].clear();
 
-    for (int f = 0; f < num_faces; ++f)
-    {
-      const std::int32_t long_e = long_edge[f];
-      if (marked_edges[long_e])
-        continue;
-
-      bool any_marked = false;
-      for (auto edge : f_to_e->links(f))
-        any_marked = any_marked or marked_edges[edge];
-
-      if (any_marked)
-      {
-        if (!marked_edges[long_e])
+    // Marks are monotone, so the order in which faces mark edges, and
+    // which thread marks an edge, does not change the fixed point.
+    // Edges are read and marked atomically, as faces in other ranges
+    // share them.
+    common::for_each_range(
+        num_faces, num_threads,
+        [&f_to_e, &shared_edges, long_edge, marked_edges, &update_count_t,
+         &marked_for_update_t](int t, std::int64_t f0, std::int64_t f1)
         {
-          marked_edges[long_e] = true;
+          auto is_marked = [marked_edges](std::int32_t e)
+          {
+            return std::atomic_ref<std::int8_t>(marked_edges[e])
+                       .load(std::memory_order_relaxed)
+                   != 0;
+          };
 
-          // Add sharing neighbors to update set
-          for (int rank : shared_edges.links(long_e))
-            marked_for_update[rank].push_back(long_e);
-        }
-        ++update_count;
+          std::int32_t count = 0;
+          std::vector<std::vector<std::int32_t>>& updates
+              = marked_for_update_t[t];
+          for (std::int64_t f = f0; f < f1; ++f)
+          {
+            const std::int32_t long_e = long_edge[f];
+            if (is_marked(long_e))
+              continue;
+
+            if (std::ranges::any_of(f_to_e->links(f), is_marked))
+            {
+              // Only the thread that marks the edge sends it
+              if (std::atomic_ref<std::int8_t>(marked_edges[long_e])
+                      .exchange(1, std::memory_order_relaxed)
+                  == 0)
+              {
+                // Add sharing neighbors to update set
+                for (int rank : shared_edges.links(long_e))
+                  updates[rank].push_back(long_e);
+              }
+              ++count;
+            }
+          }
+          update_count_t[t] = count;
+        });
+
+    for (int i = 0; i < num_neighbors; ++i)
+    {
+      for (std::vector<std::vector<std::int32_t>>& updates :
+           marked_for_update_t)
+      {
+        marked_for_update[i].insert(marked_for_update[i].end(),
+                                    updates[i].begin(), updates[i].end());
+        updates[i].clear();
       }
     }
 
-    const std::int32_t update_count_old = update_count;
+    const std::int32_t update_count_old
+        = std::reduce(update_count_t.begin(), update_count_t.end(), 0);
     MPI_Allreduce(&update_count_old, &update_count, 1, MPI_INT32_T, MPI_SUM,
                   comm);
   }

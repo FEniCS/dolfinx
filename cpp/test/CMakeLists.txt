@@ -120,6 +120,7 @@ add_executable(
   mesh/refinement/partitioner.cpp
   mesh/refinement/rectangle.cpp
   mesh/refinement/mark.cpp
+  mesh/refinement/threading.cpp
   mesh/threading.cpp
   nls/snessolver.cpp
   ${CMAKE_CURRENT_BINARY_DIR}/expr.c
