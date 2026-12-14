@@ -60,6 +60,15 @@ std::vector<T> shortest_vector(const mesh::Mesh<T>& mesh, int dim,
                                std::span<const T> points)
 {
   const int tdim = mesh.topology()->dim();
+  if (dim != tdim)
+  {
+    // Connectivity creation can be collective, even for empty batches.
+    mesh.topology_mutable()->create_connectivity(dim, tdim);
+    mesh.topology_mutable()->create_connectivity(tdim, dim);
+  }
+  if (entities.empty())
+    return {};
+
   const mesh::Geometry<T>& geometry = mesh.geometry();
 
   std::span<const T> geom_dofs = geometry.x();
@@ -93,8 +102,6 @@ std::vector<T> shortest_vector(const mesh::Mesh<T>& mesh, int dim,
   }
   else
   {
-    mesh.topology_mutable()->create_connectivity(dim, tdim);
-    mesh.topology_mutable()->create_connectivity(tdim, dim);
     auto e_to_c = mesh.topology()->connectivity(dim, tdim);
     assert(e_to_c);
     auto c_to_e = mesh.topology_mutable()->connectivity(tdim, dim);
