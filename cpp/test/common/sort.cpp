@@ -134,8 +134,8 @@ TEST_CASE("Test argsort bitset")
   }
 }
 
-TEMPLATE_TEST_CASE("Test column-major argsort", "[sort]", std::int32_t,
-                   std::int64_t)
+TEMPLATE_TEST_CASE("Test column-major argsort", "[sort]", std::int16_t,
+                   std::int32_t, std::int64_t)
 {
   using T = TestType;
 
@@ -180,11 +180,13 @@ TEMPLATE_TEST_CASE("Test column-major argsort", "[sort]", std::int32_t,
                            });
 
   CHECK(dolfinx::sort_by_perm(std::span(x)) == ref);
+  CHECK(dolfinx::sort_by_perm(std::span<const std::span<const T>>(x), 2)
+        == ref);
 
   std::vector<std::span<T>> xm;
   for (std::vector<T>& c : cols)
     xm.emplace_back(c);
-  for (int num_threads : {2, 3, 7, 64})
+  for (int num_threads : {1, 2, 3, 7, 64})
   {
     CHECK(dolfinx::sort_by_perm(std::span<const std::span<T>>(xm), num_threads)
           == ref);

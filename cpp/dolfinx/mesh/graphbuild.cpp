@@ -862,9 +862,11 @@ mesh::build_local_dual_graph(
   // Each thread matches the runs of equal facets that start in its own
   // range of `perm` and appends to its own buffers; concatenating
   // those in range order gives the same result as one serial pass.
-  std::vector<std::vector<std::int64_t>> unmatched_facets_t(num_threads);
-  std::vector<std::vector<std::int32_t>> local_cells_t(num_threads);
-  std::vector<std::vector<std::array<std::int32_t, 2>>> edges_t(num_threads);
+  const int num_facet_ranges = common::num_sub_ranges(perm.size(), num_threads);
+  std::vector<std::vector<std::int64_t>> unmatched_facets_t(num_facet_ranges);
+  std::vector<std::vector<std::int32_t>> local_cells_t(num_facet_ranges);
+  std::vector<std::vector<std::array<std::int32_t, 2>>> edges_t(
+      num_facet_ranges);
   common::for_each_range(perm.size(), num_threads,
                          [&perm, &facets, facet_cells, max_facet_to_cell_links,
                           &unmatched_facets_t, &local_cells_t,

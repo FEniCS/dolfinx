@@ -244,6 +244,26 @@ std::vector<std::int32_t> sort_by_perm(std::span<const T> x, std::size_t shape1,
 /// @cond
 namespace sort_impl
 {
+// Promote narrow types before subtracting in unsigned arithmetic.
+template <std::integral T>
+std::uint64_t unsigned_distance(T value, T lower)
+{
+  using U = std::make_unsigned_t<decltype(+value)>;
+  return static_cast<U>(value) - static_cast<U>(lower);
+}
+
+template <typename S>
+bool row_less(std::span<const S> x, std::int32_t a, std::int32_t b,
+              std::size_t first_col)
+{
+  for (const S& col : x.subspan(first_col))
+  {
+    if (col[a] != col[b])
+      return col[a] < col[b];
+  }
+  return false;
+}
+
 /// @brief Stable sort of rows of a column-major 2D array: counting sort
 /// on the first column, then a stable sort of each run of equal
 /// first-column values on the other columns.
@@ -261,10 +281,9 @@ void counting_sort(const R& rows, std::span<std::int32_t> out,
                    std::span<const S> x, typename S::value_type x0_min,
                    std::uint64_t bucket0, std::size_t num_buckets)
 {
-  using uT = std::make_unsigned_t<typename S::value_type>;
   const S x0 = x.front();
   auto bucket = [x0, x0_min, bucket0](std::int32_t i) -> std::size_t
-  { return static_cast<uT>(x0[i]) - static_cast<uT>(x0_min) - bucket0; };
+  { return unsigned_distance(x0[i], x0_min) - bucket0; };
 
   // Counting sort on the first column. After the scatter, `offsets[b]`
   // is the end of bucket `b`.
@@ -280,15 +299,8 @@ void counting_sort(const R& rows, std::span<std::int32_t> out,
 
   // Stable sort of each bucket on the remaining columns. Buckets are
   // typically small, so insertion sort is used below a size limit.
-  auto less = [x](std::int32_t a, std::int32_t b)
-  {
-    for (std::size_t c = 1; c < x.size(); ++c)
-    {
-      if (x[c][a] != x[c][b])
-        return x[c][a] < x[c][b];
-    }
-    return false;
-  };
+  auto less
+      = [x](std::int32_t a, std::int32_t b) { return row_less(x, a, b, 1); };
   constexpr std::int32_t insertion_sort_max = 32;
   std::int32_t b0 = 0;
   for (std::size_t b = 0; b < num_buckets; ++b)
@@ -322,7 +334,6 @@ std::vector<std::int32_t>
 counting_sort(std::span<const S> x, typename S::value_type x0_min,
               std::size_t num_buckets, int num_threads)
 {
-  using uT = std::make_unsigned_t<typename S::value_type>;
   const S x0 = x.front();
   const std::size_t n = x0.size();
 
@@ -333,7 +344,7 @@ counting_sort(std::span<const S> x, typename S::value_type x0_min,
     ++shift;
   const std::size_t num_bands = ((num_buckets - 1) >> shift) + 1;
   auto band = [x0, x0_min, shift](std::size_t i) -> std::size_t
-  { return (static_cast<uT>(x0[i]) - static_cast<uT>(x0_min)) >> shift; };
+  { return unsigned_distance(x0[i], x0_min) >> shift; };
 
   // Count rows per (range, band), then turn the counts into band-major
   // scatter positions
@@ -414,7 +425,8 @@ counting_sort(std::span<const S> x, typename S::value_type x0_min,
 /// If the range of the first column, `max - min + 1`, is no larger than
 /// the number of rows, rows are bucketed by a counting sort on the
 /// first column and each bucket is sorted on the other columns.
-/// Otherwise the columns are radix sorted.
+/// Otherwise the columns are radix sorted, or comparison sorted for
+/// key types narrower than 32 bits.
 ///
 /// @param[in] x Columns to sort by, most (`x[0]`) to least
 /// (`x.back()`) significant. To exclude a column from the sort key,
@@ -434,15 +446,12 @@ std::vector<std::int32_t> sort_by_perm(std::span<std::span<const T>> x)
   if (x.empty())
     return {};
 
-  std::size_t shape1 = x.size();
   std::size_t shape0 = x.front().size();
 
   if (shape0 > 0)
   {
     auto [x0_min, x0_max] = std::ranges::minmax(x.front());
-    using uT = std::make_unsigned_t<T>;
-    const std::uint64_t width
-        = static_cast<uT>(x0_max) - static_cast<uT>(x0_min);
+    const std::uint64_t width = sort_impl::unsigned_distance(x0_max, x0_min);
     if (width < shape0)
     {
       std::vector<std::int32_t> perm(shape0);
@@ -457,15 +466,23 @@ std::vector<std::int32_t> sort_by_perm(std::span<std::span<const T>> x)
   std::vector<std::int32_t> perm(shape0);
   std::iota(perm.begin(), perm.end(), 0);
 
-  // Each column is already its own contiguous span -- no copy needed,
-  // just index into `x` for the column itself.
-  for (std::size_t i = 0; i < shape1; ++i)
+  if constexpr (sizeof(T) < sizeof(std::int32_t))
   {
-    std::size_t col = shape1 - 1 - i;
-    assert(x[col].size() == shape0);
-    std::span<const T> column = x[col];
-    radix_sort<BITS>(perm, [column](auto index) { return column[index]; });
+    std::ranges::stable_sort(perm, [cols = std::span<const std::span<const T>>(
+                                        x)](std::int32_t a, std::int32_t b)
+                             { return sort_impl::row_less(cols, a, b, 0); });
   }
+  else
+  {
+    // The columns are already contiguous, so the sort can index them
+    // directly.
+    for (std::span<const T> column : x | std::views::reverse)
+    {
+      assert(column.size() == shape0);
+      radix_sort<BITS>(perm, [column](auto index) { return column[index]; });
+    }
+  }
+
   return perm;
 }
 
@@ -500,10 +517,9 @@ std::vector<std::int32_t> sort_by_perm(std::span<const std::span<T>> x,
   if (shape0 == 0)
     return {};
 
-  auto [x0_min, x0_max] = common::minmax<T>(x.front(), num_threads);
-  using uT = std::make_unsigned_t<T>;
-  if (const std::uint64_t width
-      = static_cast<uT>(x0_max) - static_cast<uT>(x0_min);
+  auto [x0_min, x0_max]
+      = common::minmax(std::span<const T>(x.front()), num_threads);
+  if (const std::uint64_t width = sort_impl::unsigned_distance(x0_max, x0_min);
       width < shape0)
   {
     return sort_impl::counting_sort(x, x0_min, width + 1, num_threads);
@@ -513,17 +529,8 @@ std::vector<std::int32_t> sort_by_perm(std::span<const std::span<T>> x,
   std::iota(perm.begin(), perm.end(), 0);
   // Stable, so no tie-break is needed
   boost::sort::sample_sort(
-      perm.begin(), perm.end(),
-      [x](std::int32_t i0, std::int32_t i1)
-      {
-        for (std::span<const T> col : x)
-        {
-          if (col[i0] != col[i1])
-            return col[i0] < col[i1];
-        }
-        return false;
-      },
-      num_threads);
+      perm.begin(), perm.end(), [x](std::int32_t i0, std::int32_t i1)
+      { return sort_impl::row_less(x, i0, i1, 0); }, num_threads);
   return perm;
 }
 
