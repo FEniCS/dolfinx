@@ -17,6 +17,7 @@
 #include <dolfinx/common/log.h>
 #include <dolfinx/common/math.h>
 #include <dolfinx/common/sort.h>
+#include <dolfinx/common/threading.h>
 #include <dolfinx/fem/ElementDofLayout.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <dolfinx/graph/partition.h>
@@ -310,8 +311,12 @@ bool mesh::is_vertex_dof_layout(CellType cell_type,
 }
 //-----------------------------------------------------------------------------
 std::vector<std::int32_t> mesh::exterior_facet_indices(const Topology& topology,
-                                                       int facet_type_idx)
+                                                       int facet_type_idx,
+                                                       int num_threads)
 {
+  if (num_threads < 1)
+    throw std::invalid_argument("num_threads must be >= 1.");
+
   const int tdim = topology.dim();
   if (facet_type_idx < 0
       or static_cast<std::size_t>(facet_type_idx)
@@ -336,25 +341,34 @@ std::vector<std::int32_t> mesh::exterior_facet_indices(const Topology& topology,
         "Facet to cell connectivity has not been computed.");
   }
 
-  // Find all owned facets (not ghost) with only one attached cell
+  // Owned facets (not ghost) with only one attached cell, less those on
+  // an internal inter-process boundary. Each range takes the sorted
+  // inter-process facets in its own range.
   auto facet_map = topology.index_maps(tdim - 1).at(facet_type_idx);
-  std::vector<std::int32_t> facets;
-  for (std::int32_t f = 0; f < facet_map->size_local(); ++f)
-  {
-    std::int32_t num_cells = 0;
-    for (const auto& c : f_to_c)
-      num_cells += c->num_links(f);
-    if (num_cells == 1)
-      facets.push_back(f);
-  }
+  std::span<const std::int32_t> interprocess
+      = topology.interprocess_facets(facet_type_idx);
+  std::vector<std::vector<std::int32_t>> ext_facets_t(
+      common::num_sub_ranges(facet_map->size_local(), num_threads));
+  common::for_each_range(facet_map->size_local(), num_threads,
+                         [&f_to_c, interprocess, &ext_facets_t](
+                             int t, std::int32_t f0, std::int32_t f1)
+                         {
+                           auto ip = std::ranges::lower_bound(interprocess, f0);
+                           for (std::int32_t f = f0; f < f1; ++f)
+                           {
+                             std::int32_t num_cells = 0;
+                             for (const auto& c : f_to_c)
+                               num_cells += c->num_links(f);
+                             if (num_cells != 1)
+                               continue;
+                             while (ip != interprocess.end() and *ip < f)
+                               ++ip;
+                             if (ip == interprocess.end() or *ip != f)
+                               ext_facets_t[t].push_back(f);
+                           }
+                         });
 
-  // Remove facets on internal inter-process boundary
-  std::vector<std::int32_t> ext_facets;
-  std::ranges::set_difference(facets,
-                              topology.interprocess_facets(facet_type_idx),
-                              std::back_inserter(ext_facets));
-
-  return ext_facets;
+  return common::concatenate(std::move(ext_facets_t));
 }
 //------------------------------------------------------------------------------
 std::vector<std::int32_t> mesh::exterior_facet_indices(const Topology& topology)

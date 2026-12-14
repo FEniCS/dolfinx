@@ -9,7 +9,9 @@
 #include "threading.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
+#include <boost/sort/block_indirect_sort/block_indirect_sort.hpp>
 #include <cassert>
 #include <concepts>
 #include <cstdint>
@@ -546,6 +548,98 @@ std::array<std::size_t, 2> for_each_run(std::span<const std::int32_t> perm,
   }
 
   return {begin, p};
+}
+
+/// @brief Sorted union of `lists`, i.e. the sorted unique values of
+/// their concatenation, using up to `num_threads` threads.
+///
+/// If the values span a range no wider than their number, each value
+/// is marked in a byte array over the range, which is then read in
+/// order. This avoids copying and sorting the values, and needs less
+/// memory than the copy. Otherwise the values are copied and sorted.
+///
+/// @param[in] lists Lists of values.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
+/// @return Sorted unique values.
+/// @throws std::invalid_argument If `num_threads < 1`.
+template <std::integral T>
+std::vector<T> sorted_union(const std::vector<std::span<const T>>& lists,
+                            int num_threads)
+{
+  if (num_threads < 1)
+    throw std::invalid_argument("sorted_union: num_threads must be >= 1");
+
+  std::size_t size = 0;
+  for (std::span<const T> l : lists)
+    size += l.size();
+  if (size == 0)
+    return {};
+
+  // Range of the values
+  T vmin = std::numeric_limits<T>::max();
+  T vmax = std::numeric_limits<T>::lowest();
+  for (std::span<const T> l : lists)
+  {
+    auto [lmin, lmax] = common::parallel_minmax(l, num_threads);
+    vmin = std::min(vmin, lmin);
+    vmax = std::max(vmax, lmax);
+  }
+
+  if (const std::uint64_t width = sort_impl::unsigned_distance(vmax, vmin);
+      width < size)
+  {
+    // Mark values. Threads may mark the same value, so stores are
+    // atomic.
+    std::vector<std::uint8_t> marked(width + 1, 0);
+    for (std::span<const T> l : lists)
+    {
+      common::for_each_range(
+          l.size(), num_threads,
+          [l, &marked, vmin](std::size_t i0, std::size_t i1)
+          {
+            for (T v : l.subspan(i0, i1 - i0))
+            {
+              std::atomic_ref<std::uint8_t>(
+                  marked[sort_impl::unsigned_distance(v, vmin)])
+                  .store(1, std::memory_order_relaxed);
+            }
+          });
+    }
+
+    // Read marked values in order
+    std::vector<std::vector<T>> values_t(
+        common::num_sub_ranges(marked.size(), num_threads));
+    common::for_each_range(
+        marked.size(), num_threads,
+        [&marked, &values_t, vmin](int t, std::int64_t i0, std::int64_t i1)
+        {
+          for (std::int64_t i = i0; i < i1; ++i)
+          {
+            if (marked[i])
+              values_t[t].push_back(vmin + i);
+          }
+        });
+    return common::concatenate(std::move(values_t));
+  }
+  else
+  {
+    std::vector<T> values;
+    values.reserve(size);
+    for (std::span<const T> l : lists)
+      values.insert(values.end(), l.begin(), l.end());
+
+    if (num_threads > 1)
+    {
+      boost::sort::block_indirect_sort(values.begin(), values.end(),
+                                       num_threads);
+    }
+    else
+      radix_sort(values);
+
+    auto [unique_end, range_end] = std::ranges::unique(values);
+    values.erase(unique_end, range_end);
+    return values;
+  }
 }
 
 } // namespace dolfinx

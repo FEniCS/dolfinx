@@ -20,6 +20,7 @@
 #include <numeric>
 #include <random>
 #include <span>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -371,4 +372,33 @@ TEST_CASE("Test for_each_run", "[sort]")
       CHECK(runs == all);
     }
   }
+}
+
+TEMPLATE_TEST_CASE("Test sorted_union", "[sort]", std::int32_t, std::int64_t)
+{
+  using T = TestType;
+
+  // (value range, total number of values). A range no wider than the
+  // number of values uses the marking path; the others sort.
+  auto [range, size] = GENERATE(table<T, std::size_t>(
+      {{10, 1000}, {1000, 1000}, {5000, 1000}, {1, 3}, {7, 0}}));
+
+  // Values in [-range / 2, range / 2), split over three lists, one empty
+  std::mt19937 engine;
+  std::uniform_int_distribution<T> dist(-range / 2, range - range / 2 - 1);
+  std::vector<std::vector<T>> lists(3);
+  for (std::size_t i = 0; i < size; ++i)
+    lists[i % 2 == 0 ? 0 : 2].push_back(dist(engine));
+  std::vector<std::span<const T>> views(lists.begin(), lists.end());
+
+  std::vector<T> ref;
+  for (const std::vector<T>& l : lists)
+    ref.insert(ref.end(), l.begin(), l.end());
+  std::ranges::sort(ref);
+  auto [unique_end, range_end] = std::ranges::unique(ref);
+  ref.erase(unique_end, range_end);
+
+  for (int num_threads : {1, 2, 3, 7, 64})
+    CHECK(dolfinx::sorted_union(views, num_threads) == ref);
+  CHECK_THROWS_AS(dolfinx::sorted_union(views, 0), std::invalid_argument);
 }
