@@ -323,6 +323,9 @@ jobs:
           apt-get -y update
           v=$(echo "$CUDA_VERSION" | tr . -)
           apt-get install -y --no-install-recommends cuda-nvcc-$v cuda-cudart-dev-$v
+          # CMake < 4.4 does not know nvcc's C++23 flag (cuda_std_23)
+          pip install cmake
+          cmake --version
           echo "GPU_COMPILER=/usr/local/cuda-$CUDA_VERSION/bin/nvcc" >> $GITHUB_ENV
 
       # ROCm Core SDK from AMD's repository
@@ -355,10 +358,15 @@ jobs:
             -B build -S cpp/
           cmake --build build
 
+      # With nvcc the host checks are not compiled and the test is
+      # skipped (see cpp/test/common/gpu_compiler.cu), for which Catch2
+      # returns a non-zero exit code unless --allow-running-no-tests.
       - name: Run GPU-compiler unit test (serial and MPI np=2)
         run: |
-          build/test/unittests "[gpu]"
-          mpirun -np 2 build/test/unittests "[gpu]"
+          build/test/unittests "[gpu]" $CATCH_ARGS
+          mpirun -np 2 build/test/unittests "[gpu]" $CATCH_ARGS
+        env:
+          CATCH_ARGS: ${{ matrix.language == 'CUDA' && '--allow-running-no-tests' || '' }}
 
   build-and-publish-docs:
     runs-on: ubuntu-26.04

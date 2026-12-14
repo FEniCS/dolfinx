@@ -7,6 +7,20 @@
 
 #pragma once
 
+// Boost.Math < 1.92 marks its functions __host__ __device__ whenever
+// nvcc compiles, and in C++23 this includes std::float32_t etc.
+// overloads that nvcc rejects in device code. Boost.Math is used here
+// on the host only (via Boost.Multiprecision), so read its
+// configuration with __CUDACC__ hidden. Boost >= 1.92 makes CUDA
+// support opt-in.
+#include <boost/version.hpp>
+#if defined(__CUDACC__) && BOOST_VERSION < 109200
+#pragma push_macro("__CUDACC__")
+#undef __CUDACC__
+#include <boost/math/tools/config.hpp>
+#pragma pop_macro("__CUDACC__")
+#endif
+
 #include <algorithm>
 #include <array>
 #include <boost/multiprecision/cpp_bin_float.hpp>

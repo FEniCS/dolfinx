@@ -225,14 +225,14 @@ void assemble_entities_vector(
   {
     // Cell in the integration domain, local facet index relative to the
     // integration domain cell, and cell in the test function mesh
-    std::int32_t cell = entities(f, 0);
-    std::int32_t local_entity = entities(f, 1);
-    std::int32_t cell0 = entities0(f, 0);
+    std::int32_t cell = entities[f, 0];
+    std::int32_t local_entity = entities[f, 1];
+    std::int32_t cell0 = entities0[f, 0];
 
     gather_cell_coordinates(geometry, cell, cdofs_b.data());
 
     // Permutations
-    std::uint8_t perm = perms.empty() ? 0 : perms(cell, local_entity);
+    std::uint8_t perm = perms.empty() ? 0 : perms[cell, local_entity];
 
     // Tabulate element vector
     std::ranges::fill(be_b, T(0));
@@ -323,11 +323,11 @@ void assemble_interior_facets_vector(
   for (std::size_t f = 0; f < facets.extent(0); ++f)
   {
     // Cells in integration domain and test function domain meshes
-    std::array<std::int32_t, 2> cells{facets(f, 0, 0), facets(f, 1, 0)};
-    std::array<std::int32_t, 2> cells0{facets0(f, 0, 0), facets0(f, 1, 0)};
+    std::array<std::int32_t, 2> cells{facets[f, 0, 0], facets[f, 1, 0]};
+    std::array<std::int32_t, 2> cells0{facets0[f, 0, 0], facets0[f, 1, 0]};
 
     // Local facet indices
-    std::array<std::int32_t, 2> local_facet{facets(f, 0, 1), facets(f, 1, 1)};
+    std::array<std::int32_t, 2> local_facet{facets[f, 0, 1], facets[f, 1, 1]};
 
     gather_cell_coordinates(geometry, cells[0], cdofs0);
     gather_cell_coordinates(geometry, cells[1], cdofs1);
@@ -335,17 +335,17 @@ void assemble_interior_facets_vector(
     // Get dofmaps for cells. When integrating over interfaces between
     // two domains, the test function might only be defined on one side,
     // so we check which cells exist in the test function domain.
-    std::span dmap0 = cells0[0] >= 0 ? std::span(&dmap(cells0[0], 0), dmap_size)
+    std::span dmap0 = cells0[0] >= 0 ? std::span(&dmap[cells0[0], 0], dmap_size)
                                      : std::span<const std::int32_t>();
-    std::span dmap1 = cells0[1] >= 0 ? std::span(&dmap(cells0[1], 0), dmap_size)
+    std::span dmap1 = cells0[1] >= 0 ? std::span(&dmap[cells0[1], 0], dmap_size)
                                      : std::span<const std::int32_t>();
 
     // Tabulate element vector
     std::ranges::fill(be_b, T(0));
     std::array perm = perms.empty()
                           ? std::array<std::uint8_t, 2>{0, 0}
-                          : std::array{perms(cells[0], local_facet[0]),
-                                       perms(cells[1], local_facet[1])};
+                          : std::array{perms[cells[0], local_facet[0]],
+                                       perms[cells[1], local_facet[1]]};
     kernel(be_b.data(), coeffs_data + f * cstride, constants.data(),
            cdofs_b.data(), local_facet.data(), perm.data(), nullptr);
 

@@ -154,7 +154,7 @@ int main(int argc, char* argv[])
           std::vector<std::int8_t> marker(x.extent(1), false);
           for (std::size_t p = 0; p < x.extent(1); ++p)
           {
-            auto x0 = x(0, p);
+            auto x0 = x[0, p];
             if (std::abs(x0) < eps or std::abs(x0 - 2) < eps)
               marker[p] = true;
           }
@@ -171,8 +171,8 @@ int main(int argc, char* argv[])
           std::vector<T> f(x.extent(1));
           for (std::size_t p = 0; p < x.extent(1); ++p)
           {
-            auto dx = (x(0, p) - 0.5) * (x(0, p) - 0.5);
-            auto dy = (x(1, p) - 0.5) * (x(1, p) - 0.5);
+            auto dx = (x[0, p] - 0.5) * (x[0, p] - 0.5);
+            auto dy = (x[1, p] - 0.5) * (x[1, p] - 0.5);
             f[p] = 10 * std::exp(-(dx + dy) / 0.02);
           }
 
@@ -184,7 +184,7 @@ int main(int argc, char* argv[])
         {
           std::vector<T> g(x.extent(1));
           for (std::size_t p = 0; p < x.extent(1); ++p)
-            g[p] = std::sin(5 * x(0, p));
+            g[p] = std::sin(5 * x[0, p]);
           return {std::move(g), std::vector<std::size_t>{g.size()}};
         });
 
