@@ -172,6 +172,12 @@ if(_gpu_language)
     )
   endif()
   # cuda_std_23 needs CMake >= 4.4 with nvcc
+  if(_gpu_language STREQUAL "CUDA" AND CMAKE_VERSION VERSION_LESS 4.4)
+    message(
+      FATAL_ERROR
+      "Compiling the GPU test with CUDA (cuda_std_23) requires CMake >= 4.4."
+    )
+  endif()
   string(TOLOWER "${_gpu_language}" _gpu_lang)
   target_compile_features(unittests PRIVATE ${_gpu_lang}_std_23)
   set_target_properties(unittests PROPERTIES ${_gpu_language}_EXTENSIONS OFF)

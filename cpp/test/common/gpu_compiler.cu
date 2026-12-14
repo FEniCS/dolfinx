@@ -107,7 +107,8 @@ __global__ void axpy(int n, double a, const double* x, double* y)
 __global__ void scale_rows(md::mdspan<double, md::dextents<std::size_t, 2>> A,
                            const double* s)
 {
-  std::size_t i = blockIdx.x * blockDim.x + threadIdx.x;
+  std::size_t i
+      = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < A.extent(0))
   {
     const double si = s[i];
