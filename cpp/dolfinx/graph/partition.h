@@ -200,6 +200,8 @@ namespace build
 /// 4. Owning rank of the ghost nodes among (1). This has one entry per
 ///    ghost node -- the trailing entries of (1) -- not one entry per
 ///    node of (1).
+/// @note This overload is serial. Use the fixed-degree overload below
+/// for a threaded distribution.
 std::tuple<graph::AdjacencyList<std::int64_t>, std::vector<int>,
            std::vector<std::int64_t>, std::vector<int>>
 distribute(MPI_Comm comm, const graph::AdjacencyList<std::int64_t>& list,
@@ -228,6 +230,8 @@ distribute(MPI_Comm comm, const graph::AdjacencyList<std::int64_t>& list,
 /// @param[in] destinations Destination rank(s) for the `i`th row of
 /// `list`. The first rank is the 'owner' of the row; any further ranks
 /// receive it as a ghost.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
+/// @throws std::invalid_argument If `num_threads < 1`.
 /// @return
 /// 1. Received rows for this process, flattened row-major with shape
 ///    (num_nodes, degree). Rows owned by this process come first,
@@ -241,7 +245,8 @@ std::tuple<std::vector<std::int64_t>, std::vector<int>,
            std::vector<std::int64_t>, std::vector<int>>
 distribute(MPI_Comm comm, std::span<const std::int64_t> list,
            std::array<std::size_t, 2> shape,
-           const graph::AdjacencyList<std::int32_t>& destinations);
+           const graph::AdjacencyList<std::int32_t>& destinations,
+           int num_threads = 1);
 
 /// @brief Take a set of distributed input global indices, including
 /// ghosts, and determine the new global indices after remapping.
@@ -278,14 +283,18 @@ compute_ghost_indices(MPI_Comm comm,
 /// starting from zero, compute a local-to-global map for the links.
 /// Both adjacency lists must have the same shape.
 ///
+/// @pre Links with the same local index have the same global index.
+///
 /// @param[in] global Adjacency list with global link indices.
 /// @param[in] local Adjacency list with local, contiguous link indices.
+/// @param[in] num_threads Number of threads. Must be >= 1.
 /// @return Map from local index to global index, which if applied to
 /// the local adjacency list indices would yield the global adjacency
 /// list.
 std::vector<std::int64_t>
 compute_local_to_global(std::span<const std::int64_t> global,
-                        std::span<const std::int32_t> local);
+                        std::span<const std::int32_t> local,
+                        int num_threads = 1);
 
 /// @brief Compute a local0-to-local1 map from two local-to-global maps
 /// with common global indices.
@@ -294,10 +303,12 @@ compute_local_to_global(std::span<const std::int64_t> global,
 /// indices
 /// @param[in] local1_to_global Map from local1 indices to global
 /// indices
+/// @param[in] num_threads Number of threads. Must be >= 1.
 /// @return Map from local0 indices to local1 indices
 std::vector<std::int32_t>
 compute_local_to_local(std::span<const std::int64_t> local0_to_global,
-                       std::span<const std::int64_t> local1_to_global);
+                       std::span<const std::int64_t> local1_to_global,
+                       int num_threads = 1);
 } // namespace build
 
 } // namespace dolfinx::graph
