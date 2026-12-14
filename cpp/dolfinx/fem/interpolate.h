@@ -12,7 +12,7 @@
 #include "FiniteElement.h"
 #include "FunctionSpace.h"
 #include <algorithm>
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <cassert>
 #include <concepts>
 #include <cstdint>
