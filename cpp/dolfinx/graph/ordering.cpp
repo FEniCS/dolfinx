@@ -101,7 +101,7 @@ level_structure(const graph::AdjacencyList<int>& graph, int root, bool cm,
   if (num_threads < 3)
     return level_structure(graph, root, cm);
 
-  common::Timer t("Graph: create_level_structure");
+  common::Timer timer("Graph: create_level_structure");
 
   auto cmp_degree = [&graph](int a, int b)
   { return graph.num_links(a) < graph.num_links(b); };
