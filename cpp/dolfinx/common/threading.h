@@ -12,8 +12,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <limits>
+#include <numeric>
+#include <span>
 #include <stdexcept>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -104,6 +108,73 @@ void for_each_range(std::int64_t n, int num_threads, const F& f)
   {
     std::rethrow_exception(*it);
   }
+}
+
+/// @brief Apply a counting function to sub-ranges of `[0, n)`, as
+/// common::for_each_range, and return the offsets of the counts.
+///
+/// Use it to size outputs that each sub-range then writes from its own
+/// offset, in sub-range order.
+///
+/// @param[in] n Size of the range.
+/// @param[in] num_threads Maximum number of threads to use. Must be
+/// >= 1.
+/// @param[in] f Function returning the count for a sub-range, called as
+/// `f(i0, i1)` or `f(t, i0, i1)` as for common::for_each_range.
+/// @return Exclusive prefix sums of the counts: entry `t` is the total
+/// count of the sub-ranges before sub-range `t`, and the last entry is
+/// the total. Size common::num_sub_ranges + 1.
+template <std::integral I = std::int32_t, typename F>
+  requires std::invocable<const F&, std::int64_t, std::int64_t>
+           or std::invocable<const F&, int, std::int64_t, std::int64_t>
+std::vector<I> for_each_range_offsets(std::int64_t n, int num_threads,
+                                      const F& f)
+{
+  std::vector<I> offsets(num_sub_ranges(n, num_threads) + 1, 0);
+  for_each_range(
+      n, num_threads,
+      [&f, &offsets](int t, std::int64_t i0, std::int64_t i1)
+      {
+        if constexpr (std::invocable<const F&, int, std::int64_t, std::int64_t>)
+        {
+          offsets[t + 1] = f(t, i0, i1);
+        }
+        else
+          offsets[t + 1] = f(i0, i1);
+      });
+  std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
+  return offsets;
+}
+
+/// @brief Minimum and maximum of values, using multiple threads.
+/// @param[in] x Values.
+/// @param[in] num_threads Maximum number of threads to use. Must be
+/// >= 1.
+/// @return Minimum and maximum of `x`. If `x` is empty,
+/// `std::numeric_limits<T>::max()` and
+/// `std::numeric_limits<T>::lowest()`.
+template <typename T>
+  requires std::is_arithmetic_v<T>
+std::pair<T, T> minmax(std::span<const T> x, int num_threads)
+{
+  std::vector<std::pair<T, T>> range_t(
+      num_sub_ranges(x.size(), num_threads),
+      {std::numeric_limits<T>::max(), std::numeric_limits<T>::lowest()});
+  for_each_range(x.size(), num_threads,
+                 [x, &range_t](int t, std::int64_t i0, std::int64_t i1)
+                 {
+                   if (i0 < i1)
+                   {
+                     auto [it0, it1]
+                         = std::ranges::minmax_element(x.subspan(i0, i1 - i0));
+                     range_t[t] = {*it0, *it1};
+                   }
+                 });
+
+  std::pair<T, T> r = range_t.front();
+  for (std::pair<T, T> r_t : range_t)
+    r = {std::min(r.first, r_t.first), std::max(r.second, r_t.second)};
+  return r;
 }
 
 /// @brief Concatenate per-sub-range buffers, in order.

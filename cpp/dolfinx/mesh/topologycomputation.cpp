@@ -528,17 +528,17 @@ get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
   // order. Each range marks and counts its owned entities, then numbers
   // its entities from the counts of the ranges before it.
   std::vector<std::int32_t> local_index(entity_count);
-  const int num_ranges = common::num_sub_ranges(entity_count, num_threads);
-  std::vector<std::int32_t> owned_offsets(num_ranges + 1, 0);
-  std::vector<std::vector<std::int32_t>> interprocess_t(num_ranges);
+  std::vector<std::vector<std::int32_t>> interprocess_t(
+      common::num_sub_ranges(entity_count, num_threads));
+  std::vector<std::int32_t> owned_offsets;
   {
     // Candidate rows are [vglobal..., id], in entity (id) order
     const std::size_t width = num_vertices_per_e + 1;
     const std::size_t num_candidates = entity_to_local_idx.size() / width;
-    common::for_each_range(
+    owned_offsets = common::for_each_range_offsets(
         entity_count, num_threads,
         [&shared_entities_data, &entity_to_local_idx, width, num_candidates,
-         ghost_status, mpi_rank, &local_index, &owned_offsets,
+         ghost_status, mpi_rank, &local_index,
          &interprocess_t](int t, std::int32_t e0, std::int32_t e1)
         {
           auto shared = std::ranges::lower_bound(
@@ -580,11 +580,9 @@ get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
             local_index[e] = owned;
             num_owned += owned;
           }
-          owned_offsets[t + 1] = num_owned;
+          return num_owned;
         });
   }
-  std::partial_sum(owned_offsets.begin(), owned_offsets.end(),
-                   owned_offsets.begin());
   const std::int32_t num_local = owned_offsets.back();
 
   common::for_each_range(entity_count, num_threads,
@@ -931,21 +929,16 @@ compute_entities_by_key_matching(
 
     // Label uniquely. Each range labels its entities from zero; a
     // second pass adds the counts of the preceding ranges.
-    common::for_each_range(
-        sort_order.size(), num_threads,
-        [&sort_order, &entity_list_sorted, entity_index,
-         &first_instance_t](int i, std::size_t p0, std::size_t p1)
-        {
-          first_instance_t[i] = label_entities(
-              sort_order, p0, p1, entity_list_sorted, entity_index);
-        });
-
-    std::vector<std::int32_t> label_offsets(num_threads + 1, 0);
-    std::transform_inclusive_scan(
-        first_instance_t.begin(), first_instance_t.end(),
-        std::next(label_offsets.begin()), std::plus<std::int32_t>(),
-        [](const std::vector<std::int32_t>& r) -> std::int32_t
-        { return r.size(); }, std::int32_t{0});
+    const std::vector<std::int32_t> label_offsets
+        = common::for_each_range_offsets(
+            sort_order.size(), num_threads,
+            [&sort_order, &entity_list_sorted, entity_index,
+             &first_instance_t](int i, std::size_t p0, std::size_t p1)
+            {
+              first_instance_t[i] = label_entities(
+                  sort_order, p0, p1, entity_list_sorted, entity_index);
+              return first_instance_t[i].size();
+            });
 
     // Range 0 is already numbered from zero, so needs no shift
     common::for_each_range(sort_order.size(), num_threads,

@@ -583,19 +583,16 @@ graph::build::distribute(MPI_Comm comm, std::span<const std::int64_t> list,
 
   // Count owned rows to size the outputs before unpacking.
   const std::size_t num_recv = recv_disp.back();
-  std::vector<std::int32_t> owned_offsets(num_threads + 1, 0);
-  common::for_each_range(num_recv, num_threads,
-                         [&rows, buffer_shape1, rank,
-                          &owned_offsets](int i, std::size_t q0, std::size_t q1)
-                         {
-                           owned_offsets[i + 1] = std::ranges::count_if(
-                               std::views::iota(q0, q1),
-                               [&rows, buffer_shape1, rank](std::size_t q)
-                               { return rows(q)[buffer_shape1 - 2] == rank; });
-                         });
-
-  std::partial_sum(std::next(owned_offsets.begin()), owned_offsets.end(),
-                   std::next(owned_offsets.begin()));
+  const std::vector<std::int32_t> owned_offsets
+      = common::for_each_range_offsets(
+          num_recv, num_threads,
+          [&rows, buffer_shape1, rank](std::size_t q0, std::size_t q1)
+          {
+            return std::ranges::count_if(
+                std::views::iota(q0, q1),
+                [&rows, buffer_shape1, rank](std::size_t q)
+                { return rows(q)[buffer_shape1 - 2] == rank; });
+          });
   const std::int32_t num_owned_rows = owned_offsets.back();
 
   // Each range starts writing owned rows at the number of owned rows
@@ -795,18 +792,10 @@ graph::build::compute_local_to_global(std::span<const std::int64_t> global,
   if (global.size() != local.size())
     throw std::invalid_argument("Data size mismatch.");
 
-  std::vector<std::int32_t> max_local(num_threads, 0);
-  common::for_each_range(
-      local.size(), num_threads,
-      [local, &max_local](int t, std::int64_t i0, std::int64_t i1)
-      {
-        max_local[t] = *std::ranges::max_element(local.subspan(i0, i1 - i0));
-      });
-
   // Every link with the same local index has the same global index, so
   // concurrent writes to an entry store the same value
   std::vector<std::int64_t> local_to_global_list(
-      std::ranges::max(max_local) + 1, -1);
+      common::minmax(local, num_threads).second + 1, -1);
   common::for_each_range(
       local.size(), num_threads,
       [global, local, &local_to_global_list](std::int64_t i0, std::int64_t i1)

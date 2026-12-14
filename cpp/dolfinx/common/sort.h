@@ -500,24 +500,7 @@ std::vector<std::int32_t> sort_by_perm(std::span<const std::span<T>> x,
   if (shape0 == 0)
     return {};
 
-  // Range of the first column
-  std::vector<std::array<T, 2>> range_t(
-      num_threads,
-      {std::numeric_limits<T>::max(), std::numeric_limits<T>::min()});
-  common::for_each_range(
-      shape0, num_threads,
-      [x0 = x.front(), &range_t](int t, std::size_t i0, std::size_t i1)
-      {
-        auto [it0, it1] = std::ranges::minmax_element(x0.subspan(i0, i1 - i0));
-        range_t[t] = {*it0, *it1};
-      });
-  T x0_min = std::numeric_limits<T>::max();
-  T x0_max = std::numeric_limits<T>::min();
-  for (std::array<T, 2> r : range_t)
-  {
-    x0_min = std::min(x0_min, r[0]);
-    x0_max = std::max(x0_max, r[1]);
-  }
+  auto [x0_min, x0_max] = common::minmax<T>(x.front(), num_threads);
   using uT = std::make_unsigned_t<T>;
   if (const std::uint64_t width
       = static_cast<uT>(x0_max) - static_cast<uT>(x0_min);
