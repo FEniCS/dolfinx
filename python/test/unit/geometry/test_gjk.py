@@ -330,13 +330,13 @@ def test_not_converged(dtype) -> None:
 
     # The iterate after the last allowed update is checked: the smallest
     # iteration limit that converges gives the full result, and every
-    # smaller limit stops at a non-optimal iterate
+    # smaller limit gives an upper bound
     n = 1
     while True:
         d, converged = compute_distance_gjk(p, q, max_iterations=n)
         if converged:
             break
-        assert not np.array_equal(d, d_ref)
+        assert np.linalg.norm(d) >= np.linalg.norm(d_ref)
         n += 1
     assert n > 1
     assert np.array_equal(d, d_ref)

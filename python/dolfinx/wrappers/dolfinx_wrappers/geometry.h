@@ -10,7 +10,6 @@
 #include "caster_mpi.h"
 #include <algorithm>
 #include <array>
-#include <concepts>
 #include <cstdint>
 #include <dolfinx/geometry/BoundingBoxTree.h>
 #include <dolfinx/geometry/gjk.h>

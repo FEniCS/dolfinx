@@ -857,7 +857,7 @@ graph::AdjacencyList<std::int32_t> compute_colliding_cells(
 ///
 /// @note `dest_owner` is sorted
 /// @note A point collides with a cell if its distance from the cell is
-/// at most `100 * epsilon<T>` times the largest coordinate magnitude of
+/// less than `100 * epsilon<T>` times the largest coordinate magnitude of
 /// the mesh geometry (over all ranks), i.e. at the rounding level of the
 /// mesh.
 /// @note An entry of `src_owner` is `-1` if the corresponding point

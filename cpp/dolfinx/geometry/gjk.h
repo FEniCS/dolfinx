@@ -19,7 +19,6 @@
 #include <iterator>
 #include <limits>
 #include <ranges>
-#include <span>
 #include <spdlog/spdlog.h>
 #include <stdexcept>
 #include <type_traits>
