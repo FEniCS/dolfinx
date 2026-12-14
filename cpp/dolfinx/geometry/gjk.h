@@ -385,9 +385,13 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
   // Begin GJK iteration. Pass k = max_iterations only checks the last
   // iterate for convergence.
   bool converged = false;
+  // |x_k|^2, computed once per iterate and carried to the next
+  // iteration. Recomputing it can round differently (e.g. FMA
+  // contraction differs between call sites), so an unchanged x_k could
+  // appear to decrease and defeat the monotonicity exit.
+  U x_norm2 = impl_gjk::dot3(x_k, x_k);
   for (int k = 0; k <= max_iterations; ++k)
   {
-    const U x_norm2 = impl_gjk::dot3(x_k, x_k);
     const U x_norm = std::sqrt(x_norm2);
 
     // Support search direction. Its length does not matter; normalize
@@ -517,6 +521,8 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
       converged = true;
       break;
     }
+
+    x_norm2 = x_next_norm2;
   }
 
   return {
