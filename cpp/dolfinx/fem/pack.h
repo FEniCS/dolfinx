@@ -15,7 +15,7 @@
 #include "traits.h"
 #include <algorithm>
 #include <array>
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <cassert>
 #include <concepts>
 #include <cstdint>

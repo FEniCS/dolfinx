@@ -10,10 +10,10 @@
 #include "dolfinx_wrappers/caster_mpi.h"
 #include "dolfinx_wrappers/mpi_wrappers.h"
 #include <algorithm>
-#include <basix/mdspan.hpp>
 #include <cassert>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
+#include <dolfinx/common/types.h>
 #include <dolfinx/fem/ElementDofLayout.h>
 #include <dolfinx/mesh/EntityMap.h>
 #include <dolfinx/mesh/Mesh.h>
@@ -44,7 +44,7 @@
 #include <vector>
 
 namespace nb = nanobind;
-namespace md = MDSPAN_IMPL_STANDARD_NAMESPACE;
+namespace md = dolfinx::md;
 
 namespace dolfinx_wrappers::part::impl
 {

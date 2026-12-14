@@ -9,7 +9,7 @@
 #include "FiniteElement.h"
 #include "traits.h"
 #include <algorithm>
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <cassert>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>

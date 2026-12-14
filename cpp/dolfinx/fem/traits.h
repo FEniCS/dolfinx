@@ -6,7 +6,7 @@
 #pragma once
 
 #include <array>
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <concepts>
 #include <cstdint>
 #include <dolfinx/common/types.h>

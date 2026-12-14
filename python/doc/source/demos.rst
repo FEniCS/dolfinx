@@ -116,6 +116,11 @@ Linear solvers, preconditioners and matrix-free methods
 * :doc:`demos/demo_types` -- solve the Poisson equation using different
   scalar types (single/double precision, real/complex) and SciPy sparse
   solvers.
+* :doc:`demos/demo_helmholtz_schwarz` -- see *Acoustics and wave
+  scattering*: precondition the Helmholtz equation with a two-level
+  overlapping Schwarz method that runs in parallel, using impedance
+  transmission between subdomains and a Dirichlet-to-Neumann coarse
+  space (with real PETSc scalars it runs on one process only).
 
 
 Custom and advanced finite elements
@@ -155,6 +160,9 @@ Acoustics and wave scattering
   sound scattered by rigid obstacles, with a complex-valued formulation
   and an approximate radiation condition on the truncated domain, and
   verify it against a series solution (requires Gmsh).
+* :doc:`demos/demo_helmholtz_schwarz` -- solve the same scattering
+  problem with GMRES and a two-level overlapping Schwarz preconditioner,
+  in parallel (requires Gmsh and a graph partitioner).
 
 
 Electromagnetics
@@ -259,6 +267,7 @@ PETSc scalars.
    :caption: Acoustics and wave scattering
 
    demos/demo_helmholtz.md
+   demos/demo_helmholtz_schwarz.md
 
 .. toctree::
    :hidden:
