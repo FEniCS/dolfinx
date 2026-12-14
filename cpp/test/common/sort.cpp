@@ -141,13 +141,16 @@ TEMPLATE_TEST_CASE("Test column-major argsort", "[sort]", std::int32_t,
 
   // (first-column range, other-column range, number of rows). A
   // first-column range no larger than the number of rows uses the
-  // counting sort; the others use the radix sort. A range of 2 gives
-  // buckets larger than the insertion sort limit.
+  // counting sort; the others use the radix sort (serial) or a
+  // comparison sort (threaded). A range of 2 gives buckets larger than
+  // the insertion sort limit, and a range of 20000 gives the threaded
+  // counting sort bands of several buckets.
   auto [range0, range1, shape0]
       = GENERATE(table<T, T, std::size_t>({{2, 5, 1000},
                                            {50, 4, 1000},
                                            {1000, 1000, 1000},
                                            {5000, 3, 1000},
+                                           {20000, 3, 50000},
                                            {1, 1, 1},
                                            {7, 7, 0}}));
   const std::size_t shape1 = GENERATE(1, 2, 3);
@@ -181,5 +184,9 @@ TEMPLATE_TEST_CASE("Test column-major argsort", "[sort]", std::int32_t,
   std::vector<std::span<T>> xm;
   for (std::vector<T>& c : cols)
     xm.emplace_back(c);
-  CHECK(dolfinx::sort_by_perm(std::span<const std::span<T>>(xm), 3) == ref);
+  for (int num_threads : {2, 3, 7, 64})
+  {
+    CHECK(dolfinx::sort_by_perm(std::span<const std::span<T>>(xm), num_threads)
+          == ref);
+  }
 }

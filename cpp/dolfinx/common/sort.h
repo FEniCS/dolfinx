@@ -6,7 +6,9 @@
 
 #pragma once
 
+#include "threading.h"
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <boost/sort/sample_sort/sample_sort.hpp>
 #include <cassert>
@@ -15,8 +17,10 @@
 #include <functional>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
@@ -240,36 +244,39 @@ std::vector<std::int32_t> sort_by_perm(std::span<const T> x, std::size_t shape1,
 /// @cond
 namespace sort_impl
 {
-/// @brief Stable sort of the rows of a column-major 2D array: counting
-/// sort on the first column, then a stable sort of each run of equal
+/// @brief Stable sort of rows of a column-major 2D array: counting sort
+/// on the first column, then a stable sort of each run of equal
 /// first-column values on the other columns.
 ///
+/// @param[in] rows Rows to sort, as indices into the columns.
+/// @param[out] out Sorted `rows`. Same size as `rows`.
 /// @param[in] x Columns to sort by, most to least significant.
 /// @param[in] x0_min Minimum value of `x[0]`.
-/// @param[in] num_buckets `max(x[0]) - x0_min + 1`.
-/// @return Permutation array, as for sort_by_perm().
-template <std::integral T>
-std::vector<std::int32_t> sort_by_perm_counting(std::span<std::span<const T>> x,
-                                                T x0_min,
-                                                std::size_t num_buckets)
+/// @param[in] bucket0 Bucket (`x[0][i] - x0_min`) of the smallest value
+/// in `rows`.
+/// @param[in] num_buckets Number of buckets spanned by the values in
+/// `rows`.
+template <typename S, typename R>
+void counting_sort(const R& rows, std::span<std::int32_t> out,
+                   std::span<const S> x, typename S::value_type x0_min,
+                   std::uint64_t bucket0, std::size_t num_buckets)
 {
-  using uT = std::make_unsigned_t<T>;
-  std::span<const T> x0 = x.front();
-  auto bucket = [x0_min](T v) -> std::size_t
-  { return static_cast<uT>(v) - static_cast<uT>(x0_min); };
+  using uT = std::make_unsigned_t<typename S::value_type>;
+  const S x0 = x.front();
+  auto bucket = [x0, x0_min, bucket0](std::int32_t i) -> std::size_t
+  { return static_cast<uT>(x0[i]) - static_cast<uT>(x0_min) - bucket0; };
 
   // Counting sort on the first column. After the scatter, `offsets[b]`
   // is the end of bucket `b`.
   std::vector<std::int32_t> offsets(num_buckets + 1, 0);
-  for (T v : x0)
-    ++offsets[bucket(v) + 1];
+  for (std::int32_t i : rows)
+    ++offsets[bucket(i) + 1];
   std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
-  std::vector<std::int32_t> perm(x0.size());
-  for (std::size_t i = 0; i < x0.size(); ++i)
-    perm[offsets[bucket(x0[i])]++] = i;
+  for (std::int32_t i : rows)
+    out[offsets[bucket(i)]++] = i;
 
   if (x.size() == 1)
-    return perm;
+    return;
 
   // Stable sort of each bucket on the remaining columns. Buckets are
   // typically small, so insertion sort is used below a size limit.
@@ -288,20 +295,111 @@ std::vector<std::int32_t> sort_by_perm_counting(std::span<std::span<const T>> x,
   {
     const std::int32_t b1 = offsets[b];
     if (b1 - b0 > insertion_sort_max)
-      std::stable_sort(perm.begin() + b0, perm.begin() + b1, less);
+      std::stable_sort(out.begin() + b0, out.begin() + b1, less);
     else
     {
       for (std::int32_t i = b0 + 1; i < b1; ++i)
       {
-        const std::int32_t p = perm[i];
+        const std::int32_t p = out[i];
         std::int32_t j = i;
-        for (; j > b0 and less(p, perm[j - 1]); --j)
-          perm[j] = perm[j - 1];
-        perm[j] = p;
+        for (; j > b0 and less(p, out[j - 1]); --j)
+          out[j] = out[j - 1];
+        out[j] = p;
       }
     }
     b0 = b1;
   }
+}
+
+/// @brief Threaded counting_sort() of all rows.
+///
+/// Rows are scattered stably into coarse bands of buckets, using
+/// per-thread band counts. The bands are split into balanced groups,
+/// and each group is sorted by counting_sort() on one thread. Rows of
+/// a band stay in input order, so the result equals the serial one.
+template <typename S>
+std::vector<std::int32_t>
+counting_sort(std::span<const S> x, typename S::value_type x0_min,
+              std::size_t num_buckets, int num_threads)
+{
+  using uT = std::make_unsigned_t<typename S::value_type>;
+  const S x0 = x.front();
+  const std::size_t n = x0.size();
+
+  // Bands of 2^shift buckets
+  const std::size_t max_bands = 256 * static_cast<std::size_t>(num_threads);
+  int shift = 0;
+  while (((num_buckets - 1) >> shift) >= max_bands)
+    ++shift;
+  const std::size_t num_bands = ((num_buckets - 1) >> shift) + 1;
+  auto band = [x0, x0_min, shift](std::size_t i) -> std::size_t
+  { return (static_cast<uT>(x0[i]) - static_cast<uT>(x0_min)) >> shift; };
+
+  // Count rows per (range, band), then turn the counts into band-major
+  // scatter positions
+  const int num_ranges = common::num_sub_ranges(n, num_threads);
+  std::vector<std::int32_t> pos(num_ranges * num_bands, 0);
+  common::for_each_range(
+      n, num_threads,
+      [&pos, num_bands, &band](int t, std::size_t i0, std::size_t i1)
+      {
+        std::int32_t* count = pos.data() + t * num_bands;
+        for (std::size_t i = i0; i < i1; ++i)
+          ++count[band(i)];
+      });
+  std::vector<std::int32_t> band_start(num_bands + 1, 0);
+  for (std::size_t b = 0, offset = 0; b < num_bands; ++b)
+  {
+    band_start[b] = offset;
+    for (int t = 0; t < num_ranges; ++t)
+      offset += std::exchange(pos[t * num_bands + b], offset);
+  }
+  band_start.back() = n;
+
+  std::unique_ptr<std::int32_t[]> banded
+      = std::make_unique_for_overwrite<std::int32_t[]>(n);
+  common::for_each_range(
+      n, num_threads,
+      [&pos, num_bands, &band, &banded](int t, std::size_t i0, std::size_t i1)
+      {
+        std::int32_t* p = pos.data() + t * num_bands;
+        for (std::size_t i = i0; i < i1; ++i)
+          banded[p[band(i)]++] = i;
+      });
+
+  // Split the bands into groups of about n / num_ranges rows
+  std::vector<std::size_t> group_band(num_ranges + 1, num_bands);
+  group_band.front() = 0;
+  for (int g = 1; g < num_ranges; ++g)
+  {
+    const std::int32_t target = n * g / num_ranges;
+    group_band[g]
+        = std::distance(band_start.begin(),
+                        std::lower_bound(band_start.begin() + group_band[g - 1],
+                                         band_start.end() - 1, target));
+  }
+
+  std::vector<std::int32_t> perm(n);
+  common::for_each_range(
+      num_ranges, num_threads,
+      [&group_band, &band_start, &banded, &perm, x, x0_min, shift,
+       num_buckets](std::size_t g0, std::size_t g1)
+      {
+        for (std::size_t g = g0; g < g1; ++g)
+        {
+          const std::size_t b0 = group_band[g], b1 = group_band[g + 1];
+          const std::size_t r0 = band_start[b0], r1 = band_start[b1];
+          if (r0 == r1)
+            continue;
+          const std::uint64_t bucket0 = std::uint64_t(b0) << shift;
+          const std::uint64_t bucket1 = std::min<std::uint64_t>(
+              std::uint64_t(b1) << shift, num_buckets);
+          counting_sort(
+              std::span<const std::int32_t>(banded.get() + r0, r1 - r0),
+              std::span<std::int32_t>(perm.data() + r0, r1 - r0), x, x0_min,
+              bucket0, bucket1 - bucket0);
+        }
+      });
 
   return perm;
 }
@@ -346,7 +444,14 @@ std::vector<std::int32_t> sort_by_perm(std::span<std::span<const T>> x)
     const std::uint64_t width
         = static_cast<uT>(x0_max) - static_cast<uT>(x0_min);
     if (width < shape0)
-      return sort_impl::sort_by_perm_counting(x, x0_min, width + 1);
+    {
+      std::vector<std::int32_t> perm(shape0);
+      sort_impl::counting_sort(
+          std::views::iota(std::int32_t(0), std::int32_t(shape0)),
+          std::span<std::int32_t>(perm), std::span<const std::span<const T>>(x),
+          x0_min, 0, width + 1);
+      return perm;
+    }
   }
 
   std::vector<std::int32_t> perm(shape0);
@@ -369,6 +474,10 @@ std::vector<std::int32_t> sort_by_perm(std::span<std::span<const T>> x)
 ///
 /// @param[in] x Columns to sort by, most (`x[0]`) to least
 /// (`x.back()`) significant.
+/// Uses the same counting sort as the serial overload when the range
+/// of the first column is no larger than the number of rows, and a
+/// parallel comparison sort otherwise.
+///
 /// @param[in] num_threads Number of threads to use. Must be >= 1.
 /// @return Permutation array, as for the serial overload.
 /// @pre All spans in `x` have equal length.
@@ -387,7 +496,37 @@ std::vector<std::int32_t> sort_by_perm(std::span<const std::span<T>> x,
     return sort_by_perm(std::span(cols));
   }
 
-  std::vector<std::int32_t> perm(x.empty() ? 0 : x.front().size());
+  const std::size_t shape0 = x.empty() ? 0 : x.front().size();
+  if (shape0 == 0)
+    return {};
+
+  // Range of the first column
+  std::vector<std::array<T, 2>> range_t(
+      num_threads,
+      {std::numeric_limits<T>::max(), std::numeric_limits<T>::min()});
+  common::for_each_range(
+      shape0, num_threads,
+      [x0 = x.front(), &range_t](int t, std::size_t i0, std::size_t i1)
+      {
+        auto [it0, it1] = std::ranges::minmax_element(x0.subspan(i0, i1 - i0));
+        range_t[t] = {*it0, *it1};
+      });
+  T x0_min = std::numeric_limits<T>::max();
+  T x0_max = std::numeric_limits<T>::min();
+  for (std::array<T, 2> r : range_t)
+  {
+    x0_min = std::min(x0_min, r[0]);
+    x0_max = std::max(x0_max, r[1]);
+  }
+  using uT = std::make_unsigned_t<T>;
+  if (const std::uint64_t width
+      = static_cast<uT>(x0_max) - static_cast<uT>(x0_min);
+      width < shape0)
+  {
+    return sort_impl::counting_sort(x, x0_min, width + 1, num_threads);
+  }
+
+  std::vector<std::int32_t> perm(shape0);
   std::iota(perm.begin(), perm.end(), 0);
   // Stable, so no tie-break is needed
   boost::sort::sample_sort(
