@@ -11,7 +11,7 @@
 #include "vtk_utils.h"
 #include <adios2.h>
 #include <algorithm>
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <cassert>
 #include <complex>
 #include <concepts>

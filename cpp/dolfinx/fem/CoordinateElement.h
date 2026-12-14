@@ -11,7 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <basix/element-families.h>
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <cmath>
 #include <concepts>
 #include <cstdint>
