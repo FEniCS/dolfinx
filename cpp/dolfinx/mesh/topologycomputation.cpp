@@ -695,7 +695,10 @@ label_entities(std::span<const std::int32_t> sort_order, std::size_t p0,
                std::size_t p1, std::span<const std::span<std::int32_t>> keys,
                std::span<std::int32_t> entity_index)
 {
+  // At most one entity per instance. Reserving avoids regrowth; only
+  // the pages written are touched.
   std::vector<std::int32_t> first_instance;
+  first_instance.reserve(p1 - p0);
   const std::array<std::size_t, 2> labelled = dolfinx::for_each_run(
       sort_order, p0, p1, [keys](std::int32_t a, std::int32_t b)
       { return dolfinx::rows_equal(keys, a, b); },
