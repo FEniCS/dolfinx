@@ -9,10 +9,12 @@
 
 #pragma once
 
-#include <basix/mdspan.hpp>
 #include <concepts>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <dolfinx/common/MPI.h>
+#include <dolfinx/common/types.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <dolfinx/graph/ordering.h>
 #include <dolfinx/mesh/ElementDofLayout.h>

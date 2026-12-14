@@ -60,12 +60,25 @@ std::vector<T> shortest_vector(const mesh::Mesh<T>& mesh, int dim,
                                std::span<const T> points)
 {
   const int tdim = mesh.topology()->dim();
+  if (dim != tdim)
+  {
+    // Connectivity creation can be collective, even for empty batches.
+    mesh.topology_mutable()->create_connectivity(dim, tdim);
+    mesh.topology_mutable()->create_connectivity(tdim, dim);
+  }
+  if (entities.empty())
+    return {};
+
   const mesh::Geometry<T>& geometry = mesh.geometry();
 
   std::span<const T> geom_dofs = geometry.x();
   auto x_dofmap = geometry.dofmaps().front();
   std::vector<T> shortest_vectors;
   shortest_vectors.reserve(3 * entities.size());
+
+  // Entity node coordinates, sized for a cell; an entity has no more
+  // nodes than a cell
+  std::vector<T> nodes(3 * x_dofmap.extent(1));
   if (dim == tdim)
   {
     for (std::size_t e = 0; e < entities.size(); e++)
@@ -74,7 +87,6 @@ std::vector<T> shortest_vector(const mesh::Mesh<T>& mesh, int dim,
       // local dofmap. One gets a cryptical memory segfault if entities is -1
       assert(entities[e] >= 0);
       auto dofs = md::submdspan(x_dofmap, entities[e], md::full_extent);
-      std::vector<T> nodes(3 * dofs.size());
       for (std::size_t i = 0; i < dofs.size(); ++i)
       {
         const std::int32_t pos = 3 * dofs[i];
@@ -82,19 +94,20 @@ std::vector<T> shortest_vector(const mesh::Mesh<T>& mesh, int dim,
           nodes[3 * i + j] = geom_dofs[pos + j];
       }
 
-      std::array<T, 3> d
-          = compute_distance_gjk<T>(points.subspan(3 * e, 3), nodes);
+      std::array<T, 3> d = compute_distance_gjk<T>(
+          points.subspan(3 * e, 3),
+          std::span<const T>(nodes).first(3 * dofs.size()));
       shortest_vectors.insert(shortest_vectors.end(), d.begin(), d.end());
     }
   }
   else
   {
-    mesh.topology_mutable()->create_connectivity(dim, tdim);
-    mesh.topology_mutable()->create_connectivity(tdim, dim);
     auto e_to_c = mesh.topology()->connectivity(dim, tdim);
     assert(e_to_c);
     auto c_to_e = mesh.topology_mutable()->connectivity(tdim, dim);
     assert(c_to_e);
+    const mesh::ElementDofLayout cmap_dof_layout
+        = geometry.cmaps().front().create_dof_layout();
     for (std::size_t e = 0; e < entities.size(); e++)
     {
       const std::int32_t index = entities[e];
@@ -112,10 +125,8 @@ std::vector<T> shortest_vector(const mesh::Mesh<T>& mesh, int dim,
 
       // Tabulate geometry dofs for the entity
       auto dofs = md::submdspan(x_dofmap, c, md::full_extent);
-      const std::vector<int> entity_dofs
-          = geometry.cmaps().front().create_dof_layout().entity_closure_dofs(
-              dim, local_cell_entity);
-      std::vector<T> nodes(3 * entity_dofs.size());
+      const std::vector<int>& entity_dofs
+          = cmap_dof_layout.entity_closure_dofs(dim, local_cell_entity);
       for (std::size_t i = 0; i < entity_dofs.size(); i++)
       {
         const std::int32_t pos = 3 * dofs[entity_dofs[i]];
@@ -123,8 +134,9 @@ std::vector<T> shortest_vector(const mesh::Mesh<T>& mesh, int dim,
           nodes[3 * i + j] = geom_dofs[pos + j];
       }
 
-      std::array<T, 3> d
-          = compute_distance_gjk<T>(points.subspan(3 * e, 3), nodes);
+      std::array<T, 3> d = compute_distance_gjk<T>(
+          points.subspan(3 * e, 3),
+          std::span<const T>(nodes).first(3 * entity_dofs.size()));
       shortest_vectors.insert(shortest_vectors.end(), d.begin(), d.end());
     }
   }

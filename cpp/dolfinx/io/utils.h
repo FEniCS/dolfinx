@@ -7,7 +7,7 @@
 #pragma once
 
 #include <array>
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <boost/unordered/unordered_flat_map.hpp>
 #include <dolfinx/common/log.h>
 #include <dolfinx/common/types.h>

@@ -13,6 +13,7 @@
 #include "numpy_dtype.h"
 #include <array>
 #include <cstdint>
+#include <dolfinx/common/types.h>
 #include <dolfinx/fem/Constant.h>
 #include <dolfinx/fem/DirichletBC.h>
 #include <dolfinx/fem/DofMap.h>
@@ -66,7 +67,7 @@ namespace dolfinx_wrappers
 {
 
 namespace nb = nanobind;
-namespace md = MDSPAN_IMPL_STANDARD_NAMESPACE;
+namespace md = dolfinx::md;
 
 // Copy a container of pointers to a
 // std::vector<std::reference_wrapper<T>>

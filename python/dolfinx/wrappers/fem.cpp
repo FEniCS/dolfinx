@@ -8,6 +8,7 @@
 #include "dolfinx_wrappers/array.h"
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
+#include <dolfinx/common/types.h>
 #include <dolfinx/fem/DofMap.h>
 #include <dolfinx/fem/Form.h>
 #include <dolfinx/fem/dofmapbuilder.h>
@@ -43,7 +44,7 @@
 #include <vector>
 
 namespace nb = nanobind;
-namespace md = MDSPAN_IMPL_STANDARD_NAMESPACE;
+namespace md = dolfinx::md;
 
 namespace dolfinx_wrappers
 {

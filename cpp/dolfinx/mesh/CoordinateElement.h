@@ -11,11 +11,11 @@
 #include <algorithm>
 #include <array>
 #include <basix/element-families.h>
-#include <basix/mdspan.hpp>
 #include <cmath>
 #include <concepts>
 #include <cstdint>
 #include <dolfinx/common/math.h>
+#include <dolfinx/common/types.h>
 #include <dolfinx/mesh/cell_types.h>
 #include <limits>
 #include <memory>
