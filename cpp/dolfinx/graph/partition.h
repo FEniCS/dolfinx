@@ -281,14 +281,18 @@ compute_ghost_indices(MPI_Comm comm,
 /// starting from zero, compute a local-to-global map for the links.
 /// Both adjacency lists must have the same shape.
 ///
+/// @pre Links with the same local index have the same global index.
+///
 /// @param[in] global Adjacency list with global link indices.
 /// @param[in] local Adjacency list with local, contiguous link indices.
+/// @param[in] num_threads Number of threads. Must be >= 1.
 /// @return Map from local index to global index, which if applied to
 /// the local adjacency list indices would yield the global adjacency
 /// list.
 std::vector<std::int64_t>
 compute_local_to_global(std::span<const std::int64_t> global,
-                        std::span<const std::int32_t> local);
+                        std::span<const std::int32_t> local,
+                        int num_threads = 1);
 
 /// @brief Compute a local0-to-local1 map from two local-to-global maps
 /// with common global indices.
@@ -297,10 +301,12 @@ compute_local_to_global(std::span<const std::int64_t> global,
 /// indices
 /// @param[in] local1_to_global Map from local1 indices to global
 /// indices
+/// @param[in] num_threads Number of threads. Must be >= 1.
 /// @return Map from local0 indices to local1 indices
 std::vector<std::int32_t>
 compute_local_to_local(std::span<const std::int64_t> local0_to_global,
-                       std::span<const std::int64_t> local1_to_global);
+                       std::span<const std::int64_t> local1_to_global,
+                       int num_threads = 1);
 } // namespace build
 
 } // namespace dolfinx::graph

@@ -915,10 +915,10 @@ Topology::Topology(
     std::shared_ptr<const common::IndexMap> vertex_map,
     std::vector<std::shared_ptr<const common::IndexMap>> cell_maps,
     std::vector<std::shared_ptr<graph::AdjacencyList<std::int32_t>>> cells,
-    const std::optional<std::vector<std::vector<std::int64_t>>>& original_index,
+    std::optional<std::vector<std::vector<std::int64_t>>> original_index,
     int num_threads)
     : original_cell_index(original_index
-                              ? *original_index
+                              ? std::move(*original_index)
                               : std::vector<std::vector<std::int64_t>>()),
       _entity_types(build_entity_types(cell_types))
 {
@@ -1276,7 +1276,7 @@ MPI_Comm Topology::comm() const
 std::pair<Topology, std::vector<std::int64_t>> mesh::impl::create_topology(
     MPI_Comm comm, const std::vector<CellType>& cell_types,
     std::vector<std::span<const std::int64_t>> cells,
-    std::vector<std::span<const std::int64_t>> original_cell_index,
+    std::vector<std::vector<std::int64_t>> original_cell_index,
     std::vector<std::span<const int>> ghost_owners,
     std::span<const std::int64_t> boundary_vertices, int num_threads)
 {
@@ -1662,19 +1662,14 @@ std::pair<Topology, std::vector<std::int64_t>> mesh::impl::create_topology(
                                       num_cell_vertices(cell_types[i]))));
   }
 
-  // Save original cell index
-  std::vector<std::vector<std::int64_t>> orig_index;
-  std::ranges::transform(
-      original_cell_index, std::back_inserter(orig_index), [](auto idx)
-      { return std::vector<std::int64_t>(idx.begin(), idx.end()); });
-
   // Input global vertex indices, sorted (`global_to_local_vertices` is
   // sorted on its first entry)
   std::vector<std::int64_t> input_vertex_index(global_to_local_vertices.size());
   std::ranges::transform(global_to_local_vertices, input_vertex_index.begin(),
                          [](auto& e) { return e.first; });
 
-  return {Topology(cell_types, index_map_v, index_map_c, cells_c, orig_index),
+  return {Topology(cell_types, index_map_v, index_map_c, cells_c,
+                   std::move(original_cell_index)),
           std::move(input_vertex_index)};
 }
 //-----------------------------------------------------------------------------
@@ -1685,9 +1680,14 @@ Topology mesh::create_topology(
     std::vector<std::span<const int>> ghost_owners,
     std::span<const std::int64_t> boundary_vertices, int num_threads)
 {
-  return impl::create_topology(
-             comm, cell_types, std::move(cells), std::move(original_cell_index),
-             std::move(ghost_owners), boundary_vertices, num_threads)
+  std::vector<std::vector<std::int64_t>> original_cell_index_v;
+  original_cell_index_v.reserve(original_cell_index.size());
+  for (std::span<const std::int64_t> idx : original_cell_index)
+    original_cell_index_v.emplace_back(idx.begin(), idx.end());
+  return impl::create_topology(comm, cell_types, std::move(cells),
+                               std::move(original_cell_index_v),
+                               std::move(ghost_owners), boundary_vertices,
+                               num_threads)
       .first;
 }
 //-----------------------------------------------------------------------------

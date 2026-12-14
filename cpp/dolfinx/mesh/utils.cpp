@@ -120,27 +120,21 @@ std::vector<std::int64_t> mesh::impl::reorder_cells(
 
     cell_offset += gdim * num_owned_cells;
 
-    // Update 'original' indices
-    const std::vector<std::int64_t>& orig_idx = original_idx[i];
-    std::vector<std::int64_t> _original_idx(orig_idx.size());
-    std::copy_n(orig_idx.rbegin(), ghost_owners[i].size(),
-                _original_idx.rbegin());
-    {
-      for (std::size_t j = 0; j < remap.size(); ++j)
-        _original_idx[remap[j]] = orig_idx[j];
-    }
-    original_idx[i] = _original_idx;
+    // Update 'original' indices of the owned cells
+    impl::reorder_list(std::span(original_idx[i].data(), remap.size()), remap,
+                       num_threads);
 
     // Reorder cells. `cells_v[i]` aliases `cells[i]` for 'P1
     // geometry', where the two reorderings are the same operation on
     // the same buffer.
     impl::reorder_list(
-        std::span(cells_v[i].data(), remap.size() * num_cell_vertices), remap);
+        std::span(cells_v[i].data(), remap.size() * num_cell_vertices), remap,
+        num_threads);
     if (cells_v[i].data() != cells[i].data())
     {
       impl::reorder_list(
           std::span(cells[i].data(), remap.size() * doflayouts[i].num_dofs()),
-          remap);
+          remap, num_threads);
     }
   }
 

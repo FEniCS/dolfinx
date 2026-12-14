@@ -9,7 +9,7 @@
 #include "partitioners.h"
 #include <algorithm>
 #include <array>
-#include <boost/sort/sort.hpp>
+#include <atomic>
 #include <boost/unordered/unordered_flat_map.hpp>
 #include <cassert>
 #include <cstdint>
@@ -716,50 +716,38 @@ std::vector<std::int64_t> graph::build::compute_ghost_indices(
   // Complete global_offset scan
   MPI_Wait(&request_offset_scan, MPI_STATUS_IGNORE);
 
-  if (num_threads > 1)
+  // Replace each requested index in `recv_data` with its new index.
+  // Only the requested indices are mapped, and the owned indices are
+  // scanned once to fill the map, which avoids mapping or sorting
+  // every owned index when few are requested.
+  if (!recv_data.empty())
   {
-    std::vector<std::array<std::int64_t, 2>> old_to_new;
-    old_to_new.reserve(owned_indices.size());
-    for (auto idx : owned_indices)
-    {
-      old_to_new.push_back(
-          {idx, static_cast<std::int64_t>(offset_local + old_to_new.size())});
-    }
-
-    boost::sort::block_indirect_sort(old_to_new.begin(), old_to_new.end(),
-                                     num_threads);
-
-    // Replace values in recv_data with new_index and send back
-    std::ranges::transform(
-        recv_data, recv_data.begin(),
-        [&old_to_new](auto r)
-        {
-          auto it = std::ranges::lower_bound(old_to_new, r, std::ranges::less(),
-                                             [](auto e) { return e[0]; });
-          assert(it != old_to_new.end() and it->front() == r);
-          return (*it)[1];
-        });
-  }
-  else
-  {
-    // Map from old (global) index to new (global) index. A hash map
-    // replaces the sort and O(log n) binary search with an
-    // O(1)-average lookup per entry of recv_data -- worth it since
-    // owned_indices (built once) can be in the millions, while
-    // recv_data (the ghost-boundary traffic, looked up repeatedly) is
-    // typically far smaller.
     boost::unordered_flat_map<std::int64_t, std::int64_t> old_to_new;
-    old_to_new.reserve(owned_indices.size());
-    std::int64_t new_idx = offset_local;
-    for (auto idx : owned_indices)
-      old_to_new.emplace(idx, new_idx++);
+    old_to_new.reserve(recv_data.size());
+    for (std::int64_t r : recv_data)
+      old_to_new.emplace(r, -1);
 
-    // Replace values in recv_data with new_index and send back
+    // Owned indices are unique, so each entry is written at most once,
+    // and threads write to different entries
+    common::for_each_range(owned_indices.size(), num_threads,
+                           [&old_to_new, owned_indices,
+                            offset_local](std::int64_t i0, std::int64_t i1)
+                           {
+                             for (std::int64_t i = i0; i < i1; ++i)
+                             {
+                               if (auto it = old_to_new.find(owned_indices[i]);
+                                   it != old_to_new.end())
+                               {
+                                 it->second = offset_local + i;
+                               }
+                             }
+                           });
+
     std::ranges::transform(recv_data, recv_data.begin(),
-                           [&old_to_new](auto r)
+                           [&old_to_new](std::int64_t r)
                            {
                              auto it = old_to_new.find(r);
-                             assert(it != old_to_new.end());
+                             assert(it != old_to_new.end() and it->second >= 0);
                              return it->second;
                            });
   }
@@ -795,7 +783,8 @@ std::vector<std::int64_t> graph::build::compute_ghost_indices(
 //-----------------------------------------------------------------------------
 std::vector<std::int64_t>
 graph::build::compute_local_to_global(std::span<const std::int64_t> global,
-                                      std::span<const std::int32_t> local)
+                                      std::span<const std::int32_t> local,
+                                      int num_threads)
 {
   common::Timer timer(
       "Compute-local-to-global links for global/local adjacency list");
@@ -805,59 +794,81 @@ graph::build::compute_local_to_global(std::span<const std::int64_t> global,
   if (global.size() != local.size())
     throw std::invalid_argument("Data size mismatch.");
 
-  std::int32_t max_local_idx = *std::ranges::max_element(local);
-  std::vector<std::int64_t> local_to_global_list(max_local_idx + 1, -1);
-  for (std::size_t i = 0; i < local.size(); ++i)
-  {
-    if (local_to_global_list[local[i]] == -1)
-      local_to_global_list[local[i]] = global[i];
-  }
+  std::vector<std::int32_t> max_local(num_threads, 0);
+  common::for_each_range(
+      local.size(), num_threads,
+      [local, &max_local](int t, std::int64_t i0, std::int64_t i1)
+      {
+        max_local[t] = *std::ranges::max_element(local.subspan(i0, i1 - i0));
+      });
+
+  // Every link with the same local index has the same global index, so
+  // concurrent writes to an entry store the same value
+  std::vector<std::int64_t> local_to_global_list(
+      std::ranges::max(max_local) + 1, -1);
+  common::for_each_range(
+      local.size(), num_threads,
+      [global, local, &local_to_global_list](std::int64_t i0, std::int64_t i1)
+      {
+        for (std::int64_t i = i0; i < i1; ++i)
+        {
+          std::atomic_ref<std::int64_t>(local_to_global_list[local[i]])
+              .store(global[i], std::memory_order_relaxed);
+        }
+      });
 
   return local_to_global_list;
 }
 //-----------------------------------------------------------------------------
 std::vector<std::int32_t> graph::build::compute_local_to_local(
     std::span<const std::int64_t> local0_to_global,
-    std::span<const std::int64_t> local1_to_global)
+    std::span<const std::int64_t> local1_to_global, int num_threads)
 {
   common::Timer timer("Compute local-to-local map");
   assert(local0_to_global.size() == local1_to_global.size());
 
-  // Compute inverse map for local1_to_global
-  std::vector<std::pair<std::int64_t, std::int32_t>> global_to_local1;
-  global_to_local1.reserve(local1_to_global.size());
-  for (auto idx_global : local1_to_global)
-    global_to_local1.push_back({idx_global, global_to_local1.size()});
-  std::ranges::sort(global_to_local1);
+  // Global indices of local1, sorted, and for unsorted input the local1
+  // index of each sorted entry
+  std::span<const std::int64_t> sorted_global = local1_to_global;
+  std::vector<std::int64_t> sorted_global_storage;
+  std::vector<std::int32_t> perm;
+  if (!std::ranges::is_sorted(local1_to_global))
+  {
+    perm = dolfinx::sort_by_perm(local1_to_global, 1);
+    sorted_global_storage.resize(perm.size());
+    std::ranges::transform(perm, sorted_global_storage.begin(),
+                           [local1_to_global](std::int32_t p)
+                           { return local1_to_global[p]; });
+    sorted_global = sorted_global_storage;
+  }
 
-  // If global_to_local1 is contiguous starting at 0 (its .first values
-  // are sorted and unique, so this is easy to detect and implies
-  // position == .first), reading .second directly avoids a
-  // binary-search lookup for every element of local0_to_global below.
-  // Every value looked up is guaranteed present in global_to_local1 by
-  // this function's precondition, so - given is_identity - always
-  // within bounds; the bounds check is a defensive no-op fallback
-  // rather than something expected to trigger.
+  // If the sorted global indices are {0, 1, ..., n - 1}, a global index
+  // is its own position, and no search is needed
   const bool is_identity
-      = !global_to_local1.empty() and global_to_local1.front().first == 0
-        and global_to_local1.back().first
-                == static_cast<std::int64_t>(global_to_local1.size()) - 1;
+      = !sorted_global.empty() and sorted_global.front() == 0
+        and sorted_global.back()
+                == static_cast<std::int64_t>(sorted_global.size()) - 1;
 
-  // Compute inverse map for local0_to_local1
-  std::vector<std::int32_t> local0_to_local1;
-  local0_to_local1.reserve(local0_to_global.size());
-  std::ranges::transform(
-      local0_to_global, std::back_inserter(local0_to_local1),
-      [&global_to_local1, is_identity](auto l2g)
+  std::vector<std::int32_t> local0_to_local1(local0_to_global.size());
+  common::for_each_range(
+      local0_to_global.size(), num_threads,
+      [local0_to_global, sorted_global, &perm, is_identity,
+       &local0_to_local1](std::int64_t i0, std::int64_t i1)
       {
-        if (is_identity and std::size_t(l2g) < global_to_local1.size())
-          return global_to_local1[l2g].second;
-
-        auto it = std::ranges::lower_bound(global_to_local1, l2g,
-                                           std::ranges::less(),
-                                           [](auto e) { return e.first; });
-        assert(it != global_to_local1.end() and it->first == l2g);
-        return it->second;
+        for (std::int64_t i = i0; i < i1; ++i)
+        {
+          const std::int64_t l2g = local0_to_global[i];
+          std::int32_t pos;
+          if (is_identity)
+            pos = l2g;
+          else
+          {
+            auto it = std::ranges::lower_bound(sorted_global, l2g);
+            assert(it != sorted_global.end() and *it == l2g);
+            pos = std::ranges::distance(sorted_global.begin(), it);
+          }
+          local0_to_local1[i] = perm.empty() ? pos : perm[pos];
+        }
       });
 
   return local0_to_local1;

@@ -74,8 +74,8 @@ public:
       std::shared_ptr<const common::IndexMap> vertex_map,
       std::vector<std::shared_ptr<const common::IndexMap>> cell_maps,
       std::vector<std::shared_ptr<graph::AdjacencyList<std::int32_t>>> cells,
-      const std::optional<std::vector<std::vector<std::int64_t>>>&
-          original_cell_index = std::nullopt,
+      std::optional<std::vector<std::vector<std::int64_t>>> original_cell_index
+      = std::nullopt,
       int num_threads = 1);
 
   /// Copy constructor
@@ -415,10 +415,12 @@ namespace impl
 ///
 /// @return Topology, and the sorted input ('original') global indices
 /// of the vertices in the topology, including ghost vertices.
+/// `original_cell_index` is taken by value so that a caller that no
+/// longer needs it can move it into the topology.
 std::pair<Topology, std::vector<std::int64_t>>
 create_topology(MPI_Comm comm, const std::vector<CellType>& cell_types,
                 std::vector<std::span<const std::int64_t>> cells,
-                std::vector<std::span<const std::int64_t>> original_cell_index,
+                std::vector<std::vector<std::int64_t>> original_cell_index,
                 std::vector<std::span<const int>> ghost_owners,
                 std::span<const std::int64_t> boundary_vertices,
                 int num_threads);

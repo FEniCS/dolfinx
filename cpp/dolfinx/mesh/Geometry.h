@@ -15,6 +15,7 @@
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/common/log.h>
+#include <dolfinx/common/threading.h>
 #include <dolfinx/fem/CoordinateElement.h>
 #include <dolfinx/fem/ElementDofLayout.h>
 #include <dolfinx/fem/dofmapbuilder.h>
@@ -300,15 +301,27 @@ create_geometry(const Topology& topology,
   // local-to-global for dofs and (ii) local-to-global for entries in
   // coords
 
-  std::vector<std::int32_t> all_dofmaps;
-  all_dofmaps.reserve(std::accumulate(
-      dofmaps.begin(), dofmaps.end(), std::size_t(0),
-      [](std::size_t n, const auto& q) { return n + q.size(); }));
-  for (const std::vector<std::int32_t>& q : dofmaps)
-    all_dofmaps.insert(all_dofmaps.end(), q.begin(), q.end());
+  // Dofmaps of all cell types as one array, which with one cell type
+  // is its dofmap
+  std::vector<std::int32_t> all_dofmaps_storage;
+  std::span<const std::int32_t> all_dofmaps;
+  if (dofmaps.size() == 1)
+    all_dofmaps = dofmaps.front();
+  else
+  {
+    all_dofmaps_storage.reserve(std::accumulate(
+        dofmaps.begin(), dofmaps.end(), std::size_t(0),
+        [](std::size_t n, const auto& q) { return n + q.size(); }));
+    for (const std::vector<std::int32_t>& q : dofmaps)
+    {
+      all_dofmaps_storage.insert(all_dofmaps_storage.end(), q.begin(), q.end());
+    }
+    all_dofmaps = all_dofmaps_storage;
+  }
 
   const std::vector<std::int32_t> l2l = graph::build::compute_local_to_local(
-      graph::build::compute_local_to_global(xdofs, all_dofmaps), nodes);
+      graph::build::compute_local_to_global(xdofs, all_dofmaps, num_threads),
+      nodes, num_threads);
 
   // Cross-validate the three independently-derived quantities that the
   // rest of this function assumes are equal: the number of coordinate
@@ -325,20 +338,23 @@ create_geometry(const Topology& topology,
         "count does not equal nodes.size().");
   }
 
-  // Allocate space for input global indices and copy data
-  std::vector<std::int64_t> igi(nodes.size());
-  std::ranges::transform(l2l, igi.begin(),
-                         [&nodes](auto index) { return nodes[index]; });
-
-  // Build coordinate dof array, copying coordinates to correct position
+  // Input global indices, and the coordinate dof array with
+  // coordinates copied to their dof positions
   const std::size_t shape0 = x.size() / dim;
   const std::size_t shape1 = dim;
+  std::vector<std::int64_t> igi(nodes.size());
   std::vector<T> xg(3 * shape0, 0);
-  for (std::size_t i = 0; i < shape0; ++i)
-  {
-    std::copy_n(std::next(x.begin(), shape1 * l2l[i]), shape1,
-                std::next(xg.begin(), 3 * i));
-  }
+  common::for_each_range(
+      shape0, num_threads,
+      [&l2l, nodes, &x, shape1, &igi, &xg](std::int64_t i0, std::int64_t i1)
+      {
+        for (std::int64_t i = i0; i < i1; ++i)
+        {
+          igi[i] = nodes[l2l[i]];
+          std::copy_n(std::next(x.begin(), shape1 * l2l[i]), shape1,
+                      std::next(xg.begin(), 3 * i));
+        }
+      });
 
   return Geometry(dof_index_map, std::move(dofmaps), elements, std::move(xg),
                   dim, std::move(igi));

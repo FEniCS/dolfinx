@@ -66,21 +66,30 @@ namespace impl
 /// Degree is equal to `list.size() / nodemap.size()`.
 /// @param[in] nodemap Map from old to new index, i.e. for an old index
 /// `i` the new index is `nodemap[i]`.
+/// @param[in] num_threads Number of threads. Must be >= 1.
 template <typename T>
-void reorder_list(std::span<T> list, std::span<const std::int32_t> nodemap)
+void reorder_list(std::span<T> list, std::span<const std::int32_t> nodemap,
+                  int num_threads = 1)
 {
   if (nodemap.empty())
     return;
 
   assert(list.size() % nodemap.size() == 0);
-  std::size_t degree = list.size() / nodemap.size();
-  const std::vector<T> orig(list.begin(), list.end());
-  for (std::size_t n = 0; n < nodemap.size(); ++n)
-  {
-    std::span links_old(orig.data() + n * degree, degree);
-    auto links_new = list.subspan(nodemap[n] * degree, degree);
-    std::ranges::copy(links_old, links_new.begin());
-  }
+  const std::size_t degree = list.size() / nodemap.size();
+  std::unique_ptr<T[]> orig = std::make_unique_for_overwrite<T[]>(list.size());
+  common::for_each_range(
+      list.size(), num_threads, [&list, &orig](std::size_t i0, std::size_t i1)
+      { std::ranges::copy(list.subspan(i0, i1 - i0), orig.get() + i0); });
+  common::for_each_range(
+      nodemap.size(), num_threads,
+      [&list, &orig, nodemap, degree](std::size_t n0, std::size_t n1)
+      {
+        for (std::size_t n = n0; n < n1; ++n)
+        {
+          std::copy_n(orig.get() + n * degree, degree,
+                      list.begin() + nodemap[n] * degree);
+        }
+      });
 }
 
 /// @brief Compute the coordinates of 'vertices' for entities of a given
@@ -1330,18 +1339,26 @@ partition_cells(MPI_Comm comm, MPI_Comm commt,
       std::size_t num_cell_nodes = doflayouts[i].num_dofs();
       std::size_t num_cells = cells[i].size() / num_cell_nodes;
 
-      // Extract destination AdjacencyList for this cell type
-      std::vector<std::int32_t> offsets_i(
-          std::next(dest.offsets().begin(), cell_offset),
-          std::next(dest.offsets().begin(), cell_offset + num_cells + 1));
-      std::vector<std::int32_t> data_i(
-          std::next(dest.array().begin(), offsets_i.front()),
-          std::next(dest.array().begin(), offsets_i.back()));
-      const std::int32_t offset_0 = offsets_i.front();
-      std::ranges::transform(offsets_i, offsets_i.begin(),
-                             [offset_0](std::int32_t j)
-                             { return j - offset_0; });
-      graph::AdjacencyList<std::int32_t> dest_i(data_i, offsets_i);
+      // Extract destination AdjacencyList for this cell type. With one
+      // cell type, `dest` is it.
+      graph::AdjacencyList<std::int32_t> dest_i(0);
+      if (num_cell_types == 1)
+        dest_i = std::move(dest);
+      else
+      {
+        std::vector<std::int32_t> offsets_i(
+            std::next(dest.offsets().begin(), cell_offset),
+            std::next(dest.offsets().begin(), cell_offset + num_cells + 1));
+        std::vector<std::int32_t> data_i(
+            std::next(dest.array().begin(), offsets_i.front()),
+            std::next(dest.array().begin(), offsets_i.back()));
+        const std::int32_t offset_0 = offsets_i.front();
+        std::ranges::transform(offsets_i, offsets_i.begin(),
+                               [offset_0](std::int32_t j)
+                               { return j - offset_0; });
+        dest_i = graph::AdjacencyList<std::int32_t>(std::move(data_i),
+                                                    std::move(offsets_i));
+      }
       cell_offset += num_cells;
 
       // Distribute cells (topology, includes higher-order 'nodes') to
@@ -1575,9 +1592,6 @@ Mesh<typename std::remove_reference_t<typename U::value_type>> create_mesh(
   // Create Topology
   std::vector<std::span<const std::int64_t>> cells1_v_span(cells1_v.begin(),
                                                            cells1_v.end());
-  std::vector<std::span<const std::int64_t>> original_idx1_span;
-  std::ranges::transform(original_idx1, std::back_inserter(original_idx1_span),
-                         [](auto& c) { return std::span(c); });
   std::vector<std::span<const int>> ghost_owners_span;
   std::ranges::transform(ghost_owners, std::back_inserter(ghost_owners_span),
                          [](auto& c) { return std::span(c); });
@@ -1586,8 +1600,8 @@ Mesh<typename std::remove_reference_t<typename U::value_type>> create_mesh(
   // topology vertices, which for 'P1 geometry' are exactly the geometry
   // node indices required below.
   auto [topology, vertex_index] = mesh::impl::create_topology(
-      comm, celltypes, cells1_v_span, original_idx1_span, ghost_owners_span,
-      boundary_v, num_threads);
+      comm, celltypes, cells1_v_span, std::move(original_idx1),
+      ghost_owners_span, boundary_v, num_threads);
 
   // Create connectivities required higher-order geometries for creating
   // a Geometry object
