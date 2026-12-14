@@ -413,22 +413,24 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
   bool converged = false;
   for (int k = 0; k <= max_iterations; ++k)
   {
-    // Compute the norm of current iterate to normalize support search
-    // in original precision
     const U x_norm2 = impl_gjk::dot3(x_k, x_k);
     const U x_norm = std::sqrt(x_norm2);
-    std::array<U, 3> x_k_normalized = x_k;
-    if (x_norm > 0)
+
+    // Support search direction. Its length does not matter; normalize
+    // only when casting to a less precise T, so that x_k does not
+    // underflow.
+    std::array<U, 3> x_dir = x_k;
+    if (!std::is_same_v<T, U> and x_norm > 0)
     {
       U inv_norm = U(1.0) / x_norm;
-      x_k_normalized[0] *= inv_norm;
-      x_k_normalized[1] *= inv_norm;
-      x_k_normalized[2] *= inv_norm;
+      x_dir[0] *= inv_norm;
+      x_dir[1] *= inv_norm;
+      x_dir[2] *= inv_norm;
     }
     // Compute support point in original precision
     std::array<T, 3> dir_q
-        = {static_cast<T>(x_k_normalized[0]), static_cast<T>(x_k_normalized[1]),
-           static_cast<T>(x_k_normalized[2])};
+        = {static_cast<T>(x_dir[0]), static_cast<T>(x_dir[1]),
+           static_cast<T>(x_dir[2])};
     std::array<T, 3> dir_p = {-dir_q[0], -dir_q[1], -dir_q[2]};
     int ip = impl_gjk::support(p0, dir_p);
     int iq = impl_gjk::support(q0, dir_q);
