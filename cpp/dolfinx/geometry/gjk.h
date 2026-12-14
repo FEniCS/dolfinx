@@ -17,6 +17,7 @@
 #include <dolfinx/common/threading.h>
 #include <iterator>
 #include <limits>
+#include <ranges>
 #include <span>
 #include <spdlog/spdlog.h>
 #include <stdexcept>
@@ -353,12 +354,13 @@ void nearest_simplex(const std::array<T, 12>& s, std::array<T, 4>& coordinates)
 /// @param bd Body described by set of 3D points, flattened
 /// @param v A point in 3D
 /// @returns Index of point p in `bd` which maximises p.v
-template <typename T>
-int support(std::span<const T> bd, const std::array<T, 3>& v)
+template <std::ranges::random_access_range R>
+int support(const R& bd, const std::array<std::ranges::range_value_t<R>, 3>& v)
 {
+  using T = std::ranges::range_value_t<R>;
   int i = 0;
   T qmax = bd[0] * v[0] + bd[1] * v[1] + bd[2] * v[2];
-  for (std::size_t m = 1; m < bd.size() / 3; ++m)
+  for (std::size_t m = 1; m < std::ranges::size(bd) / 3; ++m)
   {
     T q = bd[3 * m] * v[0] + bd[3 * m + 1] * v[1] + bd[3 * m + 2] * v[2];
     if (q > qmax)
@@ -383,7 +385,6 @@ int support(std::span<const T> bd, const std::array<T, 3>& v)
 /// storage.
 /// @param[in] max_iterations Maximum number of GJK iterations. Must be
 /// >= 1.
-/// @tparam T Floating point type
 /// @tparam U Scalar type for internal geometric computations. `U = T`
 /// computes in the input precision. A higher-precision type (e.g.
 /// `long double` or
@@ -393,13 +394,21 @@ int support(std::span<const T> bd, const std::array<T, 3>& v)
 /// converged within `max_iterations`. If not converged, the vector is
 /// the last iterate, whose norm is an upper bound on the distance; a
 /// retry with a higher-precision `U` or more iterations may converge.
-template <std::floating_point T, typename U>
-std::pair<std::array<T, 3>, bool> compute_distance_gjk(std::span<const T> p0,
-                                                       std::span<const T> q0,
-                                                       int max_iterations = 15)
+/// @tparam P Contiguous range of floating point values, e.g.
+/// `std::vector<T>`, `std::array<T, N>` or `std::span<const T, N>`.
+/// @tparam Q Contiguous range with the same value type as `P`.
+template <typename U, std::ranges::contiguous_range P,
+          std::ranges::contiguous_range Q>
+  requires std::ranges::sized_range<P> and std::ranges::sized_range<Q>
+           and std::floating_point<std::ranges::range_value_t<P>>
+           and std::same_as<std::ranges::range_value_t<P>,
+                            std::ranges::range_value_t<Q>>
+std::pair<std::array<std::ranges::range_value_t<P>, 3>, bool>
+compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
 {
-  assert(p0.size() % 3 == 0);
-  assert(q0.size() % 3 == 0);
+  using T = std::ranges::range_value_t<P>;
+  assert(std::ranges::size(p0) % 3 == 0);
+  assert(std::ranges::size(q0) % 3 == 0);
   if (max_iterations <= 0)
     throw std::invalid_argument("max_iterations must be >= 1.");
 
@@ -549,17 +558,19 @@ std::pair<std::array<T, 3>, bool> compute_distance_gjk(std::span<const T> p0,
 /// @param[in] max_iterations Maximum number of GJK iterations per body.
 /// Must be >= 1.
 ///
-/// @tparam T Floating point type
 /// @tparam U Scalar type for internal geometric computations, see
 /// compute_distance_gjk.
+/// @tparam T Floating point type
+/// @tparam Q Contiguous range with value type `T`.
 /// @return For each body in `p_j`, the shortest distance vector to body
 /// 2 (`shape=(num_bodies, 3)`, row-major), and a flag per body that is
 /// 1 if GJK converged and 0 otherwise (see compute_distance_gjk).
-template <std::floating_point T, typename U>
+template <typename U, std::floating_point T, std::ranges::contiguous_range Q>
+  requires std::ranges::sized_range<Q>
+           and std::same_as<std::ranges::range_value_t<Q>, T>
 std::pair<std::vector<T>, std::vector<std::uint8_t>>
-compute_distances_gjk(const std::vector<std::span<const T>>& bodies,
-                      std::span<const T> q, int num_threads,
-                      int max_iterations = 15)
+compute_distances_gjk(const std::vector<std::span<const T>>& bodies, const Q& q,
+                      int num_threads, int max_iterations = 15)
 {
   if (num_threads <= 0)
     throw std::invalid_argument("num_threads must be >= 1.");
@@ -570,13 +581,13 @@ compute_distances_gjk(const std::vector<std::span<const T>>& bodies,
   std::vector<std::uint8_t> converged(bodies.size());
   common::for_each_range(
       bodies.size(), num_threads,
-      [&results, &converged, &bodies, q, max_iterations](std::int64_t c0,
-                                                         std::int64_t c1)
+      [&results, &converged, &bodies, &q, max_iterations](std::int64_t c0,
+                                                          std::int64_t c1)
       {
         for (std::int64_t i = c0; i < c1; ++i)
         {
           auto [dist, conv]
-              = compute_distance_gjk<T, U>(bodies[i], q, max_iterations);
+              = compute_distance_gjk<U>(bodies[i], q, max_iterations);
           std::ranges::copy(dist, std::next(results.begin(), 3 * i));
           converged[i] = conv;
         }

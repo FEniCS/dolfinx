@@ -85,7 +85,7 @@ std::vector<T> shortest_vector(const mesh::Mesh<T>& mesh, int dim,
       }
 
       auto [d, converged]
-          = compute_distance_gjk<T, T>(points.subspan(3 * e, 3), nodes);
+          = compute_distance_gjk<T>(points.subspan(3 * e, 3), nodes);
       if (!converged)
       {
         spdlog::warn("GJK did not converge for entity {}. Using estimate.",
@@ -131,7 +131,7 @@ std::vector<T> shortest_vector(const mesh::Mesh<T>& mesh, int dim,
       }
 
       auto [d, converged]
-          = compute_distance_gjk<T, T>(points.subspan(3 * e, 3), nodes);
+          = compute_distance_gjk<T>(points.subspan(3 * e, 3), nodes);
       if (!converged)
       {
         spdlog::warn("GJK did not converge for entity {}. Using estimate.",
@@ -298,7 +298,7 @@ T squared_distance_entity(const mesh::Mesh<T>& mesh, int dim,
         scratch.nodes[3 * i + j] = geom_dofs[pos + j];
     }
 
-    std::tie(d, converged) = compute_distance_gjk<T, T>(
+    std::tie(d, converged) = compute_distance_gjk<T>(
         point, std::span<const T>(scratch.nodes.data(), 3 * dofs.size()));
   }
   else
@@ -333,7 +333,7 @@ T squared_distance_entity(const mesh::Mesh<T>& mesh, int dim,
         scratch.nodes[3 * i + j] = geom_dofs[pos + j];
     }
 
-    std::tie(d, converged) = compute_distance_gjk<T, T>(
+    std::tie(d, converged) = compute_distance_gjk<T>(
         point,
         std::span<const T>(scratch.nodes.data(), 3 * entity_dofs.size()));
   }
@@ -664,7 +664,7 @@ std::int32_t compute_first_colliding_cell(const mesh::Mesh<T>& mesh,
     }
 
     auto [shortest_vector, converged]
-        = compute_distance_gjk<T, T>(point, cell_dofs);
+        = compute_distance_gjk<T>(point, cell_dofs);
     T d2 = std::reduce(shortest_vector.begin(), shortest_vector.end(), T(0),
                        [](auto d, auto e) { return d + e * e; });
     // A non-converged estimate is an upper bound on the distance, so
@@ -1052,7 +1052,7 @@ determine_point_ownership(const mesh::Mesh<T>& mesh, std::span<const T> points,
             for (std::size_t k = 0; k < 3; ++k)
               coordinate_dofs[3 * j + k] = geom_dofs[pos + k];
           }
-          const auto [d, converged] = compute_distance_gjk<T, T>(
+          const auto [d, converged] = compute_distance_gjk<T>(
               std::span<const T>(point.data(), point.size()),
               std::span<const T>(coordinate_dofs.data(), 3 * dofs.size()));
           if (!converged)
