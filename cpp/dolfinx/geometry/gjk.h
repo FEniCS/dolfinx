@@ -14,6 +14,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <dolfinx/common/math.h>
 #include <dolfinx/common/threading.h>
 #include <iterator>
 #include <limits>
@@ -62,14 +63,6 @@ std::array<T, 3> sub3(const std::array<T, 3>& a, const std::array<T, 3>& b)
   return {a[0] - b[0], a[1] - b[1], a[2] - b[2]};
 }
 
-/// @brief a x b.
-template <typename T>
-std::array<T, 3> cross3(const std::array<T, 3>& a, const std::array<T, 3>& b)
-{
-  return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
-          a[0] * b[1] - a[1] * b[0]};
-}
-
 /// @brief Twice the signed area of triangle (a, b, c) projected onto
 /// the coordinate plane (j, k).
 template <typename T>
@@ -94,11 +87,11 @@ std::array<T, 3> normal(const std::array<T, 3>& v0, const std::array<T, 3>& v1,
   const std::array<T, 3> l
       = {dot3(e[0], e[0]), dot3(e[1], e[1]), dot3(e[2], e[2])};
   if (l[0] >= l[1] and l[0] >= l[2])
-    return cross3(e[1], e[2]);
+    return math::cross(e[1], e[2]);
   else if (l[1] >= l[2])
-    return cross3(e[2], e[0]);
+    return math::cross(e[2], e[0]);
   else
-    return cross3(e[0], e[1]);
+    return math::cross(e[0], e[1]);
 }
 
 /// @brief True if `a` and `b` are non-zero and of equal sign.
@@ -156,8 +149,8 @@ std::array<T, 3> nearest_segment(const std::array<T, 12>& s, int i0, int i1,
 ///
 /// @param[in] s Simplex vertices, row-major.
 /// @param[in] i0, i1, i2 Triangle vertex indices.
-/// @param[in,out] lm Barycentric coordinates; entries `i0`, `i1` and
-/// `i2` are set.
+/// @param[out] lm Barycentric coordinates; entries other than `i0`,
+/// `i1` and `i2` are zero.
 /// @return Closest point.
 template <typename T>
 std::array<T, 3> nearest_triangle(const std::array<T, 12>& s, int i0, int i1,
@@ -197,6 +190,7 @@ std::array<T, 3> nearest_triangle(const std::array<T, 12>& s, int i0, int i1,
            area2(v[0], v[1], p, j, k)};
     if (same_sign(mu, c[0]) and same_sign(mu, c[1]) and same_sign(mu, c[2]))
     {
+      lm = {0, 0, 0, 0};
       for (int m = 0; m < 3; ++m)
         lm[id[m]] = c[m] / mu;
       return p;
@@ -207,21 +201,19 @@ std::array<T, 3> nearest_triangle(const std::array<T, 12>& s, int i0, int i1,
   }
 
   T d2 = std::numeric_limits<T>::max();
-  std::array<T, 3> x;
+  std::array<T, 3> x = {0, 0, 0};
   for (int m = 0; m < 3; ++m)
   {
     if (test_edge[m])
     {
-      std::array<T, 4> l = lm;
-      l[id[m]] = 0;
+      std::array<T, 4> l = {0, 0, 0, 0};
       const std::array<T, 3> x_edge
           = nearest_segment(s, id[(m + 1) % 3], id[(m + 2) % 3], l);
       if (T d2_edge = dot3(x_edge, x_edge); d2_edge < d2)
       {
         d2 = d2_edge;
         x = x_edge;
-        for (int r : id)
-          lm[r] = l[r];
+        lm = l;
       }
     }
   }
@@ -244,17 +236,20 @@ std::array<T, 3> nearest_tetrahedron(const std::array<T, 12>& s,
 {
   const std::array<T, 3> a = vertex(s, 0);
   const std::array<T, 3> b = vertex(s, 1);
+  const std::array<T, 3> c2 = vertex(s, 2);
+  const std::array<T, 3> d = vertex(s, 3);
   const std::array<T, 3> ba = sub3(b, a);
-  const std::array<T, 3> ca = sub3(vertex(s, 2), a);
-  const std::array<T, 3> da = sub3(vertex(s, 3), a);
+  const std::array<T, 3> ca = sub3(c2, a);
+  const std::array<T, 3> da = sub3(d, a);
   const std::array<T, 3> ma = {-a[0], -a[1], -a[2]};
+  const std::array<T, 3> ca_da = math::cross(ca, da);
 
   // c[m]: signed volume with vertex m replaced by the origin. The c[m]
   // sum to mu.
-  const T mu = dot3(ba, cross3(ca, da));
+  const T mu = dot3(ba, ca_da);
   const std::array<T, 4> c
-      = {dot3(b, cross3(vertex(s, 2), vertex(s, 3))), dot3(ma, cross3(ca, da)),
-         dot3(ba, cross3(ma, da)), dot3(ba, cross3(ca, ma))};
+      = {dot3(b, math::cross(c2, d)), dot3(ma, ca_da),
+         dot3(ba, math::cross(ma, da)), dot3(ba, math::cross(ca, ma))};
   if (same_sign(mu, c[0]) and same_sign(mu, c[1]) and same_sign(mu, c[2])
       and same_sign(mu, c[3]))
   {
@@ -266,7 +261,7 @@ std::array<T, 3> nearest_tetrahedron(const std::array<T, 12>& s,
   // Test faces; a degenerate tetrahedron (mu = 0) tests all four
   constexpr int faces[4][3] = {{1, 2, 3}, {0, 2, 3}, {0, 1, 3}, {0, 1, 2}};
   T d2 = std::numeric_limits<T>::max();
-  std::array<T, 3> x;
+  std::array<T, 3> x = {0, 0, 0};
   for (int m = 0; m < 4; ++m)
   {
     if (mu == 0 or !same_sign(mu, c[m]))
@@ -456,7 +451,8 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
     // 1st exit condition: (x_k - s_k).x_k = 0, to the rounding level of
     // (x_k - s_k).x_k
     const U xs_diff = x_norm2 - impl_gjk::dot3(x_k, s_k);
-    if (xs_diff <= eps * x_norm * std::max(x_norm, s_max))
+    const U xs_tol = eps * x_norm * std::max(x_norm, s_max);
+    if (xs_diff <= xs_tol)
     {
       converged = true;
       break;
@@ -466,8 +462,8 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
     if (k == max_iterations)
       break;
 
-    SPDLOG_DEBUG("GJK: xs_diff={}/{}", static_cast<double>(xs_diff),
-                 static_cast<double>(eps));
+    SPDLOG_DEBUG("GJK: xs_diff={}, tolerance={}", static_cast<double>(xs_diff),
+                 static_cast<double>(xs_tol));
 
     // Add new vertex to simplex
     assert(simplex_size < 4);
@@ -496,7 +492,7 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
     std::size_t j = 0;
     for (std::size_t i = 0; i < simplex_size; ++i)
     {
-      if (lmn[i] > 0.0)
+      if (lmn[i] > 0)
       {
         if (i > j)
         {

@@ -937,6 +937,18 @@ determine_point_ownership(const mesh::Mesh<T>& mesh,
   MPI_Ineighbor_alltoall(send_sizes.data(), 1, MPI_INT, recv_sizes.data(), 1,
                          MPI_INT, forward_comm, &sizes_request);
 
+  // Largest coordinate magnitude of the mesh, for the collision
+  // tolerance. Reduced over ranks so that the tolerance does not depend
+  // on the partition, overlapped with the point exchange.
+  const mesh::Geometry<T>& geometry = mesh.geometry();
+  std::span<const T> geom_dofs = geometry.x();
+  T x_max = 0;
+  for (T x : geom_dofs)
+    x_max = std::max(x_max, std::abs(x));
+  MPI_Request x_max_request;
+  MPI_Iallreduce(MPI_IN_PLACE, &x_max, 1, dolfinx::MPI::mpi_t<T>, MPI_MAX, comm,
+                 &x_max_request);
+
   // Compute sending offsets
   std::vector<std::int32_t> send_offsets(send_sizes.size() + 1, 0);
   std::partial_sum(send_sizes.begin(), send_sizes.end(),
@@ -972,8 +984,6 @@ determine_point_ownership(const mesh::Mesh<T>& mesh,
       recv_offsets.data(), dolfinx::MPI::mpi_t<T>, forward_comm);
 
   // Get mesh geometry for closest entity
-  const mesh::Geometry<T>& geometry = mesh.geometry();
-  std::span<const T> geom_dofs = geometry.x();
   auto x_dofmap = geometry.dofmaps().front();
 
   // Compute candidate cells for collisions (and extrapolation)
@@ -987,12 +997,8 @@ determine_point_ownership(const mesh::Mesh<T>& mesh,
   std::vector<T> coordinate_dofs(3 * x_dofmap.extent(1));
 
   // Collision tolerance: a distance at the rounding level of the mesh
-  // coordinates. Reduced over ranks so that it does not depend on the
-  // partition.
-  T x_max = 0;
-  for (T x : geom_dofs)
-    x_max = std::max(x_max, std::abs(x));
-  MPI_Allreduce(MPI_IN_PLACE, &x_max, 1, dolfinx::MPI::mpi_t<T>, MPI_MAX, comm);
+  // coordinates
+  MPI_Wait(&x_max_request, MPI_STATUS_IGNORE);
   const T collision_tol = 100 * std::numeric_limits<T>::epsilon() * x_max;
 
   // Each process checks which points collide with a cell on the process
