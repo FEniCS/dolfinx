@@ -124,7 +124,7 @@
 #include <algorithm>
 #include <array>
 #include <basix/finite-element.h>
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <basix/quadrature.h>
 #include <cassert>
 #include <cmath>
@@ -160,7 +160,7 @@
 
 using namespace dolfinx;
 template <typename T, std::size_t n0, std::size_t n1>
-using mdspan2_t = md::mdspan<T, std::extents<std::size_t, n0, n1>>;
+using mdspan2_t = md::mdspan<T, md::extents<std::size_t, n0, n1>>;
 constexpr std::size_t p1_triangle_dofs_per_cell = 3;
 using p1_triangle_dofmap_t = mdspan2_t<const std::int32_t, md::dynamic_extent,
                                        p1_triangle_dofs_per_cell>;
@@ -503,8 +503,8 @@ void assemble(MPI_Comm comm)
       = [A_hat
          = mdspan2_t<T, p1_triangle_dofs_per_cell, p1_triangle_dofs_per_cell>(
              A_hat_b.data()),
-         detJ](T* A, const T*, const T*, const T* x, const int*, const uint8_t*,
-               void*)
+         detJ](T* A, const T*, const T*, const T* x, const int*,
+               const std::uint8_t*, void*)
   {
     T scale = detJ(mdspan2_t<const T, 3, 3>(x));
     mdspan2_t<T, p1_triangle_dofs_per_cell, p1_triangle_dofs_per_cell> _A(A);
@@ -517,7 +517,7 @@ void assemble(MPI_Comm comm)
   // vector by value. The unused parameters are part of the UFCx kernel ABI.
   auto kernel_L = [b_hat = b_ref<T>(phi, weights),
                    detJ](T* b, const T*, const T*, const T* x, const int*,
-                         const uint8_t*, void*)
+                         const std::uint8_t*, void*)
   {
     T scale = detJ(mdspan2_t<const T, 3, 3>(x));
     for (std::size_t i = 0; i < p1_triangle_dofs_per_cell; ++i)
@@ -558,7 +558,7 @@ void assemble(MPI_Comm comm)
     auto kernel_a_ffcx
         = [](T* A, const T* w, const T* c, const T* coordinate_dofs,
              const int* entity_local_index,
-             const uint8_t* quadrature_permutation, void* d)
+             const std::uint8_t* quadrature_permutation, void* d)
     {
       tabulate_tensor_mass(A, w, c, coordinate_dofs, entity_local_index,
                            quadrature_permutation, d);
@@ -566,7 +566,7 @@ void assemble(MPI_Comm comm)
     auto kernel_L_ffcx
         = [](T* b, const T* w, const T* c, const T* coordinate_dofs,
              const int* entity_local_index,
-             const uint8_t* quadrature_permutation, void* d)
+             const std::uint8_t* quadrature_permutation, void* d)
     {
       tabulate_tensor_load(b, w, c, coordinate_dofs, entity_local_index,
                            quadrature_permutation, d);

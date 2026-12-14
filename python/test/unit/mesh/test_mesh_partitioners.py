@@ -16,7 +16,6 @@ from basix.ufl import element
 from dolfinx import default_real_type
 from dolfinx.fem import coordinate_element
 from dolfinx.graph import adjacencylist, partitioner
-from dolfinx.io import XDMFFile
 from dolfinx.mesh import (
     CellType,
     GhostMode,
@@ -93,10 +92,13 @@ def test_partition_box_mesh(gpart, Nx, cell_type) -> None:
     assert mesh.topology.index_map(0).size_global == (Nx + 1) ** 3
 
 
+@pytest.mark.hdf5
 @pytest.mark.skipif(default_real_type != np.float64, reason="float32 not supported yet")
 @pytest.mark.parametrize("Nx", [3, 10, 13])
 @pytest.mark.parametrize("cell_type", [CellType.tetrahedron, CellType.hexahedron])
 def test_custom_partitioner(tempdir, Nx, cell_type):
+    from dolfinx.io import XDMFFile
+
     mpi_comm = MPI.COMM_WORLD
     Lx = mpi_comm.size
     points = [np.array([0, 0, 0]), np.array([Lx, Lx, Lx])]

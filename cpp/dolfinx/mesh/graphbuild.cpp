@@ -13,9 +13,9 @@
 #include <cstdint>
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/common/Timer.h>
-#include <dolfinx/common/local_range.h>
 #include <dolfinx/common/log.h>
 #include <dolfinx/common/sort.h>
+#include <dolfinx/common/threading.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <functional>
 #include <iterator>
@@ -26,7 +26,6 @@
 #include <ranges>
 #include <span>
 #include <stdexcept>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -83,7 +82,7 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
   // Return empty data if mesh is not distributed
   if (comm_size == 1)
   {
-    // Convert graph to int64_t and return
+    // Convert graph to std::int64_t and return
     return graph::AdjacencyList(
         std::vector<std::int64_t>(local_dual_graph.array().begin(),
                                   local_dual_graph.array().end()),
@@ -741,23 +740,19 @@ mesh::build_local_dual_graph(
         = mesh::get_entity_vertices(cell_type, tdim - 1);
     std::span _cells = cells[j];
     std::size_t num_cells_j = _cells.size() / num_cell_vertices;
-    std::vector<std::jthread> threads;
-    for (int i = 1; i < num_threads; ++i)
-    {
-      auto [c0, c1] = common::local_range(i, num_cells_j, num_threads);
-      threads.emplace_back(
-          build_facets_fn, max_vertices_per_facet, num_cell_vertices,
-          cell_offsets[j] + c0, facet_offset + c0 * cell_facets.num_nodes(),
-          std::cref(cell_facets),
-          _cells.subspan(c0 * num_cell_vertices, (c1 - c0) * num_cell_vertices),
-          std::span<const std::span<std::int64_t>>(facets));
-    }
-    auto [c0, c1] = common::local_range(0, num_cells_j, num_threads);
-    build_facets_fn(
-        max_vertices_per_facet, num_cell_vertices, cell_offsets[j] + c0,
-        facet_offset + c0 * cell_facets.num_nodes(), std::cref(cell_facets),
-        _cells.subspan(c0 * num_cell_vertices, (c1 - c0) * num_cell_vertices),
-        std::span<const std::span<std::int64_t>>(facets));
+    common::for_each_range(
+        num_cells_j, num_threads,
+        [&build_facets_fn, &cell_facets, &facets, &cell_offsets,
+         max_vertices_per_facet, num_cell_vertices, j, facet_offset,
+         _cells](std::int64_t c0, std::int64_t c1)
+        {
+          build_facets_fn(
+              max_vertices_per_facet, num_cell_vertices, cell_offsets[j] + c0,
+              facet_offset + c0 * cell_facets.num_nodes(), cell_facets,
+              _cells.subspan(c0 * num_cell_vertices,
+                             (c1 - c0) * num_cell_vertices),
+              std::span<const std::span<std::int64_t>>(facets));
+        });
 
     facet_offset += num_cells_j * cell_facets.num_nodes();
   }

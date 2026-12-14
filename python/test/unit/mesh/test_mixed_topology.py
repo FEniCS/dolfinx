@@ -12,6 +12,8 @@ import numpy as np
 import pytest
 
 import dolfinx
+import ufl
+from basix.ufl import element
 from dolfinx.cpp.mesh import (
     Mesh_float32,
     Mesh_float64,
@@ -21,7 +23,7 @@ from dolfinx.cpp.mesh import (
     create_topology,
     locate_entities,
 )
-from dolfinx.fem import coordinate_element
+from dolfinx.fem import coordinate_element, mixed_topology_form
 from dolfinx.graph import partitioner
 from dolfinx.log import LogLevel, set_log_level, set_thread_name
 from dolfinx.mesh import (
@@ -31,6 +33,35 @@ from dolfinx.mesh import (
     Topology,
     create_unit_cube,
 )
+
+
+def test_mixed_topology_vertex_permutations():
+    cells = [np.array([0, 1, 2, 1, 2, 3], dtype=np.int64), np.array([2, 3, 4, 5], dtype=np.int64)]
+    topology = Topology(
+        create_topology(
+            MPI.COMM_SELF,
+            [CellType.triangle, CellType.quadrilateral],
+            cells,
+            [np.array([0, 1], dtype=np.int64), np.array([2], dtype=np.int64)],
+            [np.array([], dtype=np.int32), np.array([], dtype=np.int32)],
+            np.array([], dtype=np.int64),
+            1,
+        )
+    )
+
+    with pytest.raises(RuntimeError):
+        topology.get_entity_permutations(0)
+    for invalid_threads in (0, -1):
+        with pytest.raises(ValueError, match="num_threads must be >= 1"):
+            topology.create_entity_permutations(0, num_threads=invalid_threads)
+
+    for _ in range(2):
+        topology.create_entity_permutations(0)
+        assert topology.get_entity_permutations(0).size == 0
+
+    assert not topology.index_maps(1)
+    with pytest.raises(RuntimeError):
+        topology.get_cell_permutation_info()
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -288,6 +319,14 @@ def test_parallel_mixed_mesh(dtype):
     assert max(w) == 5
     assert min(w) == 0
     print(tri.array, quad.array)
+
+    # Only cell integrals are supported on mixed-topology meshes
+    forms = []
+    for cell_type in mesh.topology.cell_types:
+        domain = ufl.Mesh(element("Lagrange", cell_type.name, 1, shape=(2,), dtype=dtype))
+        forms.append(1 * ufl.ds(Mesh(mesh, domain)))
+    with pytest.raises(ValueError, match="Only cell integrals"):
+        mixed_topology_form(forms, dtype=dtype)
 
     set_log_level(LogLevel.WARNING)
 

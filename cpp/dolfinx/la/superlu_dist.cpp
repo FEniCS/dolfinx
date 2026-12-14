@@ -8,12 +8,6 @@
 #ifdef HAS_SUPERLU_DIST
 
 #include "superlu_dist.h"
-extern "C"
-{
-#include <superlu_ddefs.h>
-#include <superlu_sdefs.h>
-#include <superlu_zdefs.h>
-}
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -25,6 +19,9 @@ extern "C"
 #include <numeric>
 #include <ranges>
 #include <stdexcept>
+#include <superlu_ddefs.h>
+#include <superlu_sdefs.h>
+#include <superlu_zdefs.h>
 #include <utility>
 #include <vector>
 
@@ -400,6 +397,9 @@ SuperLUDistSolver<T>::SuperLUDistSolver(
                 SuperLUDistStructs::superlu_dist_options_t>();
             set_default_options_dist(o.get());
             o->PrintStat = NO;
+            // Distribute ordering and symbolic factorisation across ranks.
+            o->ColPerm = PARMETIS;
+            o->ParSymbFact = YES;
             return o;
           }()),
       _gridinfo(
@@ -484,9 +484,10 @@ void SuperLUDistSolver<T>::set_option(std::string_view name,
   // RefineInitialized) are deliberately excluded: setting them by hand can
   // trigger cleanup of uninitialised SuperLU_DIST structures.
   using bool_option_t = decltype(&::superlu_dist_options_t::Equil);
-  static constexpr std::array<std::pair<std::string_view, bool_option_t>, 11>
+  static constexpr std::array<std::pair<std::string_view, bool_option_t>, 12>
       bool_options{
           {{"Equil", &::superlu_dist_options_t::Equil},
+           {"ParSymbFact", &::superlu_dist_options_t::ParSymbFact},
            {"DiagInv", &::superlu_dist_options_t::DiagInv},
            {"SymmetricMode", &::superlu_dist_options_t::SymmetricMode},
            {"PivotGrowth", &::superlu_dist_options_t::PivotGrowth},
@@ -538,6 +539,11 @@ void SuperLUDistSolver<T>::set_option(std::string_view name,
                   {"NATURAL", "MMD_ATA", "MMD_AT_PLUS_A", "COLAMD",
                    "METIS_AT_PLUS_A", "PARMETIS", "METIS_ATA", "ZOLTAN",
                    "MY_PERMC"});
+    if (_options->ColPerm != PARMETIS and _options->ParSymbFact == YES)
+    {
+      _options->ParSymbFact = NO;
+      logger().info("Set ParSymbFact to NO as it requires ColPerm PARMETIS");
+    }
   }
   else if (name == "RowPerm")
   {
@@ -612,7 +618,8 @@ void SuperLUDistSolver<T>::set_A(std::shared_ptr<const SuperLUDistMatrix<T>> A,
         static_assert(impl::always_false_v<T>, "Invalid scalar type");
       _factored = false;
     }
-    _options->Fact = (fact == "DOFACT") ? DOFACT : SamePattern;
+
+    _options->Fact = fact == "DOFACT" ? DOFACT : SamePattern;
   }
   else if (fact == "SamePattern_SameRowPerm")
   {
@@ -633,8 +640,11 @@ int SuperLUDistSolver<T>::solve(const la::Vector<T>& b, la::Vector<T>& u)
   if (b.array().size() != u.array().size())
     throw std::invalid_argument("b and u have incompatible size/layout");
 
-  // Warn if Factor is DOFACT but solve already appears to be initialised.
-  if (_options->Fact == DOFACT && _options->SolveInitialized == YES)
+  if (_options->ParSymbFact == YES and _options->ColPerm != PARMETIS)
+    throw std::invalid_argument("ParSymbFact YES requires ColPerm PARMETIS");
+
+  // A second DOFACT solve would refactor the matrix modified by the first.
+  if (_options->Fact == DOFACT and _factored)
   {
     logger().warn("Extra call to solve with option Fact set to DOFACT. "
                   "This leads to incorrect results; try FACTORED.");

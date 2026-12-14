@@ -6,9 +6,11 @@
 
 #pragma once
 
+#ifdef HAS_HDF5
+
 #include "HDF5Interface.h"
 #include <array>
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <boost/algorithm/string.hpp>
 #include <boost/lexical_cast.hpp>
 #include <dolfinx/common/MPI.h>
@@ -279,3 +281,5 @@ std::vector<T> get_dataset(MPI_Comm comm, const pugi::xml_node& dataset_node,
 
 } // namespace io::xdmf_utils
 } // namespace dolfinx
+
+#endif

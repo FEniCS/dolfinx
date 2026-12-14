@@ -14,9 +14,14 @@ import pytest
 import basix.ufl
 import dolfinx
 import ufl
-from dolfinx import default_real_type, fem
+from dolfinx import default_real_type, fem, has_hdf5
+
+if not has_hdf5:
+    pytest.skip("DOLFINx built without HDF5 support", allow_module_level=True)
+
 from dolfinx.io import XDMFFile
 from dolfinx.io.gmsh import cell_perm_array, ufl_mesh
+from dolfinx.io.utils import _serendipity_coordinate_element
 from dolfinx.mesh import (
     CellType,
     GhostMode,
@@ -30,6 +35,8 @@ from dolfinx.mesh import (
     locate_entities,
     to_type,
 )
+
+pytestmark = pytest.mark.hdf5
 
 # Supported XDMF file encoding
 if MPI.COMM_WORLD.size > 1:
@@ -215,15 +222,12 @@ def _serendipity_mesh(comm, cell_type):
 
     A serendipity cell has a node on each vertex and each edge and none
     inside, so the geometry is the linear one plus the edge midpoints.
+    The coordinate element evaluates at the edge midpoints rather than
+    taking Basix's edge moments, so the coefficients are node coordinates.
     """
     gdim = cell_dim(cell_type)
-    e = basix.ufl.element(
-        basix.ElementFamily.serendipity,
-        cell_type.name,
-        2,
-        lagrange_variant=basix.LagrangeVariant.equispaced,
-        dpc_variant=basix.DPCVariant.simplex_equispaced,
-        shape=(gdim,),
+    e = basix.ufl.blocked_element(
+        _serendipity_coordinate_element(cell_type, default_real_type), shape=(gdim,)
     )
 
     if comm.rank == 0:

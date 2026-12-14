@@ -67,6 +67,7 @@ __all__ = [
     "cell_num_entities",
     "cell_num_vertices",
     "compute_cell_centroids",
+    "compute_cell_orientations",
     "compute_entity_permutations",
     "compute_incident_entities",
     "compute_midpoints",
@@ -406,6 +407,9 @@ class Topology:
         one integer per cell, for correcting element DOFs rather than
         quadrature points.
 
+        Not collective. Unpacked from the cell permutations (computed
+        if absent); creates no entities.
+
         Args:
             dim: Topological dimension of the entities, e.g. ``tdim - 1``
                 for facets. Must satisfy ``0 <= dim < tdim``.
@@ -431,6 +435,9 @@ class Topology:
         :attr:`dolfinx.fem.FiniteElement.needs_dof_transformations` is
         ``True``.
 
+        Not collective. The orientations follow from the global indices
+        of a cell's own vertices, so no mesh entities are created.
+
         Args:
             num_threads: Number of threads to use. Must be >= 1.
         """
@@ -455,6 +462,12 @@ class Topology:
         the cell to be able to map it to the reference element. On a
         surface, four further bits mark the facets whose
         degrees-of-freedom are negated (see :meth:`facet_orientations`).
+
+        Raises:
+            RuntimeError: If
+                :meth:`~dolfinx.mesh.Topology.create_cell_permutations`
+                has not been called, including on a rank that holds no
+                cells.
         """
         return self._cpp_object.get_cell_permutation_info()
 
@@ -739,7 +752,9 @@ class Mesh(typing.Generic[Real]):
         """Return the Basix cell type."""
         return typing.cast(basix.CellType, getattr(basix.CellType, self.topology.cell_name()))
 
-    def h(self, dim: int, entities: npt.NDArray[np.int32]) -> npt.NDArray[Real]:
+    def h(
+        self, dim: int, entities: npt.NDArray[np.int32], num_threads: int = 1
+    ) -> npt.NDArray[Real]:
         """Geometric size measure of cell entities.
 
         Args:
@@ -747,11 +762,14 @@ class Mesh(typing.Generic[Real]):
                 size measure of.
             entities: Indices of entities of dimension ``dim`` to
                 compute size measure of.
+            num_threads: Number of threads to use. Must be >= 1.
 
         Returns:
             Size measure for each requested entity.
         """
-        return _cpp.mesh.h(self._cpp_object, dim, entities)  # type: ignore[return-value]
+        return _cpp.mesh.h(  # type: ignore[return-value]
+            self._cpp_object, entities, dim, num_threads
+        )
 
     @property
     def topology(self) -> Topology:
@@ -1023,7 +1041,7 @@ def compute_incident_entities(
 
 
 def compute_midpoints(
-    msh: Mesh[Real], dim: int, entities: npt.NDArray[np.int32]
+    msh: Mesh[Real], dim: int, entities: npt.NDArray[np.int32], num_threads: int = 1
 ) -> npt.NDArray[Real]:
     """Compute the midpoints of a set of mesh entities.
 
@@ -1031,11 +1049,14 @@ def compute_midpoints(
         msh: The mesh.
         dim: Topological dimension of the mesh entities to consider.
         entities: Indices of entities in ``mesh`` to consider.
+        num_threads: Number of threads to use. Must be >= 1.
 
     Returns:
         Midpoints of the entities, shape ``(num_entities, 3)``.
     """
-    return _cpp.mesh.compute_midpoints(msh._cpp_object, dim, entities)  # type: ignore[return-value]
+    return _cpp.mesh.compute_midpoints(  # type: ignore[return-value]
+        msh._cpp_object, dim, entities, num_threads
+    )
 
 
 def locate_entities(msh: Mesh, dim: int, marker: Callable) -> np.ndarray:
@@ -1875,7 +1896,11 @@ def create_unit_cube(
 
 
 def entities_to_geometry(
-    msh: Mesh, dim: int, entities: npt.NDArray[np.int32], permute: bool = False
+    msh: Mesh,
+    dim: int,
+    entities: npt.NDArray[np.int32],
+    permute: bool = False,
+    num_threads: int = 1,
 ) -> npt.NDArray[np.int32]:
     """Geometric DOFs associated with the closure of given mesh entities.
 
@@ -1886,26 +1911,92 @@ def entities_to_geometry(
         permute: Permute the DOFs such that they are consistent with the
             orientation of `dim`-dimensional mesh entities. This
             requires `create_cell_permutations` to be called first.
+        num_threads: Number of threads to use. Must be >= 1.
 
     Returns:
         The geometric DOFs associated with the closure of the entities
         in `entities`.
     """
-    return _cpp.mesh.entities_to_geometry(msh._cpp_object, dim, entities, permute)
+    return _cpp.mesh.entities_to_geometry(msh._cpp_object, dim, entities, permute, num_threads)
 
 
-def cell_normals(msh: Mesh[Real], dim: int, entities: npt.NDArray[np.int32]) -> npt.NDArray[Real]:
+def cell_normals(
+    msh: Mesh[Real], dim: int, entities: npt.NDArray[np.int32], num_threads: int = 1
+) -> npt.NDArray[Real]:
     """Compute the normal to a set of mesh entities.
 
     Args:
         msh: The mesh.
         dim: Topological dimension of the entities.
         entities: Entity indices (local to the process).
+        num_threads: Number of threads to use. Must be >= 1.
 
     Returns:
         Normal vectors, ``shape=(len(entities), 3)``.
     """
-    return _cpp.mesh.cell_normals(msh._cpp_object, dim, entities)  # type: ignore[return-value]
+    return _cpp.mesh.cell_normals(  # type: ignore[return-value]
+        msh._cpp_object, dim, entities, num_threads
+    )
+
+
+def compute_cell_orientations(topology: Topology) -> npt.NDArray[np.int8]:
+    """Compute a consistent orientation of the cells of a surface mesh.
+
+    The normal of a cell on a surface, e.g. :class:`ufl.CellNormal`,
+    follows the order of its vertices, so neighbouring cells may point
+    to opposite sides. This returns, for each cell, the sign that makes
+    them agree.
+
+    Cells connected through shared edges form a surface; cells meeting
+    only at a vertex are not connected. Each surface is oriented by its
+    cell with the lowest global index (which gets ``1``), so the
+    orientation is partition dependent.
+
+    A consistent normal, e.g. for the surface curl
+    ``rot(w) = dot(n, curl(w))`` of a vector field ``w``, is then
+
+    .. code-block:: python
+
+        o = compute_cell_orientations(msh.topology)
+        Q = dolfinx.fem.functionspace(msh, ("DG", 0))
+        o_h = dolfinx.fem.Function(Q)
+        o_h.x.array[Q.dofmap.list[:, 0]] = o
+        n = o_h * ufl.CellNormal(msh)
+
+    Warning:
+        The values are in local cell order. The degrees-of-freedom of a
+        piecewise constant space are not guaranteed to follow that
+        order, as the dofmap may be reordered. Assign the values
+        through its dofmap, as above, rather than with
+        ``o_h.x.array[:] = o``.
+
+    Note:
+        Collective. Creates the edges, the cell-to-edge connectivity and
+        the edge permutations if not already created.
+
+    Args:
+        topology: Topology of a mesh of triangles or quadrilaterals.
+
+    Returns:
+        For each owned and ghost cell, in local cell order, ``1`` if its
+        vertex order agrees with the orientation of its surface and
+        ``-1`` otherwise.
+
+    Raises:
+        ValueError: If the topological dimension is not 2.
+        RuntimeError: If the surface cannot be oriented, e.g. a Möbius
+            strip, or an edge is shared by more than two cells.
+    """
+    # Checked before creating connectivities, which would be wasted or
+    # fail on a mesh that is not a surface. C++ raises the same error.
+    if topology.dim != 2:
+        raise ValueError(
+            "Cell orientations need a surface mesh (topological dimension 2), "
+            f"not dimension {topology.dim}."
+        )
+    topology.create_connectivity(2, 1)
+    topology.create_entity_permutations(1)
+    return _cpp.mesh.compute_cell_orientations(topology._cpp_object)
 
 
 def exterior_facet_indices(topology: Topology) -> npt.NDArray[np.int32]:

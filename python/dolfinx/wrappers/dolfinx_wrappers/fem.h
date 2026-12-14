@@ -13,6 +13,7 @@
 #include "numpy_dtype.h"
 #include <array>
 #include <cstdint>
+#include <dolfinx/common/types.h>
 #include <dolfinx/fem/Constant.h>
 #include <dolfinx/fem/CoordinateElement.h>
 #include <dolfinx/fem/DirichletBC.h>
@@ -66,7 +67,7 @@ namespace dolfinx_wrappers
 {
 
 namespace nb = nanobind;
-namespace md = MDSPAN_IMPL_STANDARD_NAMESPACE;
+namespace md = dolfinx::md;
 
 // Copy a container of pointers to a
 // std::vector<std::reference_wrapper<T>>
@@ -827,6 +828,8 @@ void declare_objects(nb::module_& m, std::string type)
              auto [X, shape] = self.X();
              return dolfinx_wrappers::as_nbarray(std::move(X), shape);
            })
+      .def_prop_ro("entity_dim", &dolfinx::fem::Expression<T, U>::entity_dim)
+      .def_prop_ro("num_points", &dolfinx::fem::Expression<T, U>::num_points)
       .def_prop_ro("dtype", [](const dolfinx::fem::Expression<T, U>&)
                    { return dolfinx_wrappers::numpy_dtype_v<T>; })
       .def_prop_ro("value_size", &dolfinx::fem::Expression<T, U>::value_size)

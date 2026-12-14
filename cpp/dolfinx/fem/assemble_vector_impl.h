@@ -14,7 +14,7 @@
 #include "traits.h"
 #include <algorithm>
 #include <array>
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <concepts>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
@@ -188,7 +188,7 @@ template <typename V, MDSpan2Int32 XD, std::floating_point U,
 void assemble_entities_vector(
     V&& b, GeometryPack<XD, U> geometry,
     md::mdspan<const std::int32_t,
-               std::extents<std::size_t, md::dynamic_extent, 2>>
+               md::extents<std::size_t, md::dynamic_extent, 2>>
         entities,
     const FormArgumentEntities<T> auto& arg0, const FEkernel<T, U> auto& kernel,
     std::span<const T> constants,
@@ -285,7 +285,7 @@ template <typename V, MDSpan2Int32 XD, std::floating_point U,
 void assemble_interior_facets_vector(
     V&& b, GeometryPack<XD, U> geometry,
     md::mdspan<const std::int32_t,
-               std::extents<std::size_t, md::dynamic_extent, 2, 2>>
+               md::extents<std::size_t, md::dynamic_extent, 2, 2>>
         facets,
     const FormArgumentFacets<T> auto& arg0, const FEkernel<T, U> auto& kernel,
     std::span<const T> constants,
@@ -538,9 +538,11 @@ void assemble_vector(
     md::mdspan<const std::uint8_t, md::dextents<std::size_t, 2>> facet_perms;
     if (L.needs_facet_permutations())
     {
-      facet_perms = impl::entity_permutations(
-          *mesh->topology_mutable(), IntegralType::interior_facet,
-          mesh->topology()->cell_types()[0]);
+      facet_perms = mesh::entity_permutations(
+          *mesh->topology_mutable(),
+          integral_entity_dim(IntegralType::interior_facet,
+                              mesh->topology()->dim()),
+          0);
     }
 
     using mdspanx2_t
@@ -594,8 +596,9 @@ void assemble_vector(
       md::mdspan<const std::uint8_t, md::dextents<std::size_t, 2>> perms;
       if (L.needs_facet_permutations())
       {
-        perms = impl::entity_permutations(*mesh->topology_mutable(), itg_type,
-                                          mesh->topology()->cell_types()[0]);
+        perms = mesh::entity_permutations(
+            *mesh->topology_mutable(),
+            integral_entity_dim(itg_type, mesh->topology()->dim()), 0);
       }
 
       for (int i = 0; i < num_itg; ++i)

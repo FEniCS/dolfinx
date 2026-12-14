@@ -23,71 +23,23 @@ Documentation can be viewed [here](https://docs.fenicsproject.org).
 
 ## Installation
 
-### From source
-
-For detailed instructions and a list of dependencies, see
-[here](https://docs.fenicsproject.org/dolfinx/main/python/installation).
-
-#### C++ core
-
-To build and install the C++ core, in the `cpp/` directory, run:
-
-```shell
-mkdir build
-cd build
-cmake ..
-make install
-```
-
-#### Python interface
-
-To install the Python interface, first install the C++ core, and then in
-the `python/` directory run:
-
-```shell
-pip install --group pyproject.toml:build
-pip install --check-build-dependencies --no-build-isolation .
-```
-
-### Spack
-
-To build the most recent release using
-[Spack](https://spack.readthedocs.io/) (assuming a bash-compatible
-shell):
-
-```shell
-git clone https://github.com/spack/spack.git
-. ./spack/share/spack/setup-env.sh
-spack env create fenicsx-env
-spack env activate fenicsx-env
-spack install --add py-fenics-dolfinx+petsc4py+slepc4py
-```
-
-Spack is the recommended approach for HPC systems.
-
-Although Spack already contains FEniCS Project packages, we also maintain a
-separate [overlay package repository](https://github.com/FEniCS/spack-fenics)
-which may contain bug fixes and package specs for newer releases of the FEniCS
-Project components, particularly after a recent release.
-
-```shell
-spack repo add https://github.com/fenics/spack-fenics
-spack repo ls # shows fenics above builtin
-```
-
-### Binary packages
+DOLFINx can be installed from [binary packages](#binary-packages) or
+[source](#from-source).
 
 **Recommendations**
 
-- macOS: [conda](#conda).
-- Linux: [apt](#ubuntu-packages)
-  ([Ubuntu](#ubuntu-packages)/[Debian](#debian-packages)),
-  [docker](#docker-images) or [conda](#conda). See also [Spack](#spack).
-- Windows: [docker](#docker-images), or install
-  [WSL2](https://docs.microsoft.com/en-us/windows/wsl/install) and use
-  [Ubuntu](#ubuntu-packages). [conda](#conda) packages in beta testing.
+- Most users: [conda](#conda) or [pip (beta)](#pip-beta) on Linux,
+  macOS and Windows. *pip does not include PETSc yet*, and conda does
+  not include PETSc on Windows.
+- With PETSc: [conda](#conda) (Linux and macOS),
+  [Ubuntu](#ubuntu-packages)/[Debian](#debian-packages) packages or
+  [Docker](#docker-images). On Windows, install
+  [WSL2](https://learn.microsoft.com/en-us/windows/wsl/install) and use
+  [Ubuntu](#ubuntu-packages).
 - High performance computers: [Spack](#spack) or
   [from source](#from-source), both using system-provided MPI.
+
+### Binary packages
 
 #### conda
 
@@ -101,9 +53,8 @@ conda install -c conda-forge fenics-dolfinx mpich pyvista # Linux and macOS
 conda install -c conda-forge fenics-dolfinx pyvista pyamg # Windows
 ```
 
-*Windows only*: Windows conda packages are currently in beta testing. PETSc
-and petsc4py are not available on Windows. Because FEniCS uses just-in-time
-compilation it necessary to install
+*Windows only*: PETSc and petsc4py are not available on Windows. Because
+FEniCS uses just-in-time compilation it is necessary to install
 [Microsoft Visual Studio](https://visualstudio.microsoft.com/downloads/).
 
 conda is distributed with [Anaconda](https://www.anaconda.com/) and
@@ -182,6 +133,115 @@ docker run -ti dolfinx/dev-env:current
 The Docker images support arm64 and amd64 architectures. For a full list
 of tags, including versioned images, see
 <https://hub.docker.com/u/dolfinx>
+
+#### pip (beta)
+
+Activate a Python 3.12+ [virtual environment](https://docs.python.org/3/library/venv.html), then install the stable release for your platform.
+
+**Linux** (x86_64 or aarch64, glibc 2.34+)
+
+```shell
+python -m pip install --find-links https://test.pypi.org/simple/fenics-dolfinx/ fenics-dolfinx mpich
+```
+
+**macOS 15+** (Apple silicon, Xcode Command Line Tools)
+
+```shell
+python -m pip install --find-links https://test.pypi.org/simple/fenics-dolfinx/ fenics-dolfinx openmpi
+```
+
+**Windows** (x86_64, PowerShell)
+
+If you need Python or the Visual Studio C++ Build Tools, install them with
+WinGet. The C++ tools are needed to compile forms at runtime.
+
+```powershell
+winget install -e --id Python.Python.3.13
+winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+```
+
+Open a new PowerShell window, then create and activate the environment:
+
+```powershell
+py -3 -m venv fenicsx-env
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned -Force
+.\fenicsx-env\Scripts\Activate.ps1
+python -m pip install --find-links https://test.pypi.org/simple/fenics-dolfinx/ fenics-dolfinx impi-rt
+# Set the MPI path each time you activate the environment.
+$env:Path = "$env:VIRTUAL_ENV\Library\bin;$env:Path"
+```
+
+**Development builds.** Follow the setup above for your platform, then install a wheel built from `main`:
+
+Linux
+
+```shell
+python -m pip install --pre --extra-index-url https://test.pypi.org/simple/ fenics-dolfinx mpich
+```
+
+macOS
+
+```shell
+python -m pip install --pre --extra-index-url https://test.pypi.org/simple/ fenics-dolfinx openmpi
+```
+
+Windows
+
+```powershell
+python -m pip install --pre --extra-index-url https://test.pypi.org/simple/ fenics-dolfinx impi-rt
+```
+
+### From source
+
+For detailed instructions and a list of dependencies, see
+[here](https://docs.fenicsproject.org/dolfinx/main/python/installation).
+
+#### C++ core
+
+To build and install the C++ core, in the `cpp/` directory, run:
+
+```shell
+mkdir build
+cd build
+cmake ..
+make install
+```
+
+#### Python interface
+
+To install the Python interface, first install the C++ core, and then in
+the `python/` directory run:
+
+```shell
+pip install --group pyproject.toml:build
+pip install --check-build-dependencies --no-build-isolation .
+```
+
+### Spack
+
+To build the most recent release using
+[Spack](https://spack.readthedocs.io/) (assuming a bash-compatible
+shell):
+
+```shell
+git clone https://github.com/spack/spack.git
+. ./spack/share/spack/setup-env.sh
+spack env create fenicsx-env
+spack env activate fenicsx-env
+spack install --add py-fenics-dolfinx+petsc4py+slepc4py
+```
+
+Spack is the recommended approach for HPC systems.
+
+Although Spack already contains FEniCS Project packages, we also maintain a
+separate [overlay package repository](https://github.com/FEniCS/spack-fenics)
+which may contain bug fixes and package specs for newer releases of the FEniCS
+Project components, particularly after a recent release.
+
+```shell
+spack repo add https://github.com/fenics/spack-fenics
+spack repo ls # shows fenics above builtin
+```
 
 ## Contributing
 

@@ -11,7 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <basix/element-families.h>
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <cmath>
 #include <concepts>
 #include <cstdint>
@@ -40,6 +40,8 @@ class CoordinateElement
 public:
   /// @brief Create a coordinate element from a Basix element.
   /// @param[in] element Basix finite element
+  /// @throws std::invalid_argument if the DOFs of `element` are not
+  /// unit-weight point evaluations (identity interpolation matrix).
   explicit CoordinateElement(
       std::shared_ptr<const basix::FiniteElement<T>> element);
 
