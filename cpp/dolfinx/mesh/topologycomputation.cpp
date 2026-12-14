@@ -201,40 +201,6 @@ void orient_simplex_entities(std::span<const std::span<std::int32_t>> keys,
   }
 }
 
-/// @brief Create an adjacency list from array of pairs, where the first
-/// value in the pair is the node and the second value is the edge.
-///
-/// @param[in] data List of pairs.
-/// @param[in] size Number of edges in the graph. For example, this can
-/// be used to build an adjacency list that includes 'owned' nodes only.
-/// @pre The `data` array must be sorted.
-template <typename U>
-graph::AdjacencyList<int> create_adj_list(U& data, std::int32_t size)
-{
-  auto [unique_end, range_end] = std::ranges::unique(data);
-  data.erase(unique_end, range_end);
-
-  std::vector<int> array;
-  array.reserve(data.size());
-  std::ranges::transform(data, std::back_inserter(array),
-                         [](auto x) { return x.second; });
-
-  std::vector<std::int32_t> offsets{0};
-  offsets.reserve(size + 1);
-  auto it = data.begin();
-  for (std::int32_t e = 0; e < size; ++e)
-  {
-    auto it1
-        = std::find_if(it, data.end(), [e](auto x) { return x.first != e; });
-    offsets.push_back(offsets.back() + std::ranges::distance(it, it1));
-    it = it1;
-  }
-
-  return graph::AdjacencyList(std::move(array), std::move(offsets));
-}
-
-//-----------------------------------------------------------------------------
-
 /// @brief Get the ownership of an entity shared over several processes.
 ///
 /// @param processes Set of sharing processes.
@@ -544,9 +510,12 @@ get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
     }
   }
 
+  // Sharing ranks of each shared entity, consecutive by entity
   std::ranges::sort(shared_entities_data);
-  const graph::AdjacencyList<int> shared_entities
-      = create_adj_list(shared_entities_data, entity_count);
+  {
+    auto [unique_end, range_end] = std::ranges::unique(shared_entities_data);
+    shared_entities_data.erase(unique_end, range_end);
+  }
 
   timer_li_ex.stop();
   timer_li_ex.flush();
@@ -555,52 +524,85 @@ get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
   // Determine ownership of shared entities
   common::Timer timer_li_own("Entity local indexing: ownership");
 
-  std::vector<std::int32_t> local_index(entity_count, -1);
-  std::vector<std::int32_t> interprocess_entities;
-  std::int32_t num_local;
+  // Number owned entities first, then the others, each in entity
+  // order. Each range marks and counts its owned entities, then numbers
+  // its entities from the counts of the ranges before it.
+  std::vector<std::int32_t> local_index(entity_count);
+  const int num_ranges = common::num_sub_ranges(entity_count, num_threads);
+  std::vector<std::int32_t> owned_offsets(num_ranges + 1, 0);
+  std::vector<std::vector<std::int32_t>> interprocess_t(num_ranges);
   {
-    // Index non-ghost entities
-    std::int32_t c = 0;
-    // The candidate rows are in entity index order, as is this loop.
+    // Candidate rows are [vglobal..., id], in entity (id) order
     const std::size_t width = num_vertices_per_e + 1;
-    std::span<const std::int64_t> candidates(entity_to_local_idx);
-    for (int i = 0; i < entity_count; ++i)
-    {
-      // Definitely ghost
-      if (ghost_status[i] == 1)
-        continue;
-
-      if (auto shared_ranks = shared_entities.links(i); shared_ranks.empty())
-      {
-        // Definitely local, unshared
-        local_index[i] = c++;
-      }
-      else
-      {
-        // Shared with another process
-        interprocess_entities.push_back(i);
-        while (candidates[width - 1] < i)
-          candidates = candidates.subspan(width);
-        assert(candidates[width - 1] == i);
-        int owner_rank
-            = get_ownership(shared_ranks, candidates.first(width - 1));
-        if (owner_rank == mpi_rank)
+    const std::size_t num_candidates = entity_to_local_idx.size() / width;
+    common::for_each_range(
+        entity_count, num_threads,
+        [&shared_entities_data, &entity_to_local_idx, width, num_candidates,
+         ghost_status, mpi_rank, &local_index, &owned_offsets,
+         &interprocess_t](int t, std::int32_t e0, std::int32_t e1)
         {
-          // Take ownership
-          local_index[i] = c++;
-        }
-      }
-    }
-    num_local = c;
+          auto shared = std::ranges::lower_bound(
+              shared_entities_data, e0, std::less<>(),
+              [](const std::pair<std::int32_t, int>& p) { return p.first; });
+          std::size_t row = *std::ranges::partition_point(
+              std::views::iota(std::size_t(0), num_candidates),
+              [&entity_to_local_idx, width, e0](std::size_t r)
+              { return entity_to_local_idx[r * width + width - 1] < e0; });
 
-    std::ranges::transform(local_index, local_index.begin(), [&c](auto index)
-                           { return index == -1 ? c++ : index; });
-    assert(c == entity_count);
+          std::vector<int> ranks;
+          std::int32_t num_owned = 0;
+          for (std::int32_t e = e0; e < e1; ++e)
+          {
+            bool owned = ghost_status[e] != 1;
+            if (shared != shared_entities_data.end() and shared->first == e)
+            {
+              ranks.clear();
+              for (;
+                   shared != shared_entities_data.end() and shared->first == e;
+                   ++shared)
+              {
+                ranks.push_back(shared->second);
+              }
 
-    // Convert interprocess entities to local_index
-    std::ranges::transform(interprocess_entities, interprocess_entities.begin(),
-                           [&local_index](auto i) { return local_index[i]; });
+              if (owned)
+              {
+                interprocess_t[t].push_back(e);
+                while (entity_to_local_idx[row * width + width - 1] < e)
+                  ++row;
+                assert(entity_to_local_idx[row * width + width - 1] == e);
+                owned
+                    = get_ownership(ranks, std::span(entity_to_local_idx.data()
+                                                         + row * width,
+                                                     width - 1))
+                      == mpi_rank;
+              }
+            }
+            local_index[e] = owned;
+            num_owned += owned;
+          }
+          owned_offsets[t + 1] = num_owned;
+        });
   }
+  std::partial_sum(owned_offsets.begin(), owned_offsets.end(),
+                   owned_offsets.begin());
+  const std::int32_t num_local = owned_offsets.back();
+
+  common::for_each_range(entity_count, num_threads,
+                         [&local_index, &owned_offsets,
+                          num_local](int t, std::int32_t e0, std::int32_t e1)
+                         {
+                           std::int32_t owned = owned_offsets[t];
+                           std::int32_t other = num_local + e0 - owned;
+                           for (std::int32_t e = e0; e < e1; ++e)
+                             local_index[e]
+                                 = local_index[e] ? owned++ : other++;
+                         });
+
+  std::vector<std::int32_t> interprocess_entities
+      = common::concatenate(std::move(interprocess_t));
+  std::ranges::transform(interprocess_entities, interprocess_entities.begin(),
+                         [&local_index](std::int32_t e)
+                         { return local_index[e]; });
 
   timer_li_own.stop();
   timer_li_own.flush();
