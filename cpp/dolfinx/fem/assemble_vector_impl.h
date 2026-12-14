@@ -61,7 +61,7 @@ using mdspan2_t = md::mdspan<const std::int32_t, md::dextents<std::size_t, 2>>;
 /// @param[in] kernel Kernel function to execute over each cell.
 /// @param[in] constants Constant coefficient data in the kernel.
 /// @param[in] coeffs Coefficient data in the kernel. It has shape
-/// `(cells.size(), num_cell_coeffs)`. `coeffs(i, j)` is the `j`th
+/// `(cells.size(), num_cell_coeffs)`. `coeffs[i, j]` is the `j`th
 /// coefficient for cell `i`.
 /// @param[in] be_b Buffer for local element vector. Size must be
 /// exactly `bs * arg0.dofmap.map.extent(1)`.

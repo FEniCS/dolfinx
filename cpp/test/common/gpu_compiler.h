@@ -24,6 +24,6 @@ struct GpuCompilerResults
 /// HIP).
 /// @param[in] comm MPI communicator.
 /// @return Outcome of each check, or nothing if the GPU compiler did
-/// not compile the checks (nvcc, see gpu_compiler.cu).
+/// not compile the checks (nvcc <= 13.5, see gpu_compiler.cu).
 std::optional<GpuCompilerResults> gpu_compiler_host_code(MPI_Comm comm);
 } // namespace dolfinx_test

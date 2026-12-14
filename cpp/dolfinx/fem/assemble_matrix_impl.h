@@ -70,7 +70,7 @@ bool has_bc(auto& dofs, auto& bc, auto bs)
 /// @param kernel Kernel function to execute over each cell.
 /// @param constants Constant data.
 /// @param[in] coeffs Coefficient data in the kernel. It has shape
-/// `(cells.size(), num_cell_coeffs)`. `coeffs(i, j)` is the `j`th
+/// `(cells.size(), num_cell_coeffs)`. `coeffs[i, j]` is the `j`th
 /// coefficient for cell `i`.
 /// @param Ab Buffer for local element matrix. Size must be at least
 /// `(bs0 * num_dofs0) * (bs1 * num_dofs1)`, where `bs0 * num_dofs0` is
