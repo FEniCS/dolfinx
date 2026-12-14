@@ -172,6 +172,9 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
   logger().debug("Max. vertices per facet={}", max_vertices_per_facet);
   const std::int32_t buffer_shape1 = max_vertices_per_facet + 1;
 
+  common::Timer timer_dest(
+      "Compute non-local part of mesh dual graph: destination ranks");
+
   // Build list of dest ranks and count number of items (facets) to send
   // to each dest post office (by neighbourhood rank)
   const std::size_t facet_count = cells.size();
@@ -234,6 +237,8 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
   }
 
   assert(num_items_per_dest.size() == dest.size());
+  timer_dest.stop();
+  timer_dest.flush();
 
   // Determine source ranks
   const std::vector<int> src
@@ -261,6 +266,8 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
   MPI_Wait(&request_cell_offset, MPI_STATUS_IGNORE);
 
   // Pack send buffer
+  common::Timer timer_pack(
+      "Compute non-local part of mesh dual graph: pack facets");
   std::vector<std::int32_t> send_indx_to_pos(send_disp.back());
   std::vector<std::int64_t> send_buffer(buffer_shape1 * send_disp.back(), -1);
   {
@@ -281,6 +288,8 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
       ++send_offsets[neigh_dest];
     }
   }
+  timer_pack.stop();
+  timer_pack.flush();
 
   // Send number of send items to post offices
   std::vector<int> num_items_recv(src.size());
@@ -336,6 +345,10 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
     }
     std::vector<std::int32_t> sort_order
         = sort_by_perm<std::int64_t>(facet_keys, max_vertices_per_facet);
+    timer0.stop();
+    timer0.flush();
+    common::Timer timer_match(
+        "Compute non-local part of mesh dual graph: match received facets");
 
     auto for_each_matched_pair
         = [buffer_shape1, max_vertices_per_facet,
@@ -473,6 +486,9 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
 
   // --- Build global dual graph
 
+  common::Timer timer_build(
+      "Compute non-local part of mesh dual graph: build graph");
+
   // Compute adjacency list offsets
   std::vector<std::int32_t> offsets(local_dual_graph.num_nodes() + 1, 0);
   {
@@ -556,6 +572,8 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
     offsets.back() = write_pos;
     data.resize(write_pos);
   }
+  timer_build.stop();
+  timer_build.flush();
 
   return graph::AdjacencyList(std::move(data), std::move(offsets));
 }
