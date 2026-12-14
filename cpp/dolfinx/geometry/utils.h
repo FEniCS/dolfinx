@@ -23,8 +23,6 @@
 #include <numeric>
 #include <optional>
 #include <span>
-#include <spdlog/spdlog.h>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -89,8 +87,8 @@ std::vector<T> shortest_vector(const mesh::Mesh<T>& mesh, int dim,
           = compute_distance_gjk<T>(points.subspan(3 * e, 3), nodes);
       if (!converged)
       {
-        spdlog::warn("GJK did not converge for entity {}. Using estimate.",
-                     entities[e]);
+        logger().warn("GJK did not converge for entity {}. Using estimate.",
+                      entities[e]);
       }
       shortest_vectors.insert(shortest_vectors.end(), d.begin(), d.end());
     }
@@ -135,8 +133,8 @@ std::vector<T> shortest_vector(const mesh::Mesh<T>& mesh, int dim,
           = compute_distance_gjk<T>(points.subspan(3 * e, 3), nodes);
       if (!converged)
       {
-        spdlog::warn("GJK did not converge for entity {}. Using estimate.",
-                     entities[e]);
+        logger().warn("GJK did not converge for entity {}. Using estimate.",
+                      entities[e]);
       }
       shortest_vectors.insert(shortest_vectors.end(), d.begin(), d.end());
     }
@@ -285,8 +283,7 @@ T squared_distance_entity(const mesh::Mesh<T>& mesh, int dim,
   std::span<const T> geom_dofs = geometry.x();
   auto x_dofmap = geometry.dofmaps().front();
 
-  std::array<T, 3> d;
-  bool converged = false;
+  std::size_t num_nodes = 0;
   if (dim == tdim)
   {
     assert(entity >= 0);
@@ -298,9 +295,7 @@ T squared_distance_entity(const mesh::Mesh<T>& mesh, int dim,
       for (std::size_t j = 0; j < 3; ++j)
         scratch.nodes[3 * i + j] = geom_dofs[pos + j];
     }
-
-    std::tie(d, converged) = compute_distance_gjk<T>(
-        point, std::span<const T>(scratch.nodes.data(), 3 * dofs.size()));
+    num_nodes = dofs.size();
   }
   else
   {
@@ -333,14 +328,14 @@ T squared_distance_entity(const mesh::Mesh<T>& mesh, int dim,
       for (std::size_t j = 0; j < 3; ++j)
         scratch.nodes[3 * i + j] = geom_dofs[pos + j];
     }
-
-    std::tie(d, converged) = compute_distance_gjk<T>(
-        point,
-        std::span<const T>(scratch.nodes.data(), 3 * entity_dofs.size()));
+    num_nodes = entity_dofs.size();
   }
 
+  auto [d, converged] = compute_distance_gjk<T>(
+      point, std::span<const T>(scratch.nodes).first(3 * num_nodes));
   if (!converged)
-    spdlog::warn("GJK did not converge for entity {}. Using estimate.", entity);
+    logger().warn("GJK did not converge for entity {}. Using estimate.",
+                  entity);
   return d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
 }
 
@@ -674,11 +669,11 @@ compute_first_colliding_cell(const mesh::Mesh<T>& mesh,
     // d2 < tol still proves a collision
     if (d2 < tol)
       return cell;
-    else if (!converged)
+    if (!converged)
     {
-      spdlog::warn("GJK did not converge for cell {}. Treating as not "
-                   "colliding.",
-                   cell);
+      logger().warn("GJK did not converge for cell {}. Treating as not "
+                    "colliding.",
+                    cell);
     }
   }
 
@@ -1058,8 +1053,8 @@ determine_point_ownership(const mesh::Mesh<T>& mesh,
               std::span<const T>(coordinate_dofs.data(), 3 * dofs.size()));
           if (!converged)
           {
-            spdlog::warn("GJK did not converge for cell {}. Using estimate.",
-                         cell);
+            logger().warn("GJK did not converge for cell {}. Using estimate.",
+                          cell);
           }
           if (T current_distance = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
               current_distance < shortest_distance)

@@ -374,6 +374,12 @@ int support(const R& bd, const std::array<std::ranges::range_value_t<R>, 3>& v)
 }
 } // namespace impl_gjk
 
+/// Sized contiguous range of floating point values.
+template <typename R>
+concept FloatingPointRange
+    = std::ranges::contiguous_range<R> and std::ranges::sized_range<R>
+      and std::floating_point<std::ranges::range_value_t<R>>;
+
 /// @brief Compute the distance between two convex bodies `p0` and `q0`, each
 /// defined by a set of points.
 ///
@@ -397,12 +403,9 @@ int support(const R& bd, const std::array<std::ranges::range_value_t<R>, 3>& v)
 /// @tparam P Contiguous range of floating point values, e.g.
 /// `std::vector<T>`, `std::array<T, N>` or `std::span<const T, N>`.
 /// @tparam Q Contiguous range with the same value type as `P`.
-template <typename U, std::ranges::contiguous_range P,
-          std::ranges::contiguous_range Q>
-  requires std::ranges::sized_range<P> and std::ranges::sized_range<Q>
-           and std::floating_point<std::ranges::range_value_t<P>>
-           and std::same_as<std::ranges::range_value_t<P>,
-                            std::ranges::range_value_t<Q>>
+template <typename U, FloatingPointRange P, FloatingPointRange Q>
+  requires std::same_as<std::ranges::range_value_t<P>,
+                        std::ranges::range_value_t<Q>>
 std::pair<std::array<std::ranges::range_value_t<P>, 3>, bool>
 compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
 {
@@ -412,12 +415,23 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
   if (max_iterations <= 0)
     throw std::invalid_argument("max_iterations must be >= 1.");
 
+  // std::abs/std::sqrt for built-in types, otherwise found by ADL
+  using std::abs;
+  using std::sqrt;
+
+  // Relative convergence tolerance, and rounding level relative to the
+  // coordinate magnitude. All tolerances are scale-relative.
   const U eps = 1000 * std::numeric_limits<U>::epsilon();
+  const U eps_round = 10 * std::numeric_limits<U>::epsilon();
 
   // Initialize distance vector x_k
   std::array<U, 3> x_k = {static_cast<U>(p0[0]) - static_cast<U>(q0[0]),
                           static_cast<U>(p0[1]) - static_cast<U>(q0[1]),
                           static_cast<U>(p0[2]) - static_cast<U>(q0[2])};
+
+  // Largest coordinate magnitude of the support points (Minkowski
+  // difference) found so far
+  U s_max = std::max({abs(x_k[0]), abs(x_k[1]), abs(x_k[2])});
   // Initialize simplex
   std::array<U, 12> s = {0}; // Max simplex is a tetrahedron
   s[0] = x_k[0];
@@ -431,26 +445,23 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
   for (k = 0; k < max_iterations; ++k)
   {
 
-    // Compute the squared norm of current iterate to normalize support search
+    // Compute the norm of current iterate to normalize support search
     // in original precision
     const U x_norm2 = impl_gjk::dot3(x_k, x_k);
+    const U x_norm = sqrt(x_norm2);
     std::array<U, 3> x_k_normalized = x_k;
-    if (x_norm2 > eps * eps)
+    if (x_norm > 0)
     {
-      // std::sqrt for built-in types, otherwise found by ADL
-      using std::sqrt;
-      U inv_norm = U(1.0) / sqrt(x_norm2);
+      U inv_norm = U(1.0) / x_norm;
       x_k_normalized[0] *= inv_norm;
       x_k_normalized[1] *= inv_norm;
       x_k_normalized[2] *= inv_norm;
     }
     // Compute support point in original precision
-    std::array<T, 3> dir_p = {static_cast<T>(-x_k_normalized[0]),
-                              static_cast<T>(-x_k_normalized[1]),
-                              static_cast<T>(-x_k_normalized[2])};
     std::array<T, 3> dir_q
         = {static_cast<T>(x_k_normalized[0]), static_cast<T>(x_k_normalized[1]),
            static_cast<T>(x_k_normalized[2])};
+    std::array<T, 3> dir_p = {-dir_q[0], -dir_q[1], -dir_q[2]};
     int ip = impl_gjk::support(p0, dir_p);
     int iq = impl_gjk::support(q0, dir_q);
 
@@ -472,9 +483,12 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
     if (m != simplex_size)
       break;
 
-    // 1st exit condition: (x_k - s_k).x_k = 0
+    s_max = std::max({s_max, abs(s_k[0]), abs(s_k[1]), abs(s_k[2])});
+
+    // 1st exit condition: (x_k - s_k).x_k = 0, relative to |x_k|^2, or
+    // at the rounding level of (x_k - s_k).x_k
     const U xs_diff = x_norm2 - impl_gjk::dot3(x_k, s_k);
-    if (xs_diff < (eps * x_norm2) or xs_diff < eps)
+    if (xs_diff <= eps * x_norm2 or xs_diff <= eps_round * x_norm * s_max)
       break;
 
     SPDLOG_DEBUG("GJK: xs_diff={}/{}", static_cast<double>(xs_diff),
@@ -534,8 +548,9 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
     if (x_norm2 <= x_next_norm2)
       break;
 
-    // 3rd exit condition - intersecting or touching
-    if (x_next_norm2 < eps * eps)
+    // 3rd exit condition - intersecting or touching: |x_k| at the
+    // rounding level of the coordinates
+    if (x_next_norm2 <= (eps_round * s_max) * (eps_round * s_max))
       break;
   }
 
@@ -567,13 +582,9 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
 /// @return For each body in `p_j`, the shortest distance vector to body
 /// 2 (`shape=(num_bodies, 3)`, row-major), and a flag per body that is
 /// 1 if GJK converged and 0 otherwise (see compute_distance_gjk).
-template <typename U, std::ranges::random_access_range B,
-          std::ranges::contiguous_range Q>
+template <typename U, std::ranges::random_access_range B, FloatingPointRange Q>
   requires std::ranges::sized_range<B>
-           and std::ranges::contiguous_range<std::ranges::range_value_t<B>>
-           and std::ranges::sized_range<std::ranges::range_value_t<B>>
-           and std::ranges::sized_range<Q>
-           and std::floating_point<std::ranges::range_value_t<Q>>
+           and FloatingPointRange<std::ranges::range_value_t<B>>
            and std::same_as<
                std::ranges::range_value_t<std::ranges::range_value_t<B>>,
                std::ranges::range_value_t<Q>>

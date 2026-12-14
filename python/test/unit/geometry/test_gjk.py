@@ -102,6 +102,17 @@ def test_tetra_distance_3d(delta) -> None:
     assert np.isclose(distance, actual_distance, atol=1e-15)
 
 
+@pytest.mark.parametrize("scale", [1e3, 1.0, 1e-3, 1e-6])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_tetra_distance_scale_invariant(scale, dtype) -> None:
+    """GJK tolerances are relative to the size of the bodies."""
+    tetra = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], dtype=dtype)
+    p = (scale * tetra).astype(dtype)
+    q = (scale * (tetra + 2)).astype(dtype)
+    distance = np.linalg.norm(gjk(p, q))
+    assert np.isclose(distance, scale * 5 / np.sqrt(3), rtol=10 * np.finfo(dtype).eps, atol=0)
+
+
 @pytest.mark.parametrize("delta", [(-1) ** i * np.sqrt(2) * 0.1 ** (3 * i) for i in range(6)])
 def test_tetra_collision_3d(delta) -> None:
     tetra_1 = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], dtype=np.float64)
@@ -286,7 +297,7 @@ def test_not_converged(dtype) -> None:
     assert not converged
     assert np.linalg.norm(d) >= np.linalg.norm(d_ref)
 
-    distances, converged = compute_distances_gjk([p, p], q, 2, max_iterations=1)
+    _, converged = compute_distances_gjk([p, p], q, 2, max_iterations=1)
     assert converged.dtype == np.bool_
     assert converged.shape == (2,)
     assert not converged.any()
