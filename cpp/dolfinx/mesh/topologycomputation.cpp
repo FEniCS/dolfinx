@@ -671,18 +671,16 @@ get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
 }
 //-----------------------------------------------------------------------------
 
-/// @brief Label the entity instances at positions `[p0, p1)` of
-/// `sort_order`, numbering the entities that start there from zero.
+/// @brief Label the entities whose instances start at positions
+/// `[p0, p1)` of `sort_order`, numbering them from zero.
 ///
 /// Instances of one entity share a key and are therefore consecutive
-/// in `sort_order`. A run of instances that begins before `p0` is
-/// labelled -1, one less than the first entity labelled here, so that
-/// the shift pass below maps it onto the label the preceding range
-/// gave the same run.
+/// in `sort_order`. Only runs of instances that start in `[p0, p1)` are
+/// labelled (see dolfinx::for_each_run), so consecutive ranges label
+/// disjoint positions.
 ///
 /// This code is thread-safe. `sort_order` is a permutation, so a call
-/// writes only the `entity_index` entries its own range of
-/// `sort_order` points at.
+/// writes only the `entity_index` entries its own runs point at.
 ///
 /// @param[in] sort_order Entity instances, ordered by vertex key.
 /// @param[in] p0 First position in `sort_order` to label.
@@ -690,46 +688,27 @@ get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
 /// @param[in] keys Sorted vertex key of each instance, stored
 /// column-major (one span per vertex).
 /// @param[out] entity_index Entity label of each instance.
-/// @return First instance of each entity labelled, in label order.
-std::vector<std::int32_t>
+/// @return First instance of each entity labelled, in label order, and
+/// the positions `[begin, end)` of `sort_order` labelled.
+std::pair<std::vector<std::int32_t>, std::array<std::size_t, 2>>
 label_entities(std::span<const std::int32_t> sort_order, std::size_t p0,
                std::size_t p1, std::span<const std::span<std::int32_t>> keys,
                std::span<std::int32_t> entity_index)
 {
   std::vector<std::int32_t> first_instance;
+  const std::array<std::size_t, 2> labelled = dolfinx::for_each_run(
+      sort_order, p0, p1, [keys](std::int32_t a, std::int32_t b)
+      { return dolfinx::rows_equal(keys, a, b); },
+      [sort_order, entity_index, &first_instance](std::size_t first,
+                                                  std::size_t last)
+      {
+        const std::int32_t label = first_instance.size();
+        first_instance.push_back(sort_order[first]);
+        for (std::size_t p = first; p < last; ++p)
+          entity_index[sort_order[p]] = label;
+      });
 
-  auto same_key = [keys](std::int32_t i0, std::int32_t i1)
-  {
-    for (std::span<const std::int32_t> key : keys)
-    {
-      if (key[i0] != key[i1])
-        return false;
-    }
-    return true;
-  };
-
-  std::size_t p = p0;
-
-  // A run that started before p0 is labelled -1, and its
-  // first instance left to the range that started it
-  if (p0 > 0 and p0 < p1 and same_key(sort_order[p0 - 1], sort_order[p0]))
-  {
-    std::int32_t idx0 = sort_order[p];
-    while (p < p1 and same_key(idx0, sort_order[p]))
-      entity_index[sort_order[p++]] = -1;
-  }
-
-  std::int32_t label = -1;
-  while (p < p1)
-  {
-    std::int32_t idx0 = sort_order[p];
-    first_instance.push_back(idx0);
-    ++label;
-    while (p < p1 and same_key(idx0, sort_order[p]))
-      entity_index[sort_order[p++]] = label;
-  }
-
-  return first_instance;
+  return {std::move(first_instance), labelled};
 }
 //-----------------------------------------------------------------------------
 
@@ -923,33 +902,37 @@ compute_entities_by_key_matching(
         "Compute entities by key matching: number entities");
 
     // Sort the list, so that instances of an entity are consecutive
-    const std::vector<std::int32_t> sort_order = dolfinx::sort_by_perm(
-        std::span<const std::span<std::int32_t>>(entity_list_sorted),
-        num_threads);
+    const std::vector<std::int32_t> sort_order
+        = dolfinx::sort_by_perm(entity_list_sorted, num_threads);
 
     // Label uniquely. Each range labels its entities from zero; a
     // second pass adds the counts of the preceding ranges.
+    std::vector<std::array<std::size_t, 2>> labelled_t(num_threads);
     const std::vector<std::int32_t> label_offsets
         = common::for_each_range_offsets(
             sort_order.size(), num_threads,
-            [&sort_order, &entity_list_sorted, entity_index,
-             &first_instance_t](int i, std::size_t p0, std::size_t p1)
+            [&sort_order, &entity_list_sorted, entity_index, &first_instance_t,
+             &labelled_t](int i, std::size_t p0, std::size_t p1)
             {
-              first_instance_t[i] = label_entities(
+              std::tie(first_instance_t[i], labelled_t[i]) = label_entities(
                   sort_order, p0, p1, entity_list_sorted, entity_index);
               return first_instance_t[i].size();
             });
 
     // Range 0 is already numbered from zero, so needs no shift
-    common::for_each_range(sort_order.size(), num_threads,
-                           [&sort_order, &label_offsets,
-                            entity_index](int i, std::size_t p0, std::size_t p1)
+    common::for_each_range(label_offsets.size() - 1, num_threads,
+                           [&sort_order, &label_offsets, &labelled_t,
+                            entity_index](std::size_t i0, std::size_t i1)
                            {
-                             const std::int32_t offset = label_offsets[i];
-                             if (offset == 0)
-                               return;
-                             for (std::size_t p = p0; p < p1; ++p)
-                               entity_index[sort_order[p]] += offset;
+                             for (std::size_t i = i0; i < i1; ++i)
+                             {
+                               const std::int32_t offset = label_offsets[i];
+                               if (offset == 0)
+                                 continue;
+                               for (std::size_t p = labelled_t[i][0];
+                                    p < labelled_t[i][1]; ++p)
+                                 entity_index[sort_order[p]] += offset;
+                             }
                            });
 
     first_instance = common::concatenate(std::move(first_instance_t));

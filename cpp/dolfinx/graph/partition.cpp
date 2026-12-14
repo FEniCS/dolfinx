@@ -82,53 +82,41 @@ DistributionPlan compute_distribution_plan(
   plan.dest_to_index = {plan.dest_to_index_storage.get(), num_edges};
 
   const int size = dolfinx::MPI::size(comm);
-  const std::size_t table_size = static_cast<std::size_t>(num_threads) * size;
-  if (num_threads > 1 and table_size <= num_edges)
+  if (static_cast<std::size_t>(size) <= num_edges)
   {
-    // Counting sort: count each range's edges per rank, then scatter
-    // each range from offsets ordered by rank and then range
-    std::vector<std::int32_t> pos(table_size, 0);
-    common::for_each_range(
-        destinations.num_nodes(), num_threads,
-        [&destinations, &pos, size](int t, std::int64_t n0, std::int64_t n1)
+    // Counting sort by rank. Each sub-range needs a table of `size`
+    // counts, so threads are used only if the tables are no larger than
+    // the edge list.
+    const int nt = static_cast<std::size_t>(num_threads) * size <= num_edges
+                       ? num_threads
+                       : 1;
+    const std::vector<std::int32_t> count = common::counting_scatter(
+        destinations.num_nodes(), size, nt,
+        [&destinations](std::int64_t n0, std::int64_t n1,
+                        std::span<std::int32_t> c)
         {
-          std::span<std::int32_t> count(pos.data() + t * size, size);
           for (std::int64_t i = n0; i < n1; ++i)
             for (int d : destinations.links(i))
-              ++count[d];
-        });
-
-    std::int32_t offset = 0;
-    for (int r = 0; r < size; ++r)
-    {
-      const std::int32_t start = offset;
-      for (int t = 0; t < num_threads; ++t)
-      {
-        std::int32_t& p = pos[t * size + r];
-        const std::int32_t count = p;
-        p = offset;
-        offset += count;
-      }
-      if (offset > start)
-      {
-        plan.dest.push_back(r);
-        plan.num_items_per_dest.push_back(offset - start);
-      }
-    }
-
-    common::for_each_range(
-        destinations.num_nodes(), num_threads,
-        [&destinations, &pos, size, dest_to_index = plan.dest_to_index](
-            int t, std::int64_t n0, std::int64_t n1)
+              ++c[d];
+        },
+        [&destinations, dest_to_index = plan.dest_to_index](
+            std::int64_t n0, std::int64_t n1, std::span<std::int32_t> pos)
         {
-          std::span<std::int32_t> next(pos.data() + t * size, size);
           for (std::int64_t i = n0; i < n1; ++i)
           {
             std::span<const std::int32_t> di = destinations.links(i);
             for (int d : di)
-              dest_to_index[next[d]++] = {d, static_cast<int>(i), di.front()};
+              dest_to_index[pos[d]++] = {d, static_cast<int>(i), di.front()};
           }
         });
+    for (int r = 0; r < size; ++r)
+    {
+      if (count[r] > 0)
+      {
+        plan.dest.push_back(r);
+        plan.num_items_per_dest.push_back(count[r]);
+      }
+    }
   }
   else
   {

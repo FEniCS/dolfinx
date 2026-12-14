@@ -1655,22 +1655,10 @@ Mesh<typename std::remove_reference_t<typename U::value_type>> create_mesh(
       topology.create_cell_permutations(num_threads);
   }
 
-  // Cell 'node' indices (global), as a single flat array. This is
-  // `cells1` for a single cell type, and concatenated otherwise.
+  // Cell 'node' indices (global), as a single flat array
   std::vector<std::int64_t> nodes2_storage;
-  std::span<const std::int64_t> nodes2;
-  if (num_cell_types == 1)
-    nodes2 = cells1.front();
-  else
-  {
-    std::size_t size = 0;
-    for (const std::vector<std::int64_t>& c : cells1)
-      size += c.size();
-    nodes2_storage.reserve(size);
-    for (const std::vector<std::int64_t>& c : cells1)
-      nodes2_storage.insert(nodes2_storage.end(), c.begin(), c.end());
-    nodes2 = nodes2_storage;
-  }
+  const std::span<const std::int64_t> nodes2
+      = common::view_or_concatenate(cells1, nodes2_storage);
 
   // Sorted list of unique (global) node indices. For 'P1 geometry' the
   // nodes are the vertices, which `create_topology` has already sorted

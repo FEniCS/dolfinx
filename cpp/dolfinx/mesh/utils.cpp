@@ -200,10 +200,7 @@ std::vector<std::int64_t> mesh::impl::reorder_cells(
     }
 
     // Compute row permutation
-    std::vector<std::span<const std::int64_t>> facets0_view(facets0.begin(),
-                                                            facets0.end());
-    const std::vector<std::int32_t> perm = dolfinx::sort_by_perm(
-        std::span<std::span<const std::int64_t>>(facets0_view));
+    const std::vector<std::int32_t> perm = dolfinx::sort_by_perm(facets0);
 
     // For facets in facets0 that appear only once, store the facet
     // vertices

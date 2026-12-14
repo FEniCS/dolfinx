@@ -565,12 +565,9 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
 /// dual graph edge for each pair of cells that share a facet, and
 /// recording facets that may yet be matched by another process.
 ///
-/// Facets with equal keys are consecutive in `perm`, but a run of them
-/// may continue past `p1`. A call therefore reads (never writes) past
-/// `p1` to finish the last run that starts in its range, and skips a
-/// leading run that started before `p0`. Ranges are thus disjoint in
-/// the runs they handle, and appending their output in range order
-/// reproduces exactly what one call over the whole of `perm` gives.
+/// Only runs of equal facets that start in `[p0, p1)` are matched (see
+/// dolfinx::for_each_run), so appending the output of consecutive
+/// ranges reproduces one call over the whole of `perm`.
 ///
 /// @param[in] perm Facets, ordered by vertex key.
 /// @param[in] p0 First position in `perm` to match.
@@ -594,58 +591,36 @@ match_facets(std::span<const std::int32_t> perm, std::size_t p0, std::size_t p1,
   std::vector<std::array<std::int32_t, 2>> edges;
   edges.reserve((p1 - p0) / 2); // One per two facets, typically
 
-  auto facets_equal = [facets](std::int32_t idx0, std::int32_t idx1)
-  {
-    for (std::span<const std::int64_t> col : facets)
-    {
-      if (col[idx0] != col[idx1])
-        return false;
-    }
-    return true;
-  };
-
-  std::size_t p = p0;
-
-  // A run that started before p0 belongs to the preceding range
-  if (p0 > 0 and p0 < p1 and facets_equal(perm[p0 - 1], perm[p0]))
-  {
-    std::int32_t idx0 = perm[p];
-    while (p < p1 and facets_equal(idx0, perm[p]))
-      ++p;
-  }
-
-  while (p < p1)
-  {
-    // All facets in [first, p) are the same facet
-    std::size_t first = p;
-    std::int32_t idx0 = perm[p];
-    while (p < perm.size() and facets_equal(idx0, perm[p]))
-      ++p;
-
-    std::size_t cell_count = p - first;
-    assert(cell_count >= 1);
-    if (!max_facet_to_cell_links
-        or cell_count < static_cast<std::size_t>(*max_facet_to_cell_links))
-    {
-      // Store unmatched facets and the attached cell
-      for (std::size_t i = first; i < p; ++i)
+  dolfinx::for_each_run(
+      perm, p0, p1, [facets](std::int32_t a, std::int32_t b)
+      { return dolfinx::rows_equal(facets, a, b); },
+      [perm, facets, facet_cells, max_facet_to_cell_links, &unmatched_facets,
+       &local_cells, &edges](std::size_t first, std::size_t last)
       {
-        std::int32_t idx = perm[i];
-        for (std::span<const std::int64_t> col : facets)
-          unmatched_facets.push_back(col[idx]);
-        local_cells.push_back(facet_cells[idx]);
-      }
-    }
+        // All facets in [first, last) are the same facet
+        const std::size_t cell_count = last - first;
+        if (!max_facet_to_cell_links
+            or cell_count < static_cast<std::size_t>(*max_facet_to_cell_links))
+        {
+          // Store unmatched facets and the attached cell
+          for (std::size_t i = first; i < last; ++i)
+          {
+            std::int32_t idx = perm[i];
+            for (std::span<const std::int64_t> col : facets)
+              unmatched_facets.push_back(col[idx]);
+            local_cells.push_back(facet_cells[idx]);
+          }
+        }
 
-    // Add dual graph edges (one direction only, the other is added
-    // later). All combinations within [first, p) are added.
-    for (std::size_t a = first; a < p; ++a)
-    {
-      std::int32_t cell_a = facet_cells[perm[a]];
-      for (std::size_t b = a + 1; b < p; ++b)
-        edges.push_back({cell_a, facet_cells[perm[b]]});
-    }
-  }
+        // Add dual graph edges (one direction only, the other is added
+        // later). All combinations within [first, last) are added.
+        for (std::size_t a = first; a < last; ++a)
+        {
+          std::int32_t cell_a = facet_cells[perm[a]];
+          for (std::size_t b = a + 1; b < last; ++b)
+            edges.push_back({cell_a, facet_cells[perm[b]]});
+        }
+      });
 
   return {std::move(unmatched_facets), std::move(local_cells),
           std::move(edges)};
@@ -847,8 +822,7 @@ mesh::build_local_dual_graph(
   // 3) Sort facets by vertex key
   common::Timer timer3("Compute local part of mesh dual graph: 3");
 
-  std::vector<std::int32_t> perm = dolfinx::sort_by_perm(
-      std::span<const std::span<std::int64_t>>(facets), num_threads);
+  std::vector<std::int32_t> perm = dolfinx::sort_by_perm(facets, num_threads);
 
   timer3.stop();
   timer3.flush();

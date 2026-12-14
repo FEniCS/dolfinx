@@ -24,7 +24,6 @@
 #include <functional>
 #include <iterator>
 #include <memory>
-#include <numeric>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
@@ -301,23 +300,10 @@ create_geometry(const Topology& topology,
   // local-to-global for dofs and (ii) local-to-global for entries in
   // coords
 
-  // Dofmaps of all cell types as one array, which with one cell type
-  // is its dofmap
+  // Dofmaps of all cell types as one array
   std::vector<std::int32_t> all_dofmaps_storage;
-  std::span<const std::int32_t> all_dofmaps;
-  if (dofmaps.size() == 1)
-    all_dofmaps = dofmaps.front();
-  else
-  {
-    all_dofmaps_storage.reserve(std::accumulate(
-        dofmaps.begin(), dofmaps.end(), std::size_t(0),
-        [](std::size_t n, const auto& q) { return n + q.size(); }));
-    for (const std::vector<std::int32_t>& q : dofmaps)
-    {
-      all_dofmaps_storage.insert(all_dofmaps_storage.end(), q.begin(), q.end());
-    }
-    all_dofmaps = all_dofmaps_storage;
-  }
+  const std::span<const std::int32_t> all_dofmaps
+      = common::view_or_concatenate(dofmaps, all_dofmaps_storage);
 
   const std::vector<std::int32_t> l2l = graph::build::compute_local_to_local(
       graph::build::compute_local_to_global(xdofs, all_dofmaps, num_threads),

@@ -69,37 +69,60 @@ determine_sharing_ranks(MPI_Comm comm, std::span<const std::int64_t> indices,
     global_range += 1;
   }
 
-  // Build {dest, pos} list, and sort
-  std::vector<std::array<int, 2>> dest_to_index;
-  {
-    int size = dolfinx::MPI::size(comm);
-    dest_to_index.reserve(indices.size());
-    for (auto idx : indices)
-    {
-      int r = dolfinx::MPI::index_owner(size, idx, global_range);
-      dest_to_index.push_back({r, static_cast<int>(dest_to_index.size())});
-    }
-    if (num_threads > 1)
-    {
-      boost::sort::block_indirect_sort(dest_to_index.begin(),
-                                       dest_to_index.end(), num_threads);
-    }
-    else
-    {
-      // Grouping below depends only on the dest rank (element 0), so a
-      // radix sort keyed on that element alone (rather than a
-      // comparison sort of the whole pair) avoids comparisons against
-      // the position column, which never breaks a tie the grouping
-      // relies on.
-      dolfinx::radix_sort(dest_to_index, [](const auto& e) { return e[0]; });
-    }
-  }
-
-  // Build list of neighbour dest ranks and count number of indices to
-  // send to each post office
+  // Build {dest, pos} list, stably grouped by dest, the list of
+  // neighbour dest ranks and the number of indices to send to each post
+  // office
+  std::vector<std::array<int, 2>> dest_to_index(indices.size());
   std::vector<int> dest;
   std::vector<std::int32_t> num_items_per_dest0;
+  if (const int size = dolfinx::MPI::size(comm);
+      static_cast<std::size_t>(size) <= indices.size())
   {
+    // Counting sort by rank. Each sub-range needs a table of `size`
+    // counts, so threads are used only if the tables are no larger than
+    // the index list.
+    const int nt
+        = static_cast<std::size_t>(num_threads) * size <= indices.size()
+              ? num_threads
+              : 1;
+    const std::vector<std::int32_t> count = common::counting_scatter(
+        indices.size(), size, nt,
+        [indices, size, global_range](std::int64_t i0, std::int64_t i1,
+                                      std::span<std::int32_t> c)
+        {
+          for (std::int64_t i = i0; i < i1; ++i)
+            ++c[dolfinx::MPI::index_owner(size, indices[i], global_range)];
+        },
+        [indices, size, global_range, &dest_to_index](
+            std::int64_t i0, std::int64_t i1, std::span<std::int32_t> pos)
+        {
+          for (std::int64_t i = i0; i < i1; ++i)
+          {
+            const int r
+                = dolfinx::MPI::index_owner(size, indices[i], global_range);
+            dest_to_index[pos[r]++] = {r, static_cast<int>(i)};
+          }
+        });
+    for (int r = 0; r < size; ++r)
+    {
+      if (count[r] > 0)
+      {
+        dest.push_back(r);
+        num_items_per_dest0.push_back(count[r]);
+      }
+    }
+  }
+  else
+  {
+    for (std::size_t i = 0; i < indices.size(); ++i)
+    {
+      dest_to_index[i]
+          = {dolfinx::MPI::index_owner(size, indices[i], global_range),
+             static_cast<int>(i)};
+    }
+    dolfinx::radix_sort(dest_to_index,
+                        [](const std::array<int, 2>& e) { return e[0]; });
+
     auto it = dest_to_index.begin();
     while (it != dest_to_index.end())
     {
@@ -108,11 +131,7 @@ determine_sharing_ranks(MPI_Comm comm, std::span<const std::int64_t> indices,
       auto it1 = std::ranges::find_if(it, dest_to_index.end(),
                                       [r = dest.back()](auto& idx)
                                       { return idx[0] != r; });
-
-      // Store number of items for current rank
       num_items_per_dest0.push_back(std::ranges::distance(it, it1));
-
-      // Advance iterator
       it = it1;
     }
   }

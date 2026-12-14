@@ -179,16 +179,13 @@ TEMPLATE_TEST_CASE("Test column-major argsort", "[sort]", std::int16_t,
                              return false;
                            });
 
-  CHECK(dolfinx::sort_by_perm(std::span(x)) == ref);
-  CHECK(dolfinx::sort_by_perm(std::span<const std::span<const T>>(x), 2)
-        == ref);
+  CHECK(dolfinx::sort_by_perm(cols) == ref);
+  CHECK(dolfinx::sort_by_perm(x) == ref);
 
-  std::vector<std::span<T>> xm;
-  for (std::vector<T>& c : cols)
-    xm.emplace_back(c);
+  std::vector<std::span<T>> xm(cols.begin(), cols.end());
   for (int num_threads : {1, 2, 3, 7, 64})
   {
-    CHECK(dolfinx::sort_by_perm(std::span<const std::span<T>>(xm), num_threads)
-          == ref);
+    CHECK(dolfinx::sort_by_perm(xm, num_threads) == ref);
+    CHECK(dolfinx::sort_by_perm(x, num_threads) == ref);
   }
 }

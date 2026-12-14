@@ -323,12 +323,14 @@ void counting_sort(const R& rows, std::span<std::int32_t> out,
   }
 }
 
-/// @brief Threaded counting_sort() of all rows.
+/// @brief counting_sort() of all rows, using up to `num_threads`
+/// threads.
 ///
 /// Rows are scattered stably into coarse bands of buckets, using
 /// per-thread band counts. The bands are split into balanced groups,
 /// and each group is sorted by counting_sort() on one thread. Rows of
 /// a band stay in input order, so the result equals the serial one.
+/// With one sub-range, the rows are sorted serially.
 template <typename S>
 std::vector<std::int32_t>
 counting_sort(std::span<const S> x, typename S::value_type x0_min,
@@ -336,6 +338,14 @@ counting_sort(std::span<const S> x, typename S::value_type x0_min,
 {
   const S x0 = x.front();
   const std::size_t n = x0.size();
+  const int num_ranges = common::num_sub_ranges(n, num_threads);
+  std::vector<std::int32_t> perm(n);
+  if (num_ranges == 1)
+  {
+    counting_sort(std::views::iota(std::int32_t(0), std::int32_t(n)),
+                  std::span(perm), x, x0_min, 0, num_buckets);
+    return perm;
+  }
 
   // Bands of 2^shift buckets
   const std::size_t max_bands = 256 * static_cast<std::size_t>(num_threads);
@@ -346,37 +356,25 @@ counting_sort(std::span<const S> x, typename S::value_type x0_min,
   auto band = [x0, x0_min, shift](std::size_t i) -> std::size_t
   { return unsigned_distance(x0[i], x0_min) >> shift; };
 
-  // Count rows per (range, band), then turn the counts into band-major
-  // scatter positions
-  const int num_ranges = common::num_sub_ranges(n, num_threads);
-  std::vector<std::int32_t> pos(num_ranges * num_bands, 0);
-  common::for_each_range(
-      n, num_threads,
-      [&pos, num_bands, &band](int t, std::size_t i0, std::size_t i1)
-      {
-        std::int32_t* count = pos.data() + t * num_bands;
-        for (std::size_t i = i0; i < i1; ++i)
-          ++count[band(i)];
-      });
-  std::vector<std::int32_t> band_start(num_bands + 1, 0);
-  for (std::size_t b = 0, offset = 0; b < num_bands; ++b)
-  {
-    band_start[b] = offset;
-    for (int t = 0; t < num_ranges; ++t)
-      offset += std::exchange(pos[t * num_bands + b], offset);
-  }
-  band_start.back() = n;
-
+  // Scatter rows into bands, in input order within a band
   std::unique_ptr<std::int32_t[]> banded
       = std::make_unique_for_overwrite<std::int32_t[]>(n);
-  common::for_each_range(
-      n, num_threads,
-      [&pos, num_bands, &band, &banded](int t, std::size_t i0, std::size_t i1)
+  const std::vector<std::int32_t> band_size = common::counting_scatter(
+      n, num_bands, num_threads,
+      [&band](std::size_t i0, std::size_t i1, std::span<std::int32_t> count)
       {
-        std::int32_t* p = pos.data() + t * num_bands;
         for (std::size_t i = i0; i < i1; ++i)
-          banded[p[band(i)]++] = i;
+          ++count[band(i)];
+      },
+      [&band, &banded](std::size_t i0, std::size_t i1,
+                       std::span<std::int32_t> pos)
+      {
+        for (std::size_t i = i0; i < i1; ++i)
+          banded[pos[band(i)]++] = i;
       });
+  std::vector<std::int32_t> band_start(num_bands + 1, 0);
+  std::partial_sum(band_size.begin(), band_size.end(),
+                   std::next(band_start.begin()));
 
   // Split the bands into groups of about n / num_ranges rows
   std::vector<std::size_t> group_band(num_ranges + 1, num_bands);
@@ -390,7 +388,6 @@ counting_sort(std::span<const S> x, typename S::value_type x0_min,
                                          band_start.end() - 1, target));
   }
 
-  std::vector<std::int32_t> perm(n);
   common::for_each_range(
       num_ranges, num_threads,
       [&group_band, &band_start, &banded, &perm, x, x0_min, shift,
@@ -418,120 +415,124 @@ counting_sort(std::span<const S> x, typename S::value_type x0_min,
 /// @endcond
 
 /// @brief Compute the permutation array that sorts a 2D array, stored
-/// column-major, by row. Overload of the row-major sort_by_perm()
-/// above, selected when `x` is passed as spans of columns rather than
-/// one flattened span.
+/// column-major, by row.
 ///
 /// If the range of the first column, `max - min + 1`, is no larger than
 /// the number of rows, rows are bucketed by a counting sort on the
 /// first column and each bucket is sorted on the other columns.
-/// Otherwise the columns are radix sorted, or comparison sorted for
-/// key types narrower than 32 bits.
+/// Otherwise a serial sort radix sorts the columns (comparison sorts
+/// for key types narrower than 32 bits) and a threaded sort uses a
+/// parallel comparison sort.
 ///
 /// @param[in] x Columns to sort by, most (`x[0]`) to least
-/// (`x.back()`) significant. To exclude a column from the sort key,
-/// omit it -- there is no separate `ncols` as in the row-major
-/// overload.
+/// (`x.back()`) significant, e.g. a `std::vector` of `std::span`s or
+/// of `std::vector`s. To exclude a column from the sort key, omit it.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
 /// @return Permutation array such that `x[k][perm[i]] <=
 /// x[k][perm[i + 1]]` for every column `k`.
-/// @pre All spans in `x` have equal length.
-/// @note Stable: rows that compare equal on every included column
-/// retain their relative order from the input.
-/// @note Columns are already contiguous, so (unlike the row-major
-/// overload) no column needs copying before it is sorted.
-template <typename T, int BITS = 16>
-std::vector<std::int32_t> sort_by_perm(std::span<std::span<const T>> x)
+/// @pre All columns in `x` have equal length.
+/// @note Stable: rows that compare equal on every column retain their
+/// relative order from the input, so the result does not depend on
+/// `num_threads`.
+/// @throws std::invalid_argument If `num_threads < 1`.
+template <std::ranges::input_range R>
+  requires std::ranges::contiguous_range<std::ranges::range_reference_t<R>>
+           and std::integral<
+               std::ranges::range_value_t<std::ranges::range_reference_t<R>>>
+std::vector<std::int32_t> sort_by_perm(const R& x, int num_threads = 1)
 {
-  static_assert(std::is_integral_v<T>, "Integral required.");
-  if (x.empty())
+  using T = std::ranges::range_value_t<std::ranges::range_reference_t<R>>;
+  if (num_threads < 1)
+    throw std::invalid_argument("sort_by_perm: num_threads must be >= 1");
+
+  const std::vector<std::span<const T>> cols(std::ranges::begin(x),
+                                             std::ranges::end(x));
+  const std::size_t shape0 = cols.empty() ? 0 : cols.front().size();
+  if (shape0 == 0)
     return {};
 
-  std::size_t shape0 = x.front().size();
-
-  if (shape0 > 0)
+  auto [x0_min, x0_max] = common::minmax(cols.front(), num_threads);
+  if (const std::uint64_t width = sort_impl::unsigned_distance(x0_max, x0_min);
+      width < shape0)
   {
-    auto [x0_min, x0_max] = std::ranges::minmax(x.front());
-    const std::uint64_t width = sort_impl::unsigned_distance(x0_max, x0_min);
-    if (width < shape0)
-    {
-      std::vector<std::int32_t> perm(shape0);
-      sort_impl::counting_sort(
-          std::views::iota(std::int32_t(0), std::int32_t(shape0)),
-          std::span<std::int32_t>(perm), std::span<const std::span<const T>>(x),
-          x0_min, 0, width + 1);
-      return perm;
-    }
+    return sort_impl::counting_sort(std::span(cols), x0_min, width + 1,
+                                    num_threads);
   }
 
   std::vector<std::int32_t> perm(shape0);
   std::iota(perm.begin(), perm.end(), 0);
-
-  if constexpr (sizeof(T) < sizeof(std::int32_t))
+  auto less = [c = std::span(cols)](std::int32_t a, std::int32_t b)
+  { return sort_impl::row_less(c, a, b, 0); };
+  if (num_threads > 1)
   {
-    std::ranges::stable_sort(perm, [cols = std::span<const std::span<const T>>(
-                                        x)](std::int32_t a, std::int32_t b)
-                             { return sort_impl::row_less(cols, a, b, 0); });
+    // Stable, so no tie-break is needed
+    boost::sort::sample_sort(perm.begin(), perm.end(), less, num_threads);
   }
+  else if constexpr (sizeof(T) < sizeof(std::int32_t))
+    std::ranges::stable_sort(perm, less);
   else
   {
-    // The columns are already contiguous, so the sort can index them
-    // directly.
-    for (std::span<const T> column : x | std::views::reverse)
+    for (std::span<const T> column : cols | std::views::reverse)
     {
       assert(column.size() == shape0);
-      radix_sort<BITS>(perm, [column](auto index) { return column[index]; });
+      radix_sort<16>(perm, [column](std::int32_t i) { return column[i]; });
     }
   }
 
   return perm;
 }
 
-/// @brief Compute the permutation array that sorts a 2D array, stored
-/// column-major, by row, using up to `num_threads` threads.
-///
-/// @param[in] x Columns to sort by, most (`x[0]`) to least
-/// (`x.back()`) significant.
-/// Uses the same counting sort as the serial overload when the range
-/// of the first column is no larger than the number of rows, and a
-/// parallel comparison sort otherwise.
-///
-/// @param[in] num_threads Number of threads to use. Must be >= 1.
-/// @return Permutation array, as for the serial overload.
-/// @pre All spans in `x` have equal length.
-/// @note Stable, so the result does not depend on `num_threads`.
-/// @throws std::invalid_argument If `num_threads < 1`.
-template <std::integral T>
-std::vector<std::int32_t> sort_by_perm(std::span<const std::span<T>> x,
-                                       int num_threads)
+/// @brief Test whether two rows of a column-major 2D array are equal.
+/// @param[in] x Columns of the array.
+/// @param[in] a First row.
+/// @param[in] b Second row.
+/// @return `true` if `x[k][a] == x[k][b]` for every column `k`.
+template <typename S>
+bool rows_equal(std::span<const S> x, std::int32_t a, std::int32_t b)
 {
-  if (num_threads < 1)
-    throw std::invalid_argument("sort_by_perm: num_threads must be >= 1");
+  return std::ranges::all_of(x,
+                             [a, b](const S& col) { return col[a] == col[b]; });
+}
 
-  if (num_threads == 1)
+/// @brief Visit the runs of equal entries of `perm` that start at
+/// positions `[p0, p1)`.
+///
+/// A run that starts before `p0` is skipped, and the last run is
+/// followed past `p1` to its end. Calls over consecutive sub-ranges of
+/// `perm` therefore visit every run exactly once, in order.
+///
+/// @param[in] perm Indices, ordered so that equal entries are
+/// consecutive.
+/// @param[in] p0 First position at which a visited run may start.
+/// @param[in] p1 One past the last position at which a visited run may
+/// start.
+/// @param[in] equal Equality of two entries of `perm`.
+/// @param[in] f Called as `f(first, last)` for each run of positions
+/// `[first, last)`.
+/// @return Positions `[begin, end)` spanned by the visited runs.
+template <typename Eq, typename F>
+std::array<std::size_t, 2> for_each_run(std::span<const std::int32_t> perm,
+                                        std::size_t p0, std::size_t p1,
+                                        Eq equal, F f)
+{
+  std::size_t p = p0;
+  if (p0 > 0)
   {
-    std::vector<std::span<const T>> cols(x.begin(), x.end());
-    return sort_by_perm(std::span(cols));
+    while (p < p1 and equal(perm[p0 - 1], perm[p]))
+      ++p;
   }
 
-  const std::size_t shape0 = x.empty() ? 0 : x.front().size();
-  if (shape0 == 0)
-    return {};
-
-  auto [x0_min, x0_max]
-      = common::minmax(std::span<const T>(x.front()), num_threads);
-  if (const std::uint64_t width = sort_impl::unsigned_distance(x0_max, x0_min);
-      width < shape0)
+  const std::size_t begin = p;
+  while (p < p1)
   {
-    return sort_impl::counting_sort(x, x0_min, width + 1, num_threads);
+    const std::size_t first = p;
+    const std::int32_t idx0 = perm[p];
+    while (p < perm.size() and equal(idx0, perm[p]))
+      ++p;
+    f(first, p);
   }
 
-  std::vector<std::int32_t> perm(shape0);
-  std::iota(perm.begin(), perm.end(), 0);
-  // Stable, so no tie-break is needed
-  boost::sort::sample_sort(
-      perm.begin(), perm.end(), [x](std::int32_t i0, std::int32_t i1)
-      { return sort_impl::row_less(x, i0, i1, 0); }, num_threads);
-  return perm;
+  return {begin, p};
 }
 
 } // namespace dolfinx
