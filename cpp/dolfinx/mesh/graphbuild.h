@@ -110,8 +110,13 @@ namespace impl
 /// Local graph and unmatched facets, as in build_local_dual_graph().
 struct LocalDualGraph
 {
+  /// Cell adjacency in local numbering.
   graph::AdjacencyList<std::int32_t> graph;
+
+  /// Sorted vertex indices for each unmatched facet, flattened row-major.
   std::vector<std::int64_t> facets;
+
+  /// Number of columns in the unmatched facet data.
   int facet_width;
 };
 
