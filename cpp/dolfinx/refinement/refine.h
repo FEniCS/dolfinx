@@ -49,7 +49,7 @@ namespace dolfinx::refinement
 /// Destinations are ranks in the communicator of `parent_mesh`, so the
 /// new mesh must be created on a communicator with the same rank order.
 /// The returned function is collective on the communicator it is called
-/// with. For MPI_COMM_NULL it returns the owner ranks only.
+/// with. For MPI_COMM_NULL or a single rank it returns the owner ranks only.
 ///
 /// @note The returned function may outlive `parent_mesh` and
 /// `parent_cell`.
@@ -109,11 +109,12 @@ create_identity_partitioner(const mesh::Mesh<T>& parent_mesh,
           "cells.");
     }
 
-    if (comm == MPI_COMM_NULL)
+    const int size = comm == MPI_COMM_NULL ? 1 : dolfinx::MPI::size(comm);
+    if (size == 1)
       return graph::regular_adjacency_list(destinations, 1);
 
     // Global offsets, which can exceed the 32-bit range
-    std::vector<std::int64_t> node_disp(dolfinx::MPI::size(comm) + 1, 0);
+    std::vector<std::int64_t> node_disp(size + 1, 0);
     MPI_Allgather(&num_cells, 1, dolfinx::MPI::mpi_t<std::int64_t>,
                   node_disp.data() + 1, 1, dolfinx::MPI::mpi_t<std::int64_t>,
                   comm);
