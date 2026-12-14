@@ -6,6 +6,7 @@
 // SPDX-License-Identifier:    LGPL-3.0-or-later
 
 #include "dolfinx/common/IndexMap.h"
+#include "dolfinx/common/Timer.h"
 #include "dolfinx/graph/AdjacencyList.h"
 #include "dolfinx/mesh/Mesh.h"
 #include "dolfinx/mesh/Topology.h"
@@ -151,6 +152,7 @@ template <std::floating_point T>
 std::pair<std::vector<std::int32_t>, std::vector<std::int8_t>>
 face_long_edge(const mesh::Mesh<T>& mesh)
 {
+  common::Timer timer("PLAZA: face long edge");
   const int tdim = mesh.topology()->dim();
   // FIXME: cleanup these calls? Some of the happen internally again.
   mesh.topology_mutable()->create_entities(1);
@@ -307,8 +309,13 @@ compute_refinement(MPI_Comm neighbor_comm,
   bool compute_parent_cell = option_parent_cell(option);
 
   // Make new vertices in parallel
+  common::Timer timer_v("PLAZA: create new vertices");
   const auto [new_vertex_map, new_vertex_coords, xshape]
       = create_new_vertices(neighbor_comm, shared_edges, mesh, marked_edges);
+  timer_v.stop();
+  timer_v.flush();
+
+  common::Timer timer_c("PLAZA: subdivide cells");
 
   std::optional<std::vector<std::int32_t>> parent_cell(std::nullopt);
   if (compute_parent_cell)
