@@ -8,7 +8,6 @@
 #include <nanobind/nanobind.h>
 
 namespace nb = nanobind;
-namespace md = MDSPAN_IMPL_STANDARD_NAMESPACE;
 
 namespace dolfinx_wrappers
 {
