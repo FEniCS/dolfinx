@@ -1261,6 +1261,7 @@ MPI_Comm Topology::comm() const
   return it->second->comm();
 }
 //-----------------------------------------------------------------------------
+/// @cond
 std::pair<Topology, std::vector<std::int64_t>> mesh::impl::create_topology(
     MPI_Comm comm, const std::vector<CellType>& cell_types,
     std::vector<std::span<const std::int64_t>> cells,
@@ -1660,6 +1661,7 @@ std::pair<Topology, std::vector<std::int64_t>> mesh::impl::create_topology(
                    std::move(original_cell_index)),
           std::move(input_vertex_index)};
 }
+/// @endcond
 //-----------------------------------------------------------------------------
 Topology mesh::create_topology(
     MPI_Comm comm, const std::vector<CellType>& cell_types,

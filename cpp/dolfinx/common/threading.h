@@ -120,7 +120,8 @@ void for_each_range(std::int64_t n, int num_threads, const F& f)
 /// @param[in] num_threads Maximum number of threads to use. Must be
 /// >= 1.
 /// @param[in] f Function returning the count for a sub-range, called as
-/// `f(i0, i1)` or `f(t, i0, i1)` as for common::for_each_range.
+/// `f(i0, i1)` or `f(t, i0, i1)` as for common::for_each_range. Counts
+/// must be non-negative and their total must fit in `I`.
 /// @return Exclusive prefix sums of the counts: entry `t` is the total
 /// count of the sub-ranges before sub-range `t`, and the last entry is
 /// the total. Size common::num_sub_ranges + 1.
@@ -137,10 +138,10 @@ std::vector<I> for_each_range_offsets(std::int64_t n, int num_threads,
       {
         if constexpr (std::invocable<const F&, int, std::int64_t, std::int64_t>)
         {
-          offsets[t + 1] = f(t, i0, i1);
+          offsets[t + 1] = static_cast<I>(f(t, i0, i1));
         }
         else
-          offsets[t + 1] = f(i0, i1);
+          offsets[t + 1] = static_cast<I>(f(i0, i1));
       });
   std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
   return offsets;
