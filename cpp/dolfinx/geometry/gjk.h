@@ -389,9 +389,10 @@ concept FloatingPointRange
 /// storage.
 /// @param[in] q0 Body 2 list of points, `shape=(num_points, 3)`. Row-major
 /// storage.
-/// @param[in] max_iterations Maximum number of GJK iterations. Must be
-/// >= 1. Not checked in release builds, since this function is called
-/// in hot loops.
+/// @param[in] max_iterations Maximum number of GJK iterations (simplex
+/// updates). The iterate of the last update is also checked for
+/// convergence. Must be >= 1. Not checked in release builds, since this
+/// function is called in hot loops.
 /// @tparam U Scalar type for internal geometric computations. `U = T`
 /// computes in the input precision. A higher-precision type (e.g.
 /// `long double` or
@@ -444,11 +445,12 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
   std::array<U, 4> lmn = {0}; // Scratch memory for barycentric
                               // coordinates of closest point in simplex
   std::size_t simplex_size = 1;
-  // Begin GJK iteration
-  int k;
-  for (k = 0; k < max_iterations; ++k)
-  {
 
+  // Begin GJK iteration. Pass k = max_iterations only checks the last
+  // iterate for convergence.
+  bool converged = false;
+  for (int k = 0; k <= max_iterations; ++k)
+  {
     // Compute the norm of current iterate to normalize support search
     // in original precision
     const U x_norm2 = impl_gjk::dot3(x_k, x_k);
@@ -485,7 +487,10 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
     }
 
     if (m != simplex_size)
+    {
+      converged = true;
       break;
+    }
 
     s_max = std::max({s_max, abs(s_k[0]), abs(s_k[1]), abs(s_k[2])});
 
@@ -493,6 +498,13 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
     // (x_k - s_k).x_k
     const U xs_diff = x_norm2 - impl_gjk::dot3(x_k, s_k);
     if (xs_diff <= eps * x_norm * std::max(x_norm, s_max))
+    {
+      converged = true;
+      break;
+    }
+
+    // Iteration limit reached and x_k not optimal
+    if (k == max_iterations)
       break;
 
     SPDLOG_DEBUG("GJK: xs_diff={}/{}", static_cast<double>(xs_diff),
@@ -544,23 +556,30 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
     if (simplex_size == 4)
     {
       x_k = {0.0, 0.0, 0.0};
+      converged = true;
       break;
     }
 
     // 2nd exit condition - strict monotonicity
     const U x_next_norm2 = impl_gjk::dot3(x_k, x_k);
     if (x_norm2 <= x_next_norm2)
+    {
+      converged = true;
       break;
+    }
 
     // 3rd exit condition - intersecting or touching: |x_k| at the
     // rounding level of the coordinates
     if (x_next_norm2 <= (eps * s_max) * (eps * s_max))
+    {
+      converged = true;
       break;
+    }
   }
 
   return {
       {static_cast<T>(x_k[0]), static_cast<T>(x_k[1]), static_cast<T>(x_k[2])},
-      k < max_iterations};
+      converged};
 }
 
 /// @brief Compute the distance between a sequence of convex bodies `p0, ...,

@@ -285,7 +285,7 @@ def test_not_converged(dtype) -> None:
     """Check the convergence flag when the iteration limit is reached."""
     rng = np.random.default_rng(1)
     p = rng.random((20, 3)).astype(dtype)
-    q = (rng.random((20, 3)) + np.array([3.0, 2.0, 1.0])).astype(dtype)
+    q = (rng.random((20, 3)) + np.array([1.2, 0.0, 0.0])).astype(dtype)
 
     d_ref, converged = compute_distance_gjk(p, q)
     assert converged
@@ -296,6 +296,19 @@ def test_not_converged(dtype) -> None:
     d, converged = compute_distance_gjk(p, q, max_iterations=1)
     assert not converged
     assert np.linalg.norm(d) >= np.linalg.norm(d_ref)
+
+    # The iterate after the last allowed update is checked: the smallest
+    # iteration limit that converges gives the full result, and every
+    # smaller limit stops at a non-optimal iterate
+    n = 1
+    while True:
+        d, converged = compute_distance_gjk(p, q, max_iterations=n)
+        if converged:
+            break
+        assert not np.array_equal(d, d_ref)
+        n += 1
+    assert n > 1
+    assert np.array_equal(d, d_ref)
 
     _, converged = compute_distances_gjk([p, p], q, 2, max_iterations=1)
     assert converged.dtype == np.bool_

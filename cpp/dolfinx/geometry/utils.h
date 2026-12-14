@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cmath>
 #include <concepts>
 #include <cstdint>
 #include <dolfinx/common/log.h>
@@ -67,6 +68,7 @@ std::vector<T> shortest_vector(const mesh::Mesh<T>& mesh, int dim,
   auto x_dofmap = geometry.dofmaps().front();
   std::vector<T> shortest_vectors;
   shortest_vectors.reserve(3 * entities.size());
+  std::int32_t num_not_converged = 0;
   if (dim == tdim)
   {
     for (std::size_t e = 0; e < entities.size(); e++)
@@ -87,8 +89,8 @@ std::vector<T> shortest_vector(const mesh::Mesh<T>& mesh, int dim,
           = compute_distance_gjk<T>(points.subspan(3 * e, 3), nodes);
       if (!converged)
       {
-        logger().warn("GJK did not converge for entity {}. Using estimate.",
-                      entities[e]);
+        ++num_not_converged;
+        logger().debug("GJK did not converge for entity {}.", entities[e]);
       }
       shortest_vectors.insert(shortest_vectors.end(), d.begin(), d.end());
     }
@@ -133,11 +135,18 @@ std::vector<T> shortest_vector(const mesh::Mesh<T>& mesh, int dim,
           = compute_distance_gjk<T>(points.subspan(3 * e, 3), nodes);
       if (!converged)
       {
-        logger().warn("GJK did not converge for entity {}. Using estimate.",
-                      entities[e]);
+        ++num_not_converged;
+        logger().debug("GJK did not converge for entity {}.", entities[e]);
       }
       shortest_vectors.insert(shortest_vectors.end(), d.begin(), d.end());
     }
+  }
+
+  if (num_not_converged > 0)
+  {
+    logger().warn("GJK did not converge for {} of {} entities. Using "
+                  "estimates.",
+                  num_not_converged, entities.size());
   }
 
   return shortest_vectors;
@@ -262,6 +271,8 @@ struct ClosestEntityScratch
                         ///< a given entity.
   const fem::ElementDofLayout&
       cmap_dof_layout; ///< Coordinate-element dof layout
+  std::int32_t num_not_converged
+      = 0; ///< Number of GJK distance computations that did not converge
 };
 
 /// @brief Compute the squared distance from a point to a mesh entity.
@@ -335,8 +346,8 @@ T squared_distance_entity(const mesh::Mesh<T>& mesh, int dim,
       point, std::span<const T>(scratch.nodes).first(3 * num_nodes));
   if (!converged)
   {
-    logger().warn("GJK did not converge for entity {}. Using estimate.",
-                  entity);
+    ++scratch.num_not_converged;
+    logger().debug("GJK did not converge for entity {}.", entity);
   }
   return d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
 }
@@ -673,9 +684,9 @@ compute_first_colliding_cell(const mesh::Mesh<T>& mesh,
       return cell;
     if (!converged)
     {
-      logger().warn("GJK did not converge for cell {}. Treating as not "
-                    "colliding.",
-                    cell);
+      logger().debug("GJK did not converge for cell {}. Treating as not "
+                     "colliding.",
+                     cell);
     }
   }
 
@@ -746,6 +757,13 @@ std::vector<std::int32_t> compute_closest_entity(
         tree.num_bboxes() - 1, mesh, m_index, m_distance2, scratch);
 
     entities.push_back(index);
+  }
+
+  if (scratch.num_not_converged > 0)
+  {
+    logger().warn("GJK did not converge for {} entity distance computations. "
+                  "Using estimates.",
+                  scratch.num_not_converged);
   }
 
   return entities;
@@ -823,6 +841,9 @@ graph::AdjacencyList<std::int32_t> compute_colliding_cells(
 /// @return Point ownership data.
 ///
 /// @note `dest_owner` is sorted
+/// @note A point collides with a cell if its distance from the cell is
+/// at most `100 * epsilon<T>` times the largest coordinate magnitude of
+/// the local mesh geometry, i.e. at the rounding level of the mesh.
 /// @note An entry of `src_owner` is `-1` if the corresponding point
 /// was not contained in any candidate cell and, if `find_closest_cell`
 /// is `true`, had no candidate cell to fall back on either (e.g. because
@@ -952,6 +973,13 @@ determine_point_ownership(const mesh::Mesh<T>& mesh,
   // for the closest-cell fallback.
   std::vector<T> coordinate_dofs(3 * x_dofmap.extent(1));
 
+  // Collision tolerance on the squared distance: a distance at the
+  // rounding level of the (local) mesh coordinates
+  T x_max = 0;
+  for (T x : geom_dofs)
+    x_max = std::max(x_max, std::abs(x));
+  const T collision_tol = 100 * std::numeric_limits<T>::epsilon() * x_max;
+
   // Each process checks which points collide with a cell on the process
   const int rank = dolfinx::MPI::rank(comm);
   std::vector<std::int32_t> cell_indicator(received_points.size() / 3);
@@ -962,7 +990,7 @@ determine_point_ownership(const mesh::Mesh<T>& mesh,
     const std::int32_t colliding_cell = geometry::compute_first_colliding_cell(
         mesh, candidate_collisions.links(p / 3),
         std::span<const T, 3>(std::next(received_points.begin(), p), 3),
-        10 * std::numeric_limits<T>::epsilon(), coordinate_dofs);
+        collision_tol * collision_tol, coordinate_dofs);
     // If a collding cell is found, store the rank of the current process
     // which will be sent back to the owner of the point
     cell_indicator[p / 3] = (colliding_cell >= 0) ? rank : -1;
@@ -1029,6 +1057,7 @@ determine_point_ownership(const mesh::Mesh<T>& mesh,
                            recv_offsets.data(), MPI_UINT8_T, forward_comm);
 
     std::vector<T> squared_distances(received_points.size() / 3, -1);
+    std::int32_t num_not_converged = 0;
 
     for (std::size_t i = 0; i < dest_needs_closest_cell.size(); i++)
     {
@@ -1055,8 +1084,8 @@ determine_point_ownership(const mesh::Mesh<T>& mesh,
               std::span<const T>(coordinate_dofs.data(), 3 * dofs.size()));
           if (!converged)
           {
-            logger().warn("GJK did not converge for cell {}. Using estimate.",
-                          cell);
+            ++num_not_converged;
+            logger().debug("GJK did not converge for cell {}.", cell);
           }
           if (T current_distance = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
               current_distance < shortest_distance)
@@ -1068,6 +1097,13 @@ determine_point_ownership(const mesh::Mesh<T>& mesh,
         closest_cells[i] = closest_cell;
         squared_distances[i] = shortest_distance;
       }
+    }
+
+    if (num_not_converged > 0)
+    {
+      logger().warn("GJK did not converge for {} closest-cell distance "
+                    "computations. Using estimates.",
+                    num_not_converged);
     }
 
     std::swap(recv_sizes, send_sizes);

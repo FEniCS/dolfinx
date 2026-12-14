@@ -63,3 +63,16 @@ def test_determine_point_ownership(find_closest_cell) -> None:
         else:
             assert len(np.flatnonzero(src_owner != -1)) == 1
             assert src_owner[2] == -1
+
+
+@pytest.mark.parametrize("scale", [1e3, 1.0, 1e-3])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_determine_point_ownership_scale(dtype, scale) -> None:
+    """Cell midpoints are located in their own cell at any mesh scale."""
+    msh = dolfinx.mesh.create_unit_square(MPI.COMM_SELF, 32, 32, dtype=dtype)
+    msh.geometry.x[:] *= scale
+    num_cells = msh.topology.index_map(msh.topology.dim).size_local
+    x = msh.geometry.x
+    midpoints = x[msh.geometry.dofmaps[0]].mean(axis=1).astype(dtype)
+    data = dolfinx.geometry.determine_point_ownership(msh, midpoints, 0.0)
+    np.testing.assert_array_equal(data.dest_cells, np.arange(num_cells))
