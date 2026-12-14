@@ -220,6 +220,8 @@ void declare_bbtree(nb::module_& m, std::string_view type)
          nb::ndarray<const T, nb::c_contig> q, bool extended_precision,
          int max_iterations)
       {
+        if (max_iterations <= 0)
+          throw std::invalid_argument("max_iterations must be >= 1.");
         std::size_t p_s0 = num_points_3d(p, "p");
         std::size_t q_s0 = num_points_3d(q, "q");
         std::span<const T> _p(p.data(), 3 * p_s0), _q(q.data(), 3 * q_s0);

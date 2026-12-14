@@ -390,7 +390,8 @@ concept FloatingPointRange
 /// @param[in] q0 Body 2 list of points, `shape=(num_points, 3)`. Row-major
 /// storage.
 /// @param[in] max_iterations Maximum number of GJK iterations. Must be
-/// >= 1.
+/// >= 1. Not checked in release builds, since this function is called
+/// in hot loops.
 /// @tparam U Scalar type for internal geometric computations. `U = T`
 /// computes in the input precision. A higher-precision type (e.g.
 /// `long double` or
@@ -412,17 +413,20 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
   using T = std::ranges::range_value_t<P>;
   assert(std::ranges::size(p0) % 3 == 0);
   assert(std::ranges::size(q0) % 3 == 0);
-  if (max_iterations <= 0)
-    throw std::invalid_argument("max_iterations must be >= 1.");
+  assert(max_iterations > 0);
 
   // std::abs/std::sqrt for built-in types, otherwise found by ADL
   using std::abs;
   using std::sqrt;
 
-  // Relative convergence tolerance, and rounding level relative to the
-  // coordinate magnitude. All tolerances are scale-relative.
-  const U eps = 1000 * std::numeric_limits<U>::epsilon();
-  const U eps_round = 10 * std::numeric_limits<U>::epsilon();
+  // Relative tolerance at the rounding level of the input type T, or of
+  // U if coarser: a more precise U cannot resolve geometry below the
+  // rounding of the input coordinates, and iterating into it creates
+  // degenerate simplices. Tolerances are relative to |x_k| or to the
+  // coordinate magnitude s_max.
+  const U eps = 10
+                * std::max(static_cast<U>(std::numeric_limits<T>::epsilon()),
+                           std::numeric_limits<U>::epsilon());
 
   // Initialize distance vector x_k
   std::array<U, 3> x_k = {static_cast<U>(p0[0]) - static_cast<U>(q0[0]),
@@ -485,10 +489,10 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
 
     s_max = std::max({s_max, abs(s_k[0]), abs(s_k[1]), abs(s_k[2])});
 
-    // 1st exit condition: (x_k - s_k).x_k = 0, relative to |x_k|^2, or
-    // at the rounding level of (x_k - s_k).x_k
+    // 1st exit condition: (x_k - s_k).x_k = 0, to the rounding level of
+    // (x_k - s_k).x_k
     const U xs_diff = x_norm2 - impl_gjk::dot3(x_k, s_k);
-    if (xs_diff <= eps * x_norm2 or xs_diff <= eps_round * x_norm * s_max)
+    if (xs_diff <= eps * x_norm * std::max(x_norm, s_max))
       break;
 
     SPDLOG_DEBUG("GJK: xs_diff={}/{}", static_cast<double>(xs_diff),
@@ -550,7 +554,7 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
 
     // 3rd exit condition - intersecting or touching: |x_k| at the
     // rounding level of the coordinates
-    if (x_next_norm2 <= (eps_round * s_max) * (eps_round * s_max))
+    if (x_next_norm2 <= (eps * s_max) * (eps * s_max))
       break;
   }
 

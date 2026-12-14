@@ -334,8 +334,10 @@ T squared_distance_entity(const mesh::Mesh<T>& mesh, int dim,
   auto [d, converged] = compute_distance_gjk<T>(
       point, std::span<const T>(scratch.nodes).first(3 * num_nodes));
   if (!converged)
+  {
     logger().warn("GJK did not converge for entity {}. Using estimate.",
                   entity);
+  }
   return d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
 }
 
