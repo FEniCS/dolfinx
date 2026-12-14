@@ -100,15 +100,21 @@ bool same_sign(T a, T b)
   return (a > 0 and b > 0) or (a < 0 and b < 0);
 }
 
+/// @brief Point of a simplex closest to the origin.
+template <typename T>
+struct NearestPoint
+{
+  std::array<T, 3> x; ///< Closest point
+  unsigned vertices;  ///< Bit i set if simplex vertex i is needed to
+                      ///< express x (has non-zero barycentric coordinate)
+};
+
 /// @brief Point closest to the origin on the segment (s_i0, s_i1).
 /// @param[in] s Simplex vertices, row-major.
 /// @param[in] i0, i1 Segment vertex indices.
-/// @param[in,out] lm Barycentric coordinates; entries `i0` and `i1`
-/// are set.
-/// @return Closest point.
+/// @return Closest point and the vertices that support it.
 template <typename T>
-std::array<T, 3> nearest_segment(const std::array<T, 12>& s, int i0, int i1,
-                                 std::array<T, 4>& lm)
+NearestPoint<T> nearest_segment(const std::array<T, 12>& s, int i0, int i1)
 {
   const std::array<T, 3> a = vertex(s, i0);
   const std::array<T, 3> b = vertex(s, i1);
@@ -119,23 +125,11 @@ std::array<T, 3> nearest_segment(const std::array<T, 12>& s, int i0, int i1,
   const T at = dot3(a, t);
   const T tt = dot3(t, t);
   if (at >= 0 or tt == 0)
-  {
-    lm[i0] = 1;
-    lm[i1] = 0;
-    return a;
-  }
+    return {a, 1u << i0};
   else if (-at >= tt)
-  {
-    lm[i0] = 0;
-    lm[i1] = 1;
-    return b;
-  }
+    return {b, 1u << i1};
   else
   {
-    const T u = -at / tt;
-    lm[i0] = 1 - u;
-    lm[i1] = u;
-
     // x = t x (a x t) / t.t. Computing a + u t, or a x t by plain
     // products, cancels when |x| << |a|, and the inaccurate direction
     // of x can stall GJK on thin cells.
@@ -143,8 +137,9 @@ std::array<T, 3> nearest_segment(const std::array<T, 12>& s, int i0, int i1,
         = {math::difference_of_products(a[1], a[2], t[1], t[2]),
            math::difference_of_products(a[2], a[0], t[2], t[0]),
            math::difference_of_products(a[0], a[1], t[0], t[1])};
-    return {(t[1] * c[2] - t[2] * c[1]) / tt, (t[2] * c[0] - t[0] * c[2]) / tt,
-            (t[0] * c[1] - t[1] * c[0]) / tt};
+    return {{(t[1] * c[2] - t[2] * c[1]) / tt, (t[2] * c[0] - t[0] * c[2]) / tt,
+             (t[0] * c[1] - t[1] * c[0]) / tt},
+            (1u << i0) | (1u << i1)};
   }
 }
 
@@ -157,12 +152,10 @@ std::array<T, 3> nearest_segment(const std::array<T, 12>& s, int i0, int i1,
 ///
 /// @param[in] s Simplex vertices, row-major.
 /// @param[in] i0, i1, i2 Triangle vertex indices.
-/// @param[out] lm Barycentric coordinates; entries other than `i0`,
-/// `i1` and `i2` are zero.
-/// @return Closest point.
+/// @return Closest point and the vertices that support it.
 template <typename T>
-std::array<T, 3> nearest_triangle(const std::array<T, 12>& s, int i0, int i1,
-                                  int i2, std::array<T, 4>& lm)
+NearestPoint<T> nearest_triangle(const std::array<T, 12>& s, int i0, int i1,
+                                 int i2)
 {
   const std::array<int, 3> id = {i0, i1, i2};
   const std::array<std::array<T, 3>, 3> v
@@ -197,36 +190,29 @@ std::array<T, 3> nearest_triangle(const std::array<T, 12>& s, int i0, int i1,
         = {area2(p, v[1], v[2], j, k), area2(v[0], p, v[2], j, k),
            area2(v[0], v[1], p, j, k)};
     if (same_sign(mu, c[0]) and same_sign(mu, c[1]) and same_sign(mu, c[2]))
-    {
-      lm = {0, 0, 0, 0};
-      for (int m = 0; m < 3; ++m)
-        lm[id[m]] = c[m] / mu;
-      return p;
-    }
+      return {p, (1u << i0) | (1u << i1) | (1u << i2)};
 
     for (int m = 0; m < 3; ++m)
       test_edge[m] = !same_sign(mu, c[m]);
   }
 
   T d2 = std::numeric_limits<T>::max();
-  std::array<T, 3> x = {0, 0, 0};
+  NearestPoint<T> nearest = {{0, 0, 0}, 0};
   for (int m = 0; m < 3; ++m)
   {
     if (test_edge[m])
     {
-      std::array<T, 4> l = {0, 0, 0, 0};
-      const std::array<T, 3> x_edge
-          = nearest_segment(s, id[(m + 1) % 3], id[(m + 2) % 3], l);
-      if (T d2_edge = dot3(x_edge, x_edge); d2_edge < d2)
+      NearestPoint<T> edge
+          = nearest_segment(s, id[(m + 1) % 3], id[(m + 2) % 3]);
+      if (T d2_edge = dot3(edge.x, edge.x); d2_edge < d2)
       {
         d2 = d2_edge;
-        x = x_edge;
-        lm = l;
+        nearest = edge;
       }
     }
   }
 
-  return x;
+  return nearest;
 }
 
 /// @brief Point closest to the origin in the tetrahedron `s`.
@@ -236,11 +222,9 @@ std::array<T, 3> nearest_triangle(const std::array<T, 12>& s, int i0, int i1,
 /// disagrees with the tetrahedron's can be closest.
 ///
 /// @param[in] s Tetrahedron vertices, row-major.
-/// @param[out] lm Barycentric coordinates.
-/// @return Closest point.
+/// @return Closest point and the vertices that support it.
 template <typename T>
-std::array<T, 3> nearest_tetrahedron(const std::array<T, 12>& s,
-                                     std::array<T, 4>& lm)
+NearestPoint<T> nearest_tetrahedron(const std::array<T, 12>& s)
 {
   const std::array<T, 3> a = vertex(s, 0);
   const std::array<T, 3> b = vertex(s, 1);
@@ -261,32 +245,28 @@ std::array<T, 3> nearest_tetrahedron(const std::array<T, 12>& s,
   if (same_sign(mu, c[0]) and same_sign(mu, c[1]) and same_sign(mu, c[2])
       and same_sign(mu, c[3]))
   {
-    for (int m = 0; m < 4; ++m)
-      lm[m] = c[m] / mu;
-    return {0, 0, 0};
+    return {{0, 0, 0}, 0b1111};
   }
 
   // Test faces; a degenerate tetrahedron (mu = 0) tests all four
   constexpr int faces[4][3] = {{1, 2, 3}, {0, 2, 3}, {0, 1, 3}, {0, 1, 2}};
   T d2 = std::numeric_limits<T>::max();
-  std::array<T, 3> x = {0, 0, 0};
+  NearestPoint<T> nearest = {{0, 0, 0}, 0};
   for (int m = 0; m < 4; ++m)
   {
     if (mu == 0 or !same_sign(mu, c[m]))
     {
-      std::array<T, 4> l = {0, 0, 0, 0};
-      const std::array<T, 3> x_face
-          = nearest_triangle(s, faces[m][0], faces[m][1], faces[m][2], l);
-      if (T d2_face = dot3(x_face, x_face); d2_face < d2)
+      NearestPoint<T> face
+          = nearest_triangle(s, faces[m][0], faces[m][1], faces[m][2]);
+      if (T d2_face = dot3(face.x, face.x); d2_face < d2)
       {
         d2 = d2_face;
-        x = x_face;
-        lm = l;
+        nearest = face;
       }
     }
   }
 
-  return x;
+  return nearest;
 }
 
 /// @brief Point in simplex `s` closest to the origin.
@@ -299,22 +279,18 @@ std::array<T, 3> nearest_tetrahedron(const std::array<T, 12>& s,
 /// @tparam T Scalar type of the coordinates.
 /// @tparam simplex_size Number of points in the simplex (2, 3 or 4).
 /// @param[in] s Simplex vertices in 3D, row-major.
-/// @param[out] coordinates Barycentric coordinates of the closest point.
-/// Vertices not needed to express it have coordinate exactly zero.
-/// @return Closest point.
+/// @return Closest point and the vertices needed to express it.
 template <typename T, std::size_t simplex_size>
-std::array<T, 3> nearest_simplex(const std::array<T, 12>& s,
-                                 std::array<T, 4>& coordinates)
+NearestPoint<T> nearest_simplex(const std::array<T, 12>& s)
 {
   static_assert(simplex_size >= 2 and simplex_size <= 4,
                 "Simplex must have 2, 3 or 4 points.");
-  std::ranges::fill(coordinates, T(0));
   if constexpr (simplex_size == 2)
-    return nearest_segment(s, 0, 1, coordinates);
+    return nearest_segment(s, 0, 1);
   else if constexpr (simplex_size == 3)
-    return nearest_triangle(s, 0, 1, 2, coordinates);
+    return nearest_triangle(s, 0, 1, 2);
   else
-    return nearest_tetrahedron(s, coordinates);
+    return nearest_tetrahedron(s);
 }
 
 /// @brief 'support' function, finds point p in bd which maximises p.v
@@ -404,8 +380,6 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
   U s_max = std::max({std::abs(x_k[0]), std::abs(x_k[1]), std::abs(x_k[2])});
   // Initialize simplex (max simplex is a tetrahedron)
   std::array<U, 12> s = {x_k[0], x_k[1], x_k[2]};
-  std::array<U, 4> lmn = {0}; // Scratch memory for barycentric
-                              // coordinates of closest point in simplex
   std::size_t simplex_size = 1;
 
   // Begin GJK iteration. Pass k = max_iterations only checks the last
@@ -484,26 +458,28 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
     // Find nearest point x_k in the simplex and the subset of the simplex
     // that supports it
     const std::array<U, 3> x_prev = x_k;
+    impl_gjk::NearestPoint<U> nearest;
     switch (simplex_size)
     {
     case 2:
-      x_k = impl_gjk::nearest_simplex<U, 2>(s, lmn);
+      nearest = impl_gjk::nearest_simplex<U, 2>(s);
       break;
     case 3:
-      x_k = impl_gjk::nearest_simplex<U, 3>(s, lmn);
+      nearest = impl_gjk::nearest_simplex<U, 3>(s);
       break;
     case 4:
-      x_k = impl_gjk::nearest_simplex<U, 4>(s, lmn);
+      nearest = impl_gjk::nearest_simplex<U, 4>(s);
       break;
     default:
       throw std::runtime_error("Invalid simplex size");
     }
+    x_k = nearest.x;
 
-    // Keep points with non-zero values in lmn
+    // Keep the vertices that support x_k
     std::size_t j = 0;
     for (std::size_t i = 0; i < simplex_size; ++i)
     {
-      if (lmn[i] > 0)
+      if (nearest.vertices & (1u << i))
       {
         if (i > j)
         {
