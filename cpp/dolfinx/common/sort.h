@@ -237,10 +237,86 @@ std::vector<std::int32_t> sort_by_perm(std::span<const T> x, std::size_t shape1,
   return perm;
 }
 
+/// @cond
+namespace sort_impl
+{
+/// @brief Stable sort of the rows of a column-major 2D array: counting
+/// sort on the first column, then a stable sort of each run of equal
+/// first-column values on the other columns.
+///
+/// @param[in] x Columns to sort by, most to least significant.
+/// @param[in] x0_min Minimum value of `x[0]`.
+/// @param[in] num_buckets `max(x[0]) - x0_min + 1`.
+/// @return Permutation array, as for sort_by_perm().
+template <std::integral T>
+std::vector<std::int32_t> sort_by_perm_counting(std::span<std::span<const T>> x,
+                                                T x0_min,
+                                                std::size_t num_buckets)
+{
+  using uT = std::make_unsigned_t<T>;
+  std::span<const T> x0 = x.front();
+  auto bucket = [x0_min](T v) -> std::size_t
+  { return static_cast<uT>(v) - static_cast<uT>(x0_min); };
+
+  // Counting sort on the first column. After the scatter, `offsets[b]`
+  // is the end of bucket `b`.
+  std::vector<std::int32_t> offsets(num_buckets + 1, 0);
+  for (T v : x0)
+    ++offsets[bucket(v) + 1];
+  std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
+  std::vector<std::int32_t> perm(x0.size());
+  for (std::size_t i = 0; i < x0.size(); ++i)
+    perm[offsets[bucket(x0[i])]++] = i;
+
+  if (x.size() == 1)
+    return perm;
+
+  // Stable sort of each bucket on the remaining columns. Buckets are
+  // typically small, so insertion sort is used below a size limit.
+  auto less = [x](std::int32_t a, std::int32_t b)
+  {
+    for (std::size_t c = 1; c < x.size(); ++c)
+    {
+      if (x[c][a] != x[c][b])
+        return x[c][a] < x[c][b];
+    }
+    return false;
+  };
+  constexpr std::int32_t insertion_sort_max = 32;
+  std::int32_t b0 = 0;
+  for (std::size_t b = 0; b < num_buckets; ++b)
+  {
+    const std::int32_t b1 = offsets[b];
+    if (b1 - b0 > insertion_sort_max)
+      std::stable_sort(perm.begin() + b0, perm.begin() + b1, less);
+    else
+    {
+      for (std::int32_t i = b0 + 1; i < b1; ++i)
+      {
+        const std::int32_t p = perm[i];
+        std::int32_t j = i;
+        for (; j > b0 and less(p, perm[j - 1]); --j)
+          perm[j] = perm[j - 1];
+        perm[j] = p;
+      }
+    }
+    b0 = b1;
+  }
+
+  return perm;
+}
+} // namespace sort_impl
+/// @endcond
+
 /// @brief Compute the permutation array that sorts a 2D array, stored
 /// column-major, by row. Overload of the row-major sort_by_perm()
 /// above, selected when `x` is passed as spans of columns rather than
 /// one flattened span.
+///
+/// If the range of the first column, `max - min + 1`, is no larger than
+/// the number of rows, rows are bucketed by a counting sort on the
+/// first column and each bucket is sorted on the other columns.
+/// Otherwise the columns are radix sorted.
 ///
 /// @param[in] x Columns to sort by, most (`x[0]`) to least
 /// (`x.back()`) significant. To exclude a column from the sort key,
@@ -262,6 +338,16 @@ std::vector<std::int32_t> sort_by_perm(std::span<std::span<const T>> x)
 
   std::size_t shape1 = x.size();
   std::size_t shape0 = x.front().size();
+
+  if (shape0 > 0)
+  {
+    auto [x0_min, x0_max] = std::ranges::minmax(x.front());
+    using uT = std::make_unsigned_t<T>;
+    const std::uint64_t width
+        = static_cast<uT>(x0_max) - static_cast<uT>(x0_min);
+    if (width < shape0)
+      return sort_impl::sort_by_perm_counting(x, x0_min, width + 1);
+  }
 
   std::vector<std::int32_t> perm(shape0);
   std::iota(perm.begin(), perm.end(), 0);
