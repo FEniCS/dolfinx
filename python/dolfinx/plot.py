@@ -1,4 +1,4 @@
-# Copyright (C) 2021-2022 Jørgen S. Dokken and Garth N. Wells
+# Copyright (C) 2021-2026 Jørgen S. Dokken and Garth N. Wells
 #
 # This file is part of DOLFINx (https://www.fenicsproject.org)
 #
@@ -6,8 +6,10 @@
 """Support functions for plotting."""
 
 import functools
+from typing import overload
 
 import numpy as np
+import numpy.typing as npt
 
 from dolfinx import cpp as _cpp
 from dolfinx import fem, mesh
@@ -26,11 +28,27 @@ _first_order_vtk = {
     mesh.CellType.quadrilateral: 9,
     mesh.CellType.tetrahedron: 10,
     mesh.CellType.hexahedron: 12,
+    mesh.CellType.prism: 13,
+    mesh.CellType.pyramid: 14,
 }
 
 
+@overload
+def vtk_mesh(
+    msh: mesh.Mesh, dim: int | None = None, entities: npt.NDArray[np.int32] | None = None
+) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32], npt.NDArray[np.floating]]: ...
+
+
+@overload
+def vtk_mesh(
+    V: fem.FunctionSpace, entities: npt.NDArray[np.int32] | None = None
+) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32], npt.NDArray[np.floating]]: ...
+
+
 @functools.singledispatch
-def vtk_mesh(msh: mesh.Mesh, dim: int | None = None, entities=None):
+def vtk_mesh(
+    msh: mesh.Mesh, dim: int | None = None, entities: npt.NDArray[np.int32] | None = None
+) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32], npt.NDArray[np.floating]]:
     """Create VTK mesh topology data for mesh entities.
 
     The vertex indices in the returned topology array are the indices
@@ -49,14 +67,12 @@ def vtk_mesh(msh: mesh.Mesh, dim: int | None = None, entities=None):
         dim = msh.topology.dim
 
     cell_type = _cpp.mesh.cell_entity_type(msh.topology.cell_type, dim, 0)
-    if cell_type == mesh.CellType.prism:
-        raise RuntimeError("Plotting of prism meshes not supported")
 
     # Use all local cells if not supplied
     if entities is None:
         entities = np.arange(msh.topology.index_map(dim).size_local, dtype=np.int32)
 
-    geometry_entities = _cpp.mesh.entities_to_geometry(msh._cpp_object, dim, entities, False)
+    geometry_entities = _cpp.mesh.entities_to_geometry(msh._cpp_object, dim, entities, False, 1)
 
     num_nodes_per_cell = geometry_entities.shape[1]
     map_vtk = np.argsort(_cpp.io.perm_vtk(cell_type, num_nodes_per_cell))
@@ -68,14 +84,16 @@ def vtk_mesh(msh: mesh.Mesh, dim: int | None = None, entities=None):
     topology[:, 1:] = vtk_topology
 
     # Array holding the cell type (shape) for each cell
-    vtk_type = _cpp.io.get_vtk_cell_type(cell_type, dim)
+    vtk_type = _cpp.io.get_vtk_cell_type(cell_type, num_nodes_per_cell)
     cell_types = np.full(len(entities), vtk_type)
 
     return topology.reshape(-1), cell_types, msh.geometry.x
 
 
-@vtk_mesh.register
-def _(V: fem.FunctionSpace, entities=None):  # type: ignore
+@vtk_mesh.register  # type: ignore[attr-defined]
+def _(
+    V: fem.FunctionSpace, entities: npt.NDArray[np.int32] | None = None
+) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32], npt.NDArray[np.floating]]:
     """Create VTK mesh topology based on the degree-of-freedom coordinates.
 
     This function supports visualisation when the degree of the finite
@@ -100,20 +118,20 @@ def _(V: fem.FunctionSpace, entities=None):  # type: ignore
         "DP",
         "P",
     ]:
-        raise RuntimeError(
-            "Can only create meshes from continuous or discontinuous Lagrange"
-            "spaces, not {V.ufl_element().family_name}."
+        raise ValueError(
+            "Can only create meshes from continuous or discontinuous Lagrange "
+            f"spaces, not {V.ufl_element().family_name}."
         )
 
     degree = V.ufl_element().degree
     if degree == 0:
-        raise RuntimeError("Cannot create topology from cellwise constants.")
+        raise ValueError("Cannot create topology from cellwise constants.")
 
     # Use all local cells if not supplied
     msh = V.mesh
     tdim = msh.topology.dim
     if entities is None:
-        entities = range(msh.topology.index_map(tdim).size_local)
+        entities = np.arange(msh.topology.index_map(tdim).size_local, dtype=np.int32)
 
     dofmap = V.dofmap
     num_dofs_per_cell = V.dofmap.dof_layout.num_dofs
@@ -121,11 +139,13 @@ def _(V: fem.FunctionSpace, entities=None):  # type: ignore
     perm = np.argsort(_cpp.io.perm_vtk(cell_type, num_dofs_per_cell))
 
     vtk_type = (
-        _first_order_vtk[cell_type] if degree == 1 else _cpp.io.get_vtk_cell_type(cell_type, tdim)
+        _first_order_vtk[cell_type]
+        if degree == 1
+        else _cpp.io.get_vtk_cell_type(cell_type, num_dofs_per_cell)
     )
-    cell_types = np.full(len(entities), vtk_type)
+    cell_types = np.full(entities.size, vtk_type)
 
-    topology = np.zeros((len(entities), num_dofs_per_cell + 1), dtype=np.int32)
+    topology = np.zeros((entities.size, num_dofs_per_cell + 1), dtype=np.int32)
     topology[:, 0] = num_dofs_per_cell
     dofmap_ = dofmap.list
     topology[:, 1:] = dofmap_[entities][:, perm]

@@ -65,14 +65,15 @@ values = element.tabulate(0, lattice)[0, :, :]
 if MPI.COMM_WORLD.size == 1:
     for i in range(values.shape[1]):
         plt.plot(lattice, values[:, i])
-    plt.plot(element._element.points, [0] * 11, "ko")
-    plt.ylim([-1, 6])
+    plt.plot(element.basix_element.points, [0] * 11, "ko")
+    plt.ylim((-1, 6))
     plt.savefig("demo_lagrange_variants_equispaced_10.png")
     plt.clf()
 # -
 
-# ![The basis functions of a degree 10 Lagrange space defined using
-# equispaced points.](demo_lagrange_variants_equispaced_10.png)
+# ```{figure} demo_lagrange_variants_equispaced_10.png
+# :alt: Degree 10 Lagrange basis functions on equispaced points.
+# ```
 #
 # The basis functions exhibit large peaks towards the ends of the
 # interval. This is known as [Runge's
@@ -97,14 +98,15 @@ values = element.tabulate(0, lattice)[0, :, :]
 if MPI.COMM_WORLD.size == 1:  # Skip this plotting in parallel
     for i in range(values.shape[1]):
         plt.plot(lattice, values[:, i])
-    plt.plot(element._element.points, [0] * 11, "ko")
-    plt.ylim([-1, 6])
+    plt.plot(element.basix_element.points, [0] * 11, "ko")
+    plt.ylim((-1, 6))
     plt.savefig("demo_lagrange_variants_gll_10.png")
     plt.clf()
 # -
 
-# ![The basis functions of a degree 10 Lagrange space defined using GLL
-# points.](demo_lagrange_variants_gll_10.png)
+# ```{figure} demo_lagrange_variants_gll_10.png
+# :alt: Degree 10 Lagrange basis functions on GLL points.
+# ```
 #
 # The points are clustered towards the endpoints of the interval, and
 # the basis functions do not exhibit Runge's phenomenon.
@@ -152,7 +154,7 @@ for variant in [basix.LagrangeVariant.equispaced, basix.LagrangeVariant.gll_warp
         plt.plot(pts, [saw_tooth(i[0]) for i in pts], "k--")
         plt.plot(pts, values, "r-")
         plt.legend(["function", "approximation"])
-        plt.ylim([-0.1, 0.4])
+        plt.ylim((-0.1, 0.4))
         plt.title(variant.name)
         plt.savefig(f"demo_lagrange_variants_interpolation_{variant.name}.png")
         plt.clf()

@@ -1,4 +1,5 @@
 # Copyright (C) 2026 Jack S. Hale, Chris N. Richardson
+# Copyright (C) 2026 Garth N. Wells
 #
 # This file is part of DOLFINx (https://www.fenicsproject.org)
 #
@@ -39,7 +40,14 @@ class SuperLUDistMatrix(Generic[_T]):
         | _cpp.la.SuperLUDistMatrix_complex128
     )
 
-    def __init__(self, matrix):
+    def __init__(
+        self,
+        matrix: (
+            _cpp.la.SuperLUDistMatrix_float32
+            | _cpp.la.SuperLUDistMatrix_float64
+            | _cpp.la.SuperLUDistMatrix_complex128
+        ),
+    ):
         """Create a SuperLU_DIST matrix.
 
         Args:
@@ -70,6 +78,11 @@ def superlu_dist_matrix(A: dolfinx.la.MatrixCSR[_T]) -> SuperLUDistMatrix[_T]:
         A SuperLU_DIST matrix.
     """
     dtype = A.data.dtype
+    stype: (
+        type[_cpp.la.SuperLUDistMatrix_float32]
+        | type[_cpp.la.SuperLUDistMatrix_float64]
+        | type[_cpp.la.SuperLUDistMatrix_complex128]
+    )
     if np.issubdtype(dtype, np.float32):
         stype = _cpp.la.SuperLUDistMatrix_float32
     elif np.issubdtype(dtype, np.float64):
@@ -77,8 +90,8 @@ def superlu_dist_matrix(A: dolfinx.la.MatrixCSR[_T]) -> SuperLUDistMatrix[_T]:
     elif np.issubdtype(dtype, np.complex128):
         stype = _cpp.la.SuperLUDistMatrix_complex128
     else:
-        raise NotImplementedError(f"Type {dtype} not supported.")
-    return SuperLUDistMatrix(stype(A._cpp_object))
+        raise TypeError(f"Type {dtype} not supported.")
+    return SuperLUDistMatrix(stype(A._cpp_object))  # type: ignore[arg-type]
 
 
 class SuperLUDistSolver(Generic[_T]):
@@ -90,7 +103,14 @@ class SuperLUDistSolver(Generic[_T]):
         | _cpp.la.SuperLUDistSolver_complex128
     )
 
-    def __init__(self, solver):
+    def __init__(
+        self,
+        solver: (
+            _cpp.la.SuperLUDistSolver_float32
+            | _cpp.la.SuperLUDistSolver_float64
+            | _cpp.la.SuperLUDistSolver_complex128
+        ),
+    ):
         """Create a SuperLU_DIST solver.
 
         Args:
@@ -103,7 +123,7 @@ class SuperLUDistSolver(Generic[_T]):
         """
         self._cpp_object = solver
 
-    def set_option(self, name: str, value: str):
+    def set_option(self, name: str, value: str) -> None:
         """Set SuperLU_DIST option for solve.
 
         See SuperLU_DIST User's Guide for option names and values.
@@ -119,7 +139,7 @@ class SuperLUDistSolver(Generic[_T]):
         """
         self._cpp_object.set_option(name, value)
 
-    def set_A(self, A: SuperLUDistMatrix[_T], fact: str):
+    def set_A(self, A: SuperLUDistMatrix[_T], fact: str) -> None:
         """Set assembled left-hand side matrix.
 
         Args:
@@ -128,7 +148,7 @@ class SuperLUDistSolver(Generic[_T]):
                 ``"SamePattern_SameRowPerm"``. See the SuperLU_DIST
                 documentation for the meaning of these values.
         """
-        self._cpp_object.set_A(A._cpp_object, fact)
+        self._cpp_object.set_A(A._cpp_object, fact)  # type: ignore[arg-type]
 
     def solve(self, b: dolfinx.la.Vector[_T], u: dolfinx.la.Vector[_T]) -> int:
         """Solve linear system :math:`Au = b`.
@@ -159,7 +179,7 @@ class SuperLUDistSolver(Generic[_T]):
         Returns:
            SuperLU_DIST return integer from ``p*gssvx`` routine.
         """
-        return self._cpp_object.solve(b._cpp_object, u._cpp_object)
+        return self._cpp_object.solve(b._cpp_object, u._cpp_object)  # type: ignore[arg-type]
 
 
 def superlu_dist_solver(A: SuperLUDistMatrix[_T]) -> SuperLUDistSolver[_T]:
@@ -167,8 +187,9 @@ def superlu_dist_solver(A: SuperLUDistMatrix[_T]) -> SuperLUDistSolver[_T]:
 
     Solve linear system :math:`Au = b` via LU decomposition.
 
-    The SuperLU_DIST solver has options set to upstream defaults, except
-    PrintStat (verbose solver output) set to NO.
+    The solver sets PrintStat to NO, ColPerm to PARMETIS and ParSymbFact
+    to YES. All other options keep their upstream defaults. Selecting
+    METIS_AT_PLUS_A uses the same column ordering on every rank.
 
     Args:
         A: Assembled left-hand side matrix :math:`A`.
@@ -177,6 +198,11 @@ def superlu_dist_solver(A: SuperLUDistMatrix[_T]) -> SuperLUDistSolver[_T]:
         A SuperLU_DIST solver.
     """
     dtype = A.dtype
+    stype: (
+        type[_cpp.la.SuperLUDistSolver_float32]
+        | type[_cpp.la.SuperLUDistSolver_float64]
+        | type[_cpp.la.SuperLUDistSolver_complex128]
+    )
     if np.issubdtype(dtype, np.float32):
         stype = _cpp.la.SuperLUDistSolver_float32
     elif np.issubdtype(dtype, np.float64):
@@ -184,5 +210,5 @@ def superlu_dist_solver(A: SuperLUDistMatrix[_T]) -> SuperLUDistSolver[_T]:
     elif np.issubdtype(dtype, np.complex128):
         stype = _cpp.la.SuperLUDistSolver_complex128
     else:
-        raise NotImplementedError(f"Type {dtype} not supported.")
-    return SuperLUDistSolver(stype(A._cpp_object))
+        raise TypeError(f"Type {dtype} not supported.")
+    return SuperLUDistSolver(stype(A._cpp_object))  # type: ignore[arg-type]

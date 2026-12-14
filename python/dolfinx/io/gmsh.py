@@ -1,5 +1,5 @@
 # Copyright (C) 2022-2026 Jørgen S. Dokken, Henrik N. T. Finsberg and
-# Paul T. Kühner
+# Paul T. Kühner and Garth N. Wells
 #
 # This file is part of DOLFINx (https://www.fenicsproject.org)
 #
@@ -7,7 +7,6 @@
 """Tools to extract data from Gmsh models."""
 
 import typing
-from collections.abc import Callable
 from pathlib import Path
 
 from mpi4py import MPI as _MPI
@@ -20,11 +19,19 @@ import basix.ufl
 import ufl
 from dolfinx import cpp as _cpp
 from dolfinx import default_real_type
-from dolfinx.cpp.graph import AdjacencyList_int32 as _AdjacencyList_int32
 from dolfinx.fem import coordinate_element
-from dolfinx.graph import AdjacencyList, adjacencylist
+from dolfinx.graph import adjacencylist
 from dolfinx.io.utils import distribute_entity_data
-from dolfinx.mesh import CellType, Mesh, MeshTags, create_mesh, meshtags_from_entities
+from dolfinx.mesh import (
+    CellType,
+    GhostMode,
+    Mesh,
+    MeshTags,
+    _Partitioner,
+    _wrap_partitioner,
+    create_mesh,
+    meshtags_from_entities,
+)
 
 __all__ = [
     "MeshData",
@@ -78,10 +85,58 @@ _gmsh_to_cells = {
     14: ("pyramid", 2),
     15: ("point", 0),
     21: ("triangle", 3),
+    23: ("triangle", 4),
+    25: ("triangle", 5),
     26: ("interval", 3),
+    27: ("interval", 4),
+    28: ("interval", 5),
     29: ("tetrahedron", 3),
+    30: ("tetrahedron", 4),
+    31: ("tetrahedron", 5),
     36: ("quadrilateral", 3),
+    37: ("quadrilateral", 4),
+    38: ("quadrilateral", 5),
+    42: ("triangle", 6),
+    43: ("triangle", 7),
+    44: ("triangle", 8),
+    45: ("triangle", 9),
+    46: ("triangle", 10),
+    47: ("quadrilateral", 6),
+    48: ("quadrilateral", 7),
+    49: ("quadrilateral", 8),
+    50: ("quadrilateral", 9),
+    51: ("quadrilateral", 10),
+    62: ("interval", 6),
+    63: ("interval", 7),
+    64: ("interval", 8),
+    65: ("interval", 9),
+    66: ("interval", 10),
+    71: ("tetrahedron", 6),
+    72: ("tetrahedron", 7),
+    73: ("tetrahedron", 8),
+    74: ("tetrahedron", 9),
+    75: ("tetrahedron", 10),
+    90: ("prism", 3),
+    91: ("prism", 4),
     92: ("hexahedron", 3),
+    93: ("hexahedron", 4),
+    94: ("hexahedron", 5),
+    95: ("hexahedron", 6),
+    96: ("hexahedron", 7),
+    97: ("hexahedron", 8),
+    98: ("hexahedron", 9),
+    106: ("prism", 5),
+    107: ("prism", 6),
+    108: ("prism", 7),
+    109: ("prism", 8),
+    110: ("prism", 9),
+    118: ("pyramid", 3),
+    119: ("pyramid", 4),
+    120: ("pyramid", 5),
+    121: ("pyramid", 6),
+    122: ("pyramid", 7),
+    123: ("pyramid", 8),
+    124: ("pyramid", 9),
 }
 
 
@@ -146,12 +201,12 @@ def ufl_mesh(gmsh_cell: int, gdim: int, dtype: npt.DTypeLike) -> ufl.Mesh:
         degree,
         basix.LagrangeVariant.equispaced,
         shape=(gdim,),
-        dtype=dtype,  # type: ignore[arg-type]
+        dtype=dtype,
     )
     return ufl.Mesh(element)
 
 
-def cell_perm_array(cell_type: CellType, num_nodes: int) -> list[int]:
+def cell_perm_array(cell_type: CellType, num_nodes: int) -> npt.NDArray[np.uint16]:
     """Array for permuting Gmsh ordering to DOLFINx ordering.
 
     Args:
@@ -166,7 +221,7 @@ def cell_perm_array(cell_type: CellType, num_nodes: int) -> list[int]:
 
 
 def extract_topology_and_markers(
-    model, name: str | None = None
+    model: typing.Any, name: str | None = None
 ) -> tuple[dict[int, TopologyDict], dict[str, PhysicalGroup]]:
     """Extract entities with a physical marker in the Gmsh model.
 
@@ -213,16 +268,17 @@ def extract_topology_and_markers(
             for entity_type, entity_tag, entity_topology in zip(
                 entity_types, entity_tags, entity_topologies, strict=True
             ):
-                # Determine number of local nodes per element to create the
-                # topology of the elements
-                properties = model.mesh.getElementProperties(entity_type)
-                name, dim, _, num_nodes, _, _ = properties
+                if len(entity_tag) == 0:
+                    continue
 
-                # Array of shape (num_elements,num_nodes_per_element)
+                # Array of shape (num_elements, num_nodes_per_element)
                 # containing the topology of the elements on this entity.
-                # NOTE: Gmsh indexing starts with one, we therefore
-                # subtract 1 from each node to use zero-based numbering
-                topology = entity_topology.reshape(-1, num_nodes) - 1
+                # The node count is taken from the data rather than from
+                # Gmsh: getElementProperties has no reference element for
+                # some higher-degree types, the cubic prism among them.
+                # NOTE: Gmsh indexing starts at one, so subtract 1 from
+                # each node to get zero-based numbering
+                topology = entity_topology.reshape(len(entity_tag), -1) - 1
 
                 # Create marker array of length of number of tagged cells
                 marker = np.full_like(entity_tag, tag)
@@ -248,7 +304,7 @@ def extract_topology_and_markers(
     return topologies, physical_groups
 
 
-def extract_geometry(model, name: str | None = None) -> npt.NDArray[np.float64]:
+def extract_geometry(model: typing.Any, name: str | None = None) -> npt.NDArray[np.float64]:
     """Extract the mesh geometry from a Gmsh model.
 
     Returns an array of shape ``(num_nodes, 3)``, where the i-th row
@@ -278,19 +334,20 @@ def extract_geometry(model, name: str | None = None) -> npt.NDArray[np.float64]:
     # order as their unique node index. We therefore sort nodes in
     # geometry according to the unique index
     perm_sort = np.argsort(indices)
-    assert np.all(indices[perm_sort] == np.arange(len(indices)))
-    return points[perm_sort]
+    if not np.all(indices[perm_sort] == np.arange(len(indices))):
+        raise RuntimeError("Gmsh model node indices are not contiguous.")
+    return typing.cast(npt.NDArray[np.float64], points[perm_sort])
 
 
 def model_to_mesh(
-    model,
+    model: typing.Any,
     comm: _MPI.Comm,
     rank: int,
     gdim: int = 3,
-    partitioner: Callable[[_MPI.Comm, int, int, _AdjacencyList_int32], _AdjacencyList_int32]
-    | None = None,
-    dtype=default_real_type,
+    partitioner: _Partitioner | None = None,
+    dtype: npt.DTypeLike = default_real_type,
     max_facet_to_cell_links: int = 2,
+    ghost_mode: GhostMode = GhostMode.none,
 ) -> MeshData:
     """Create a Mesh from a Gmsh model.
 
@@ -303,12 +360,14 @@ def model_to_mesh(
         model: Gmsh model.
         comm: MPI communicator to use for mesh creation.
         rank: MPI rank that the Gmsh model is initialized on.
-        gdim: Geometrical dimension of the mesh.
+        gdim: Geometric dimension of the mesh.
         partitioner: Function that computes the parallel
             distribution of cells across MPI ranks.
         dtype: Data-type used for the mesh coordinates
         max_facet_to_cell_links: Maximum number of cells a facet can
-                    be connected to.
+            be connected to.
+        ghost_mode: Ghost mode used in the mesh partitioning, passed to
+            ``partitioner`` at call time.
 
     Returns:
         MeshData with mesh and tags of corresponding entities by
@@ -324,8 +383,12 @@ def model_to_mesh(
         creation for efficient access.
     """
     valid_mesh = None
+    x = np.empty((0, gdim), dtype=dtype)
+    topologies: dict[int, TopologyDict] = {}
+    physical_groups: dict[str, PhysicalGroup] = {}
     if comm.rank == rank:
-        assert model is not None, "Gmsh model is None on rank responsible for mesh creation."
+        if model is None:
+            raise ValueError("Gmsh model is None on rank responsible for mesh creation.")
         # Get mesh geometry and mesh topology for each element
         x = extract_geometry(model)
         topologies, physical_groups = extract_topology_and_markers(model)
@@ -333,17 +396,21 @@ def model_to_mesh(
 
         # Extract Gmsh entity (cell) id, topological dimension and number
         # of nodes which is used to create an appropriate coordinate
-        # element, and seperate higher topological entities from lower
+        # element, and separate higher topological entities from lower
         # topological entities (e.g. facets, ridges and peaks).
         num_unique_entities = len(topologies.keys())
         element_ids = np.zeros(num_unique_entities, dtype=np.int32)
         entity_tdim = np.zeros(num_unique_entities, dtype=np.int32)
         num_nodes_per_element = np.zeros(num_unique_entities, dtype=np.int32)
-        for i, element in enumerate(topologies.keys()):
-            _, dim, _, num_nodes, _, _ = model.mesh.getElementProperties(element)
+        for i, (element, element_data) in enumerate(topologies.items()):
+            if element in _gmsh_to_cells:
+                shape, _ = _gmsh_to_cells[element]
+                dim = _cpp.mesh.cell_dim(_cpp.mesh.to_type(shape))
+            else:
+                _, dim, _, _, _, _ = model.mesh.getElementProperties(element)
             element_ids[i] = element
             entity_tdim[i] = dim
-            num_nodes_per_element[i] = num_nodes
+            num_nodes_per_element[i] = element_data["topology"].shape[1]
 
         # Broadcast information to all other ranks
         entity_tdim, element_ids, num_nodes_per_element = comm.bcast(
@@ -354,7 +421,7 @@ def model_to_mesh(
 
     valid_mesh = comm.bcast(valid_mesh, root=rank)
     if not valid_mesh:
-        raise RuntimeError("No 'physical groups' in gmsh mesh. Cannot continue.")
+        raise ValueError("No 'physical groups' in gmsh mesh. Cannot continue.")
 
     # Sort elements by descending dimension
     perm_sort = np.argsort(entity_tdim)[::-1]
@@ -382,7 +449,7 @@ def model_to_mesh(
 
     error_msg = comm.bcast(error_msg, root=rank)
     if error_msg != "":
-        raise RuntimeError(error_msg)
+        raise ValueError(error_msg)
 
     # Extract entity -> node connectivity for all cells and sub-entities
     # marked in the GMSH model
@@ -398,7 +465,7 @@ def model_to_mesh(
             meshtags[codim].append((gmsh_entity_id, marked_entities, entity_values))
         else:
             # Any other process than input rank does not have any entities
-            marked_entities = np.empty((0, num_nodes_per_element[position]), dtype=np.int32)
+            marked_entities = np.empty((0, num_nodes_per_element[position]), dtype=np.int64)
             entity_values = np.empty((0,), dtype=np.int32)
             meshtags[codim].append((gmsh_entity_id, marked_entities, entity_values))
 
@@ -412,14 +479,12 @@ def model_to_mesh(
 
         # Get cell->node connectivity and  permute to FEniCS ordering
         gmsh_cell_perm = cell_perm_array(_cpp.mesh.to_type(str(ufl_domain.ufl_cell())), num_nodes)
-        cell_connectivity = cell_tags[:, gmsh_cell_perm].copy().flatten()
+        cell_connectivity = cell_tags[:, gmsh_cell_perm].reshape(-1)
         cell_connectivities.append(cell_connectivity)
         ufl_domains.append(ufl_domain)
 
-    # Create a distributed mesh, where mesh nodes are only destributed from
+    # Create a distributed mesh, where mesh nodes are only distributed from
     # the input rank
-    if comm.rank != rank:
-        x = np.empty([0, gdim], dtype=dtype)  # No nodes on other than root rank
     if len(ufl_domains) > 1:
         cmaps = []
         for ufl_domain in ufl_domains:
@@ -434,13 +499,17 @@ def model_to_mesh(
                 )._cpp_object
             )
         # The mixed topology constructor is not great at the moment
-        cpp_mesh = _cpp.mesh.create_mesh(
+        cpp_mesh = _cpp.mesh._create_mixed_mesh(
             comm,
             cell_connectivities,
             cmaps,
             x[:, :gdim].astype(dtype).copy(),
-            partitioner,
+            _wrap_partitioner(partitioner),
+            ghost_mode,
             max_facet_to_cell_links,
+            1,
+            cell_weights=None,
+            reorder_fn=None,
         )
         mesh = Mesh(cpp_mesh, None)
 
@@ -453,11 +522,11 @@ def model_to_mesh(
             ufl_domains[0],
             x[:, :gdim].astype(dtype, copy=False),
             partitioner,
+            ghost_mode=ghost_mode,
             max_facet_to_cell_links=max_facet_to_cell_links,
         )
-    assert tdim == mesh.topology.dim, (
-        f"{mesh.topology.dim=} does not match Gmsh model dimension {tdim}"
-    )
+    if tdim != mesh.topology.dim:
+        raise ValueError(f"{mesh.topology.dim=} does not match Gmsh model dimension {tdim}")
 
     # Create MeshTags for all sub entities
     topology = mesh.topology
@@ -472,10 +541,8 @@ def model_to_mesh(
             dolfinx_meshtags[key] = None
             continue
 
-        if (
-            codim == 1 and topology.cell_type == CellType.prism
-        ) or topology.cell_type == CellType.pyramid:
-            raise RuntimeError(f"Unsupported facet tag for type {topology.cell_type}")
+        if codim == 1 and topology.cell_type in (CellType.prism, CellType.pyramid):
+            raise ValueError(f"Unsupported facet tag for type {topology.cell_type}")
 
         # Distribute entity data [[e0_v0, e0_v1, ...], [e1_v0, e1_v1, ...],
         # ...] which is made in global input indices to local indices on
@@ -488,9 +555,9 @@ def model_to_mesh(
         mesh.topology.create_connectivity(tdim - codim, tdim)
         adj = adjacencylist(local_entities)
         et = meshtags_from_entities(
-            mesh, tdim - codim, adj, local_values.astype(np.int32, copy=False)
+            mesh, tdim - codim, adj, local_values.astype(np.int32, copy=False), name=key
         )
-        et.name = key
+
         dolfinx_meshtags[key] = et
 
     # Broadcast physical groups (string to integer mapping) to all ranks
@@ -507,7 +574,8 @@ def read_from_msh(
     comm: _MPI.Comm,
     rank: int = 0,
     gdim: int = 3,
-    partitioner: Callable[[_MPI.Comm, int, int, AdjacencyList], _AdjacencyList_int32] | None = None,
+    partitioner: _Partitioner | None = None,
+    ghost_mode: GhostMode = GhostMode.none,
 ) -> MeshData:
     """Read a Gmsh .msh file and return a mesh and cell facet markers.
 
@@ -519,9 +587,10 @@ def read_from_msh(
         comm: MPI communicator to create the mesh on.
         rank: Rank of ``comm`` responsible for reading the ``.msh``
             file.
-        gdim: Geometric dimension of the mesh
+        gdim: Geometric dimension of the mesh.
         partitioner: Function that computes the parallel
             distribution of cells across MPI ranks.
+        ghost_mode: Ghost mode used in the mesh partitioning.
 
     Returns:
         Meshdata with mesh, cell tags, facet tags, edge tags,
@@ -530,19 +599,23 @@ def read_from_msh(
     """
     try:
         import gmsh
-    except ModuleNotFoundError:
+    except ModuleNotFoundError as err:
         # Python 3.11+ adds the add_note method to exceptions
         # e.add_note("Gmsh must be installed to import dolfinx.io.gmsh")
         raise ModuleNotFoundError(
             "No module named 'gmsh': dolfinx.io.gmsh.read_from_msh requires Gmsh.", name="gmsh"
-        )
+        ) from err
 
     if comm.rank == rank:
         gmsh.initialize()
         gmsh.model.add("Mesh from file")
         gmsh.merge(str(filename))
-        msh = model_to_mesh(gmsh.model, comm, rank, gdim=gdim, partitioner=partitioner)
+        msh = model_to_mesh(
+            gmsh.model, comm, rank, gdim=gdim, partitioner=partitioner, ghost_mode=ghost_mode
+        )
         gmsh.finalize()
         return msh
     else:
-        return model_to_mesh(gmsh.model, comm, rank, gdim=gdim, partitioner=partitioner)
+        return model_to_mesh(
+            gmsh.model, comm, rank, gdim=gdim, partitioner=partitioner, ghost_mode=ghost_mode
+        )

@@ -86,6 +86,8 @@ def unit_cell_points(cell_type, dtype):
             ],
             dtype=dtype,
         )
+    else:
+        raise ValueError(f"Unsupported {cell_type=}")
 
 
 def unit_cell(cell_type, dtype, random_order=True):
@@ -197,7 +199,7 @@ def two_unit_cells(cell_type, dtype, agree=False, random_order=True, return_orde
 @pytest.mark.skip_in_parallel
 @parametrize_cell_types
 @parametrize_dtypes
-def test_facet_integral(cell_type, dtype):
+def test_facet_integral(cell_type, dtype) -> None:
     """Test that the integral of a function over a facet is correct."""
     xtype = np.real(dtype(0)).dtype
     for count in range(5):
@@ -247,7 +249,7 @@ def test_facet_integral(cell_type, dtype):
 @pytest.mark.skip_in_parallel
 @parametrize_cell_types
 @parametrize_dtypes
-def test_facet_normals(cell_type, dtype):
+def test_facet_normals(cell_type, dtype) -> None:
     """Test that FacetNormal is outward facing."""
     xtype = np.real(dtype(0)).dtype
     for count in range(5):
@@ -323,7 +325,7 @@ def test_facet_normals(cell_type, dtype):
 @pytest.mark.parametrize("space_type", ["Lagrange", "DG"])
 @parametrize_cell_types
 @parametrize_dtypes
-def test_plus_minus(cell_type, space_type, dtype):
+def test_plus_minus(cell_type, space_type, dtype) -> None:
     """Test that ('+') and ('-') give the same value for continuous functions."""
     xtype = np.real(dtype(0)).dtype
     results = []
@@ -345,7 +347,7 @@ def test_plus_minus(cell_type, space_type, dtype):
 @pytest.mark.parametrize("pm", ["+", "-"])
 @parametrize_cell_types
 @parametrize_dtypes
-def test_plus_minus_simple_vector(cell_type, pm, dtype):
+def test_plus_minus_simple_vector(cell_type, pm, dtype) -> None:
     """Test that ('+') and ('-') match up with the correct DOFs for DG functions."""
     xtype = np.real(dtype(0)).dtype
     results = []
@@ -372,16 +374,16 @@ def test_plus_minus_simple_vector(cell_type, pm, dtype):
     # Check that the above vectors all have the same values as the first
     # one, but permuted due to differently ordered dofs
     dofmap0 = spaces[0].mesh.geometry.dofmaps[0]
-    for result, space in zip(results[1:], spaces[1:]):
+    for result, space in zip(results[1:], spaces[1:], strict=True):
         # Get the data relating to two results
         dofmap1 = space.mesh.geometry.dofmaps[0]
 
         # For each cell
         for cell in range(2):
             # For each point in cell 0 in the first mesh
-            for dof0, point0 in zip(spaces[0].dofmap.cell_dofs(cell), dofmap0[cell]):
+            for dof0, point0 in zip(spaces[0].dofmap.cell_dofs(cell), dofmap0[cell], strict=True):
                 # Find the point in the cell 0 in the second mesh
-                for dof1, point1 in zip(space.dofmap.cell_dofs(cell), dofmap1[cell]):
+                for dof1, point1 in zip(space.dofmap.cell_dofs(cell), dofmap1[cell], strict=True):
                     if np.allclose(
                         spaces[0].mesh.geometry.x[point0], space.mesh.geometry.x[point1]
                     ):
@@ -398,7 +400,7 @@ def test_plus_minus_simple_vector(cell_type, pm, dtype):
 @pytest.mark.parametrize("pm2", ["+", "-"])
 @parametrize_cell_types
 @parametrize_dtypes
-def test_plus_minus_vector(cell_type, pm1, pm2, dtype):
+def test_plus_minus_vector(cell_type, pm1, pm2, dtype) -> None:
     """Test that ('+') and ('-') match up with the correct DOFs for DG functions."""
     xtype = np.real(dtype(0)).dtype
     results = []
@@ -427,16 +429,16 @@ def test_plus_minus_vector(cell_type, pm1, pm2, dtype):
     # Check that the above vectors all have the same values as the first
     # one, but permuted due to differently ordered dofs
     dofmap0 = spaces[0].mesh.geometry.dofmaps[0]
-    for result, space in zip(results[1:], spaces[1:]):
+    for result, space in zip(results[1:], spaces[1:], strict=True):
         # Get the data relating to two results
         dofmap1 = space.mesh.geometry.dofmaps[0]
 
         # For each cell
         for cell in range(2):
             # For each point in cell 0 in the first mesh
-            for dof0, point0 in zip(spaces[0].dofmap.cell_dofs(cell), dofmap0[cell]):
+            for dof0, point0 in zip(spaces[0].dofmap.cell_dofs(cell), dofmap0[cell], strict=True):
                 # Find the point in the cell 0 in the second mesh
-                for dof1, point1 in zip(space.dofmap.cell_dofs(cell), dofmap1[cell]):
+                for dof1, point1 in zip(space.dofmap.cell_dofs(cell), dofmap1[cell], strict=True):
                     if np.allclose(
                         spaces[0].mesh.geometry.x[point0], space.mesh.geometry.x[point1]
                     ):
@@ -453,7 +455,7 @@ def test_plus_minus_vector(cell_type, pm1, pm2, dtype):
 @pytest.mark.parametrize("pm2", ["+", "-"])
 @parametrize_cell_types
 @parametrize_dtypes
-def test_plus_minus_matrix(cell_type, pm1, pm2, dtype):
+def test_plus_minus_matrix(cell_type, pm1, pm2, dtype) -> None:
     """Test that ('+') and ('-') match up with the correct DOFs for DG functions."""
     xtype = np.real(dtype(0)).dtype
     results = []
@@ -478,7 +480,7 @@ def test_plus_minus_matrix(cell_type, pm1, pm2, dtype):
     # Check that the above matrices all have the same values, but
     # permuted due to differently ordered dofs
     dofmap0 = spaces[0].mesh.geometry.dofmaps[0]
-    for result, space in zip(results[1:], spaces[1:]):
+    for result, space in zip(results[1:], spaces[1:], strict=True):
         # Get the data relating to two results
         dofmap1 = space.mesh.geometry.dofmaps[0]
         dof_order = []
@@ -486,9 +488,9 @@ def test_plus_minus_matrix(cell_type, pm1, pm2, dtype):
         # For each cell
         for cell in range(2):
             # For each point in cell 0 in the first mesh
-            for dof0, point0 in zip(spaces[0].dofmap.cell_dofs(cell), dofmap0[cell]):
+            for dof0, point0 in zip(spaces[0].dofmap.cell_dofs(cell), dofmap0[cell], strict=True):
                 # Find the point in the cell 0 in the second mesh
-                for dof1, point1 in zip(space.dofmap.cell_dofs(cell), dofmap1[cell]):
+                for dof1, point1 in zip(space.dofmap.cell_dofs(cell), dofmap1[cell], strict=True):
                     if np.allclose(
                         spaces[0].mesh.geometry.x[point0], space.mesh.geometry.x[point1]
                     ):
@@ -552,7 +554,7 @@ def test_curl(space_type, order, dtype):
             [result[V0.dofmap.cell_dofs(0)[a]] for a in V0.dofmap.dof_layout.entity_dofs(1, i)]
         )
 
-        for V, result in zip(spaces[1:], results[1:]):
+        for V, result in zip(spaces[1:], results[1:], strict=True):
             # Get edge->vertex connectivity
             c10 = V.mesh.topology.connectivity(1, 0)
 
@@ -586,7 +588,7 @@ def create_quad_mesh(offset, dtype):
 @pytest.mark.skip_in_parallel
 @pytest.mark.parametrize("k", [0, 1, 2])
 @parametrize_dtypes
-def test_div_general_quads_mat(k, dtype):
+def test_div_general_quads_mat(k, dtype) -> None:
     """Tests that assembling inner(u, div(w)) * dx, where u is from a
     "DQ" space and w is from an "RTCF" space, gives the same matrix for
     square and trapezoidal elements. This should be the case due to the
@@ -616,7 +618,7 @@ def test_div_general_quads_mat(k, dtype):
 @pytest.mark.skip_in_parallel
 @pytest.mark.parametrize("k", [0, 1, 2])
 @parametrize_dtypes
-def test_div_general_quads_vec(k, dtype):
+def test_div_general_quads_vec(k, dtype) -> None:
     """Tests that assembling inner(1, div(w)) * dx, where w is from an
     "RTCF" space, gives the same matrix for square and trapezoidal
     elements. This should be the case due to the properties of the Piola

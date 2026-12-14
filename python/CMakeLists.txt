@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.26)
 
-project(dolfinx_nanobind LANGUAGES CXX)
+# C is enabled as a workaround for an ADIOS2 bug, see
+# https://github.com/ornladios/ADIOS2/pull/4255. It can be dropped once
+# the minimum supported ADIOS2 contains the fix.
+project(dolfinx_nanobind LANGUAGES C CXX)
 
 find_package(
   Python
@@ -11,41 +14,34 @@ find_package(
 # Options
 include(FeatureSummary)
 
-option(ENABLE_CLANG_TIDY "Run clang-tidy while building" OFF)
-add_feature_info(
-  ENABLE_CLANG_TIDY
-  ENABLE_CLANG_TIDY
-  "Run clang-tidy while building"
-)
-
 option(
   DOLFINX_INSTALL_RPATH_USE_LINK_PATH
-  "Add linker search paths to rpath of dolfinx target. Packagers may want
-to set FALSE."
+  "Add linker search paths to rpath of dolfinx target. Packagers may want to set to FALSE."
   TRUE
 )
 add_feature_info(
   DOLFINX_INSTALL_RPATH_USE_LINK_PATH
   DOLFINX_INSTALL_RPATH_USE_LINK_PATH
-  "Add linker search paths to rpath of dolfinx target. Packagers may want
-	to set FALSE."
+  "Add linker search paths to rpath of dolfinx target. Packagers may want to set to FALSE."
 )
-
-feature_summary(WHAT ALL)
 
 # Detect the installed nanobind package and import it into CMake
 execute_process(
   COMMAND "${Python_EXECUTABLE}" -m nanobind --cmake_dir
   OUTPUT_STRIP_TRAILING_WHITESPACE
   OUTPUT_VARIABLE NB_DIR
+  RESULT_VARIABLE NB_COMMAND_RESULT
+  ERROR_VARIABLE NB_COMMAND_ERROR
 )
+if(NB_COMMAND_RESULT)
+  message(
+    FATAL_ERROR
+    "Could not run '${Python_EXECUTABLE} -m nanobind --cmake_dir', so the "
+    "nanobind CMake package cannot be located:\n${NB_COMMAND_ERROR}"
+  )
+endif()
 list(APPEND CMAKE_PREFIX_PATH "${NB_DIR}")
 find_package(nanobind CONFIG REQUIRED)
-
-# Enabling C here is a workaround for an ADIOS2 bug, see
-# https://github.com/ornladios/ADIOS2/pull/4255. Remove when the ADIOS2
-# fix is released.
-enable_language(C)
 
 find_package(DOLFINX REQUIRED CONFIG)
 message(STATUS "Found DOLFINx at ${DOLFINX_DIR}")
@@ -63,8 +59,10 @@ get_target_property(
 )
 if("HAS_SUPERLU_DIST" IN_LIST _dolfinx_defs)
   # SuperLU_DIST Python interface requires the superlu_defs.h header for int_t.
-  find_package(PkgConfig)
-  pkg_search_module(SUPERLU_DIST OPTIONAL IMPORTED_TARGET superlu_dist)
+  dolfinx_prepend_pkgconfig_path(PETSC_DIR)
+  list(APPEND CMAKE_MODULE_PATH "${DOLFINX_DIR}")
+  find_package(SuperLU_DIST 9.4.0 REQUIRED MODULE)
+  list(POP_BACK CMAKE_MODULE_PATH)
 endif()
 
 # Create the binding library nanobind handles its own calls to
@@ -93,7 +91,7 @@ nanobind_add_module(
   dolfinx/wrappers/refinement.cpp
 )
 set_target_properties(cpp PROPERTIES CXX_EXTENSIONS OFF)
-if(TARGET PkgConfig::SUPERLU_DIST)
+if(SuperLU_DIST_FOUND)
   target_include_directories(cpp PRIVATE ${SUPERLU_DIST_INCLUDE_DIRS})
 endif()
 
@@ -108,6 +106,8 @@ if(NANOBIND_SABI)
   target_compile_definitions(cpp PRIVATE CYTHON_COMPILING_IN_LIMITED_API=1)
 endif()
 
+feature_summary(WHAT ALL)
+
 include("${DOLFINX_DIR}/DolfinxDeveloperCompilerFlags.cmake")
 
 target_compile_options(
@@ -121,16 +121,6 @@ target_compile_definitions(
     $<$<AND:$<CONFIG:Developer>,$<COMPILE_LANGUAGE:CXX>>:${DOLFINX_CXX_DEVELOPER_DEFINITIONS}>
 )
 target_compile_features(cpp PRIVATE cxx_std_20)
-
-if(ENABLE_CLANG_TIDY)
-  find_program(CLANG_TIDY NAMES clang-tidy REQUIRED)
-  set_target_properties(
-    cpp
-    PROPERTIES
-      CXX_CLANG_TIDY
-        "${CLANG_TIDY};--config-file=${CMAKE_CURRENT_SOURCE_DIR}/../.clang-tidy"
-  )
-endif()
 
 # Add DOLFINx libraries
 target_link_libraries(cpp PRIVATE dolfinx::dolfinx)
@@ -190,4 +180,73 @@ set_target_properties(
     WINDOWS_EXPORT_ALL_SYMBOLS ON
 )
 
-install(TARGETS cpp DESTINATION dolfinx)
+install(TARGETS cpp LIBRARY DESTINATION dolfinx)
+
+# and the nanobind typing stubs.
+set(
+  NANOBIND_STUB_OUTPUTS
+  dolfinx/cpp/__init__.pyi
+  dolfinx/cpp/common.pyi
+  dolfinx/cpp/fem.pyi
+  dolfinx/cpp/fem/__init__.pyi
+  dolfinx/cpp/fem/petsc.pyi
+  dolfinx/cpp/geometry.pyi
+  dolfinx/cpp/graph.pyi
+  dolfinx/cpp/io.pyi
+  dolfinx/cpp/la.pyi
+  dolfinx/cpp/la/__init__.pyi
+  dolfinx/cpp/la/petsc.pyi
+  dolfinx/cpp/log.pyi
+  dolfinx/cpp/mesh.pyi
+  dolfinx/cpp/nls.pyi
+  dolfinx/cpp/nls/__init__.pyi
+  dolfinx/cpp/nls/petsc.pyi
+  dolfinx/cpp/refinement.pyi
+)
+
+# Build the module inside a "dolfinx" package directory so stubgen imports
+# it as dolfinx.cpp. Otherwise submodule references in the stubs resolve to
+# a bare "cpp" and become Any. The directory also fixes where stubgen writes.
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/dolfinx)
+# Import mpi4py and basix first so their libraries are loaded before cpp.
+file(
+  WRITE ${CMAKE_CURRENT_BINARY_DIR}/dolfinx/__init__.py
+  "import mpi4py\nimport basix\n"
+)
+# The generator expression stops Visual Studio adding a config subdirectory.
+set_target_properties(
+  cpp
+  PROPERTIES LIBRARY_OUTPUT_DIRECTORY $<1:${CMAKE_CURRENT_BINARY_DIR}/dolfinx>
+)
+
+if(WIN32)
+  # The module can only be imported if the DLLs of DOLFINx sit next to it.
+  add_custom_command(
+    TARGET cpp
+    POST_BUILD
+    COMMAND
+      ${CMAKE_COMMAND} -E copy_directory $<TARGET_FILE_DIR:dolfinx::dolfinx>
+      $<TARGET_FILE_DIR:cpp>
+  )
+endif()
+
+nanobind_add_stub(
+  cpp_stub
+  MODULE dolfinx.cpp
+  PYTHON_PATH ${CMAKE_CURRENT_BINARY_DIR}
+  DEPENDS cpp
+  RECURSIVE
+  INCLUDE_PRIVATE
+  VERBOSE
+  PATTERN_FILE ${CMAKE_CURRENT_SOURCE_DIR}/dolfinx/wrappers/stub_patterns.txt
+  MARKER_FILE dolfinx/cpp/py.typed
+  OUTPUT ${NANOBIND_STUB_OUTPUTS}
+)
+
+install(
+  DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/dolfinx/cpp
+  DESTINATION dolfinx
+  FILES_MATCHING
+  PATTERN "*.pyi"
+  PATTERN "*.typed"
+)

@@ -1,361 +1,449 @@
 // # Hyperelasticity
 //
-// Solve a compressible neo-Hookean model in 3D.
-
-// ## UFL form file
+// This demo illustrates how to:
 //
-// The UFL file is implemented in
+// * Solve a nonlinear elasticity problem with a Newton solver
+// * Compute the residual and Jacobian of a nonlinear problem by automatic
+//   differentiation of an energy functional
+// * Evaluate a derived quantity (the Cauchy stress) using
+//   `dolfinx::fem::Expression`
+//
+// ## Equation and problem definition
+//
+// We consider a compressible neo-Hookean material occupying the unit
+// cube $\Omega = [0, 1]^3$. Denoting the displacement by $u$ and the
+// deformation gradient by $F = I + \nabla u$, the stored strain energy
+// density is
+//
+// $$
+//   \psi(F) = \frac{\mu}{2} ({\rm tr}(C) - 3) - \mu \ln(J)
+//   + \frac{\lambda}{2} (\ln(J))^{2},
+// $$
+//
+// where $C = F^{T} F$ is the right Cauchy-Green tensor, $J = \det(F)$,
+// and $\mu$ and $\lambda$ are the Lamé parameters. The total potential
+// energy is
+//
+// $$
+//   \Pi(u) = \int_{\Omega} \psi(F) \, {\rm d} x
+//   - \int_{\Omega} B \cdot u \, {\rm d} x
+//   - \int_{\partial\Omega} T \cdot u \, {\rm d} s,
+// $$
+//
+// where $B$ is a body force per unit volume and $T$ is a boundary
+// traction. The equilibrium displacement makes $\Pi$ stationary, i.e. it
+// solves
+//
+// $$
+//   L(u; v) = D_{u}\Pi(u)[v] = 0 \quad \forall \ v,
+// $$
+//
+// where $v$ satisfies homogeneous Dirichlet conditions. This nonlinear
+// problem is solved by Newton's method, which requires the Jacobian
+// $a(u; \delta u, v) = D_{u}L(u; v)[\delta u]$. Both $L$ and $a$ are
+// computed by UFL from $\Pi$. After solving, the Cauchy stress
+//
+// $$
+//   \sigma = \frac{1}{J} \frac{\partial \psi}{\partial F} F^{T}
+// $$
+//
+// is evaluated at the midpoint of each cell.
+//
+// This demo uses:
+//
+// * $E = 10$ and $\nu = 0.3$ (Young's modulus and Poisson's ratio), from
+//   which $\mu$ and $\lambda$ are computed
+// * $B = T = 0$
+// * $u = 0$ on the face $x = 0$
+// * On the face $x = 1$, a displacement equal to $0.005$ times that of a
+//   $60^{\circ}$ rotation of the face about its centre in the $y$-$z$
+//   plane
+//
+// ## Implementation
+//
+// Running this demo requires the files:
+// {download}`demo_hyperelasticity/main.cpp`,
+// {download}`demo_hyperelasticity/hyperelasticity.py` and
+// {download}`demo_hyperelasticity/CMakeLists.txt`.
+//
+// ### UFL form file
+//
+// The UFL forms and the stress expression are defined in
 // {download}`demo_hyperelasticity/hyperelasticity.py`.
-// ````{admonition} UFL form implemented in python
+// ````{admonition} UFL form implemented in Python
 // :class: dropdown
 // ![ufl-code]
 // ````
 //
-
-// ## C++ program
+// ### C++ program
+//
+// The `solve_hyperelasticity` function, called from
+// [`main`](#demo-hyperelasticity-main), performs the following steps:
+//
+// 1. Create a mesh of $\Omega$ with $N \times N \times N$ cubes, each
+//    divided into tetrahedra, and a vector-valued linear Lagrange space
+//    on it (`create_mesh`, `create_function_space`). $N$ is set in
+//    [`main`](#demo-hyperelasticity-main).
+// 2. Create the residual and Jacobian forms, which depend on the
+//    displacement $u$.
+// 3. Create the Dirichlet boundary conditions, interpolating the
+//    prescribed rotation into a {cpp:class}`dolfinx::fem::Function`
+//    (`create_rotation`, `create_boundary_conditions`).
+// 4. Create a `dolfinx::nls::petsc::SNESSolver` with callbacks
+//    that assemble the residual and Jacobian, configure it through the
+//    PETSc options database, and solve (`solve_newton`).
+// 5. Interpolate the Cauchy stress expression into a piecewise constant
+//    tensor-valued space, and write the displacement and stress to file
+//    (`post_process`).
 
 #include "hyperelasticity.h"
-#include <algorithm>
+#include <array>
 #include <basix/finite-element.h>
-#include <climits>
 #include <cmath>
+#include <cstdint>
 #include <dolfinx.h>
 #include <dolfinx/common/log.h>
-#include <dolfinx/fem/assembler.h>
+#include <dolfinx/common/petsc.h>
 #include <dolfinx/fem/petsc.h>
 #include <dolfinx/io/XDMFFile.h>
 #include <dolfinx/la/Vector.h>
 #include <dolfinx/la/petsc.h>
 #include <dolfinx/mesh/Mesh.h>
 #include <dolfinx/mesh/cell_types.h>
+#include <dolfinx/nls/SNESSolver.h>
+#include <format>
+#include <functional>
+#include <limits>
+#include <memory>
 #include <numbers>
 #include <petscmat.h>
+#include <petscsnes.h>
 #include <petscsys.h>
 #include <petscsystypes.h>
 #include <petscvec.h>
+#include <span>
+#include <stdexcept>
 
 using namespace dolfinx;
 using T = PetscScalar;
 using U = typename dolfinx::scalar_value_t<T>;
 
-/// Hyperelastic problem class
-class HyperElasticProblem
+// In applications, creating the mesh and function space often takes
+// more work, such as reading the mesh from file, so each has its own
+// function.
+
+/// @brief Create a tetrahedral mesh of the unit cube.
+///
+/// @param[in] comm MPI communicator to distribute the mesh across.
+/// @param[in] n Number of cubes in each direction, each divided into
+/// tetrahedra.
+/// @return Mesh.
+std::shared_ptr<mesh::Mesh<U>> create_mesh(MPI_Comm comm, std::int64_t n)
 {
-public:
-  /// Constructor
-  HyperElasticProblem(fem::Form<T>& L, fem::Form<T>& J,
-                      const std::vector<fem::DirichletBC<T>>& bcs)
-      : _l(L), _j(J), _bcs(bcs.begin(), bcs.end()),
-        _b_vec(L.function_spaces()[0]->dofmap()->index_map,
-               L.function_spaces()[0]->dofmap()->index_map_bs()),
-        _matJ(la::petsc::Matrix(fem::petsc::create_matrix(J, "aij"), false)),
-        _solver(L.function_spaces()[0]->dofmap()->index_map->comm())
-  {
-    auto map = L.function_spaces()[0]->dofmap()->index_map;
-    const int bs = L.function_spaces()[0]->dofmap()->index_map_bs();
-    std::int32_t size_local = bs * map->size_local();
+  return std::make_shared<mesh::Mesh<U>>(
+      mesh::create_box<U>(comm, {{{0.0, 0.0, 0.0}, {1.0, 1.0, 1.0}}}, {n, n, n},
+                          mesh::CellType::tetrahedron, graph::partition_graph));
+}
 
-    std::vector<PetscInt> ghosts(map->ghosts().begin(), map->ghosts().end());
-    std::int64_t size_global = bs * map->size_global();
-    VecCreateGhostBlockWithArray(map->comm(), bs, size_local, size_global,
-                                 ghosts.size(), ghosts.data(),
-                                 _b_vec.array().data(), &_b);
+/// @brief Create a vector-valued linear Lagrange space for the
+/// displacement.
+///
+/// The space has one component per geometric dimension of `mesh`. Its
+/// element must match the one the forms in `hyperelasticity.py` were
+/// compiled with.
+///
+/// @param[in] mesh Mesh.
+/// @return Function space.
+std::shared_ptr<fem::FunctionSpace<U>>
+create_function_space(const std::shared_ptr<mesh::Mesh<U>>& mesh)
+{
+  basix::FiniteElement element = basix::create_element<U>(
+      basix::element::family::P,
+      mesh::cell_type_to_basix_type(mesh->topology()->cell_type()), 1,
+      basix::element::lagrange_variant::unset,
+      basix::element::dpc_variant::unset, false);
+  const std::size_t gdim = mesh->geometry().dim();
+  return std::make_shared<fem::FunctionSpace<U>>(fem::create_functionspace<U>(
+      mesh, std::make_shared<fem::FiniteElement<U>>(
+                element, gdim, std::vector<std::size_t>{gdim})));
+}
 
-    // Create linear solver. Default to LU.
-    _solver.set_options_prefix("nls_solve_");
-    la::petsc::options::set("nls_solve_ksp_type", "preonly");
-    la::petsc::options::set("nls_solve_pc_type", "lu");
-    _solver.set_from_options();
-  }
+/// @brief Create the displacement of a scaled rotation in the y-z
+/// plane.
+///
+/// The displacement at each point is `scale` times the displacement
+/// that rotates the point by the angle `theta` about the axis parallel
+/// to the x-axis through `centre`.
+///
+/// @param[in] V Vector-valued function space for the displacement.
+/// @param[in] scale Factor applied to the rotation displacement.
+/// @param[in] centre (y, z) coordinates of the axis of rotation.
+/// @param[in] theta Angle of rotation in radians.
+/// @return Displacement interpolated into `V`.
+std::shared_ptr<fem::Function<T>>
+create_rotation(const std::shared_ptr<fem::FunctionSpace<U>>& V, U scale,
+                std::array<U, 2> centre, U theta)
+{
+  const U cos_theta = std::cos(theta);
+  const U sin_theta = std::sin(theta);
+  auto u_rotation = std::make_shared<fem::Function<T>>(V);
+  u_rotation->interpolate(
+      [&scale, &centre, &cos_theta, &sin_theta](
+          auto x) -> std::pair<std::vector<T>, std::vector<std::size_t>>
+      {
+        std::vector<U> fdata(3 * x.extent(1), 0);
+        md::mdspan<U, md::extents<std::size_t, 3, md::dynamic_extent>> f(
+            fdata.data(), 3, x.extent(1));
+        for (std::size_t p = 0; p < x.extent(1); ++p)
+        {
+          // Position relative to the centre of rotation
+          const U y = x(1, p) - centre[0];
+          const U z = x(2, p) - centre[1];
+          f(1, p) = scale * (y * cos_theta - z * sin_theta - y);
+          f(2, p) = scale * (y * sin_theta + z * cos_theta - z);
+        }
 
-  /// Destructor
-  virtual ~HyperElasticProblem()
-  {
-    assert(_b);
-    VecDestroy(&_b);
-  }
+        return {std::move(fdata), std::vector<std::size_t>{3, x.extent(1)}};
+      });
 
-  /// @brief Newton Solver
-  /// @param x Solution vector
-  /// @return Iteration count and flag indicating convergence
-  std::pair<int, bool> solve(Vec x)
-  {
-    int iteration = 0;
-    PetscReal residual0 = 0;
+  return u_rotation;
+}
 
-    auto converged
-        = [&iteration, &residual0, this](const Vec r) -> std::pair<double, bool>
-    {
-      PetscReal residual = 0;
-      VecNorm(r, NORM_2, &residual);
+/// @brief Create the Dirichlet boundary conditions on the faces x = 0
+/// and x = 1 of the unit cube.
+///
+/// @param[in] V Function space of the displacement.
+/// @param[in] u_rotation Displacement prescribed on the face x = 1.
+/// @return Boundary conditions for zero displacement on the face x = 0
+/// and `u_rotation` on the face x = 1.
+std::vector<fem::DirichletBC<T>>
+create_boundary_conditions(const std::shared_ptr<fem::FunctionSpace<U>>& V,
+                           const std::shared_ptr<fem::Function<T>>& u_rotation)
+{
+  auto bdofs_left = fem::locate_dofs_geometrical(
+      *V,
+      [](auto x)
+      {
+        constexpr U eps = 100 * std::numeric_limits<U>::epsilon();
+        std::vector<std::int8_t> marker(x.extent(1), false);
+        for (std::size_t p = 0; p < x.extent(1); ++p)
+        {
+          if (std::abs(x(0, p)) < eps)
+            marker[p] = true;
+        }
+        return marker;
+      });
+  auto bdofs_right = fem::locate_dofs_geometrical(
+      *V,
+      [](auto x)
+      {
+        constexpr U eps = 100 * std::numeric_limits<U>::epsilon();
+        std::vector<std::int8_t> marker(x.extent(1), false);
+        for (std::size_t p = 0; p < x.extent(1); ++p)
+        {
+          if (std::abs(x(0, p) - 1) < eps)
+            marker[p] = true;
+        }
+        return marker;
+      });
 
-      // Relative residual
-      const double relative_residual = residual / residual0;
+  std::vector<fem::DirichletBC<T>> bcs;
+  bcs.reserve(2);
+  bcs.emplace_back(std::vector<T>{0, 0, 0}, bdofs_left, V);
+  bcs.emplace_back(u_rotation, bdofs_right);
+  return bcs;
+}
 
-      // Output iteration number and residual
-      spdlog::info("Newton iteration {}"
-                   ": r (abs) = {} (tol = {}), r (rel) = {} (tol = {})",
-                   iteration, residual, atol, relative_residual, rtol);
+/// @brief Compute the Cauchy stress and write it and the displacement
+/// to file.
+///
+/// The displacement is written to `u.pvd`. The Cauchy stress is
+/// interpolated into a piecewise constant tensor-valued space and, if
+/// DOLFINx is built with HDF5, written to `sigma.xdmf`.
+///
+/// @param[in] mesh Mesh on which `u` is defined.
+/// @param[in] u Displacement.
+void post_process(const std::shared_ptr<mesh::Mesh<U>>& mesh,
+                  const std::shared_ptr<fem::Function<T>>& u)
+{
+  // Interpolate the Cauchy stress into a piecewise constant
+  // tensor-valued space
+  fem::Expression sigma_expression = fem::create_expression<T, U>(
+      *expression_hyperelasticity_sigma, {{"u", u}}, {}, {});
 
-      // Return true if convergence criterion is met
-      bool converged = relative_residual < rtol or residual < atol;
-      return {residual, converged};
-    };
+  constexpr auto family = basix::element::family::P;
+  auto cell_type = mesh::cell_type_to_basix_type(mesh->topology()->cell_type());
+  constexpr int k = 0;
+  constexpr bool discontinuous = true;
+  basix::FiniteElement S_element = basix::create_element<U>(
+      family, cell_type, k, basix::element::lagrange_variant::unset,
+      basix::element::dpc_variant::unset, discontinuous);
+  auto S = std::make_shared<fem::FunctionSpace<U>>(fem::create_functionspace<U>(
+      mesh,
+      std::make_shared<fem::FiniteElement<U>>(S_element, mesh->geometry().dim(),
+                                              std::vector<std::size_t>{3, 3})));
 
-    assert(_b);
-    F(x);
+  fem::Function<T> sigma(S, "cauchy_stress");
+  fem::interpolate(sigma, sigma_expression);
 
-    auto [residual, newton_converged] = converged(_b);
+  // Save solution in VTK format
+  io::VTKFile file_u(mesh->comm(), "u.pvd", "w");
+  file_u.write<T>({*u}, 0);
 
-    _solver.set_operators(_matJ.mat(), _matJ.mat());
+#ifdef HAS_HDF5
+  // Save Cauchy stress in XDMF format
+  io::XDMFFile file_sigma(mesh->comm(), "sigma.xdmf", "w");
+  file_sigma.write_mesh(*mesh);
+  file_sigma.write_function(sigma, 0);
+#endif
+}
 
-    Vec dx;
-    MatCreateVecs(_matJ.mat(), &dx, nullptr);
+/// @brief Solve the nonlinear problem L(u; v) = 0 for all v by Newton's
+/// method.
+///
+/// Each Newton update is computed with a direct LU solver. The number
+/// of Newton and linear solver iterations is printed.
+///
+/// @param[in] L Residual form, which depends on `u`.
+/// @param[in] a Jacobian of `L` with respect to `u`.
+/// @param[in] bcs Dirichlet boundary conditions.
+/// @param[in,out] u On entry, the initial guess; on exit, the solution.
+/// @throws std::runtime_error if Newton's method fails to converge.
+void solve_newton(const fem::Form<T>& L, const fem::Form<T>& a,
+                  std::span<const fem::DirichletBC<T>> bcs, fem::Function<T>& u)
+{
+  const fem::FunctionSpace<U>& V = *u.function_space();
 
-    int max_it = 50;
-    int krylov_iterations = 0;
+  // `A_layout` and `b_layout` set the layout of the Jacobian and
+  // residual that the solver works with. `u_vec` shares data with the
+  // degrees-of-freedom of `u`, and holds the initial guess on entry
+  // to the solve and the solution on return.
+  la::petsc::Matrix A_layout(fem::petsc::create_matrix(a, "aij"), false);
+  la::petsc::Vector b_layout(
+      la::petsc::create_vector(*V.dofmap()->index_map,
+                               V.dofmap()->index_map_bs()),
+      false);
+  la::petsc::Vector u_vec(la::petsc::create_vector_wrap(*u.x()), false);
+  std::vector<std::reference_wrapper<const fem::DirichletBC<T>>> bcs_ref(
+      bcs.begin(), bcs.end());
 
-    // Start iterations
-    while (!newton_converged and iteration < max_it)
-    {
-      // Compute Jacobian
-      assert(_matJ.mat());
-      J(x, _matJ.mat());
+  // Create the solver, and attach the residual and Jacobian assembly.
+  // Each callback assembles at the point `x` into the `b` or `Jmat`
+  // it is passed, which may or may not be `b_layout.vec()` or
+  // `A_layout.mat()`: a line search, for instance, evaluates the
+  // residual in a work vector duplicated from `b_layout.vec()`.
+  nls::petsc::SNESSolver solver(V.mesh()->comm());
+  solver.set_F([&L, &a, &bcs_ref, &u](const Vec x, Vec b)
+               { fem::petsc::assemble_residual(x, b, L, a, bcs_ref, u); },
+               b_layout.vec());
+  solver.set_J(
+      [&a, &bcs_ref, &u](const Vec x, Mat Jmat, Mat)
+      { fem::petsc::assemble_jacobian(x, Jmat, nullptr, a, bcs_ref, u); },
+      A_layout.mat());
 
-      // Perform linear solve and update total number of Krylov iterations
-      krylov_iterations += _solver.solve(dx, _b);
+  // Begin configuring the solver through the PETSc options database.  The
+  // Newton update is solved for with a direct LU solver, and a failure to
+  // converge raises an error rather than being reported by the return value.
+  const U tol = 10 * std::numeric_limits<U>::epsilon();
+  common::petsc::set_option("hyperelasticity_ksp_type", "preonly");
+  common::petsc::set_option("hyperelasticity_pc_type", "lu");
+  common::petsc::set_option("hyperelasticity_snes_rtol", tol);
+  common::petsc::set_option("hyperelasticity_snes_atol", tol);
+  common::petsc::set_option("hyperelasticity_snes_error_if_not_converged");
 
-      // Update solution
-      double relaxation_parameter = 1.0;
-      VecAXPY(x, -relaxation_parameter, dx);
+  solver.set_options_prefix("hyperelasticity_");
+  solver.set_from_options();
 
-      // Increment iteration count
-      ++iteration;
+  if (solver.solve(u_vec.vec()) < 0)
+    throw std::runtime_error("SNES solver did not converge.");
+  common::petsc::check(
+      VecGhostUpdateBegin(u_vec.vec(), INSERT_VALUES, SCATTER_FORWARD),
+      "VecGhostUpdateBegin");
+  common::petsc::check(
+      VecGhostUpdateEnd(u_vec.vec(), INSERT_VALUES, SCATTER_FORWARD),
+      "VecGhostUpdateEnd");
 
-      // Compute F
-      F(x);
+  // The SNES object is available for anything the solver does not
+  // wrap, here the number of Newton and linear solver iterations
+  PetscInt niter = 0;
+  common::petsc::check(SNESGetIterationNumber(solver.snes(), &niter),
+                       "SNESGetIterationNumber");
+  PetscInt lin_iter = 0;
+  common::petsc::check(SNESGetLinearSolveIterations(solver.snes(), &lin_iter),
+                       "SNESGetLinearSolveIterations");
+  std::cout << "Number of Newton iterations: " << niter << std::endl;
+  std::cout << "Number of linear solver iterations: " << lin_iter << std::endl;
+}
 
-      // Initialize residual0
-      if (iteration == 1)
-        VecNorm(dx, NORM_2, &residual0);
+/// @brief Solve the hyperelasticity problem on the unit cube and write
+/// the displacement and Cauchy stress to file.
+///
+/// The face x = 1 is displaced by `scale` times the displacement of a
+/// rotation by the angle `theta` about the axis parallel to the x-axis
+/// through `centre`.
+///
+/// @param[in] n Number of cubes in each direction, each divided into
+/// tetrahedra.
+/// @param[in] scale Factor applied to the rotation displacement.
+/// @param[in] centre (y, z) coordinates of the axis of rotation.
+/// @param[in] theta Angle of rotation in radians.
+/// @note All PETSc objects are created within this function, so that
+/// they are destroyed before `main` calls `PetscFinalize`.
+void solve_hyperelasticity(std::int64_t n, U scale, std::array<U, 2> centre,
+                           U theta)
+{
+  // Create mesh and define function space
+  auto mesh = create_mesh(MPI_COMM_WORLD, n);
+  auto V = create_function_space(mesh);
 
-      // Test for convergence
-      std::tie(residual, newton_converged) = converged(_b);
-    }
+  // Body force and traction (zero)
+  auto B = std::make_shared<fem::Constant<T>>(std::vector<T>{0, 0, 0});
+  auto traction = std::make_shared<fem::Constant<T>>(std::vector<T>{0, 0, 0});
 
-    if (not newton_converged)
-      throw std::runtime_error("Newton solver did not converge.");
+  // Define the solution function and the residual (L) and Jacobian
+  // (a) forms
+  auto u = std::make_shared<fem::Function<T>>(V);
+  fem::Form<T> a
+      = fem::create_form<T>(*form_hyperelasticity_J_form, {V, V}, {{"u", u}},
+                            {{"B", B}, {"T", traction}}, {}, {});
+  fem::Form<T> L
+      = fem::create_form<T>(*form_hyperelasticity_F_form, {V}, {{"u", u}},
+                            {{"B", B}, {"T", traction}}, {}, {});
 
-    spdlog::info("Newton solver finished in {} iterations and {} linear "
-                 "solver iterations.",
-                 iteration, krylov_iterations);
+  auto u_rotation = create_rotation(V, scale, centre, theta);
 
-    VecDestroy(&dx);
+  // Create Dirichlet boundary conditions
+  auto bcs = create_boundary_conditions(V, u_rotation);
 
-    return {iteration, newton_converged};
-  }
+  solve_newton(L, a, bcs, *u);
 
-  /// Compute F at current point x
-  void F(const Vec x)
-  {
-    VecGhostUpdateBegin(x, INSERT_VALUES, SCATTER_FORWARD);
-    VecGhostUpdateEnd(x, INSERT_VALUES, SCATTER_FORWARD);
+  post_process(mesh, u);
+}
 
-    // Assemble b and update ghosts
-    std::span b(_b_vec.array());
-    std::ranges::fill(b, 0);
-    fem::assemble_vector(b, _l);
-    VecGhostUpdateBegin(_b, ADD_VALUES, SCATTER_REVERSE);
-    VecGhostUpdateEnd(_b, ADD_VALUES, SCATTER_REVERSE);
-
-    // Set bcs
-    fem::petsc::set_bc(_b, _bcs, x, -1);
-  }
-
-  /// Compute J = F' at current point x
-  void J(const Vec, Mat A)
-  {
-    MatZeroEntries(A);
-    fem::assemble_matrix(la::petsc::Matrix::set_block_fn(A, ADD_VALUES), _j,
-                         _bcs);
-    MatAssemblyBegin(A, MAT_FLUSH_ASSEMBLY);
-    MatAssemblyEnd(A, MAT_FLUSH_ASSEMBLY);
-    fem::set_diagonal(la::petsc::Matrix::set_fn(A, INSERT_VALUES),
-                      *_j.function_spaces()[0], _bcs);
-    MatAssemblyBegin(A, MAT_FINAL_ASSEMBLY);
-    MatAssemblyEnd(A, MAT_FINAL_ASSEMBLY);
-  }
-
-  /// @brief Relative convergence tolerance.
-  double rtol = 1e-9;
-
-  /// @brief Absolute convergence tolerance.
-  double atol = 1e-10;
-
-private:
-  fem::Form<T>& _l;
-  fem::Form<T>& _j;
-  std::vector<std::reference_wrapper<const fem::DirichletBC<T>>> _bcs;
-  la::Vector<T> _b_vec;
-  Vec _b = nullptr;
-
-  // Jacobian matrix
-  la::petsc::Matrix _matJ;
-
-  // Linear solver
-  dolfinx::la::petsc::KrylovSolver _solver;
-};
+// (demo-hyperelasticity-main)=
 
 int main(int argc, char* argv[])
 {
   init_logging(argc, argv);
-  PetscInitialize(&argc, &argv, nullptr, nullptr);
+  dolfinx::common::petsc::check(PetscInitialize(&argc, &argv, nullptr, nullptr),
+                                "PetscInitialize");
 
   // Set the logging thread name to show the process rank
   int mpi_rank = dolfinx::MPI::rank(MPI_COMM_WORLD);
-  std::string fmt = "[%Y-%m-%d %H:%M:%S.%e] [RANK " + std::to_string(mpi_rank)
-                    + "] [%l] %v";
+  std::string fmt
+      = std::format("[%Y-%m-%d %H:%M:%S.%e] [RANK {}] [%l] %v", mpi_rank);
   spdlog::set_pattern(fmt);
-  {
-    // Inside the `main` function, we begin by defining a tetrahedral
-    // mesh of the domain and the function space on this mesh. Here, we
-    // choose to create a unit cube mesh with 25 ( = 24 + 1) vertices in
-    // one direction and 17 ( = 16 + 1) vertices in the other two
-    // directions. With this mesh, we initialize the (finite element)
-    // function space defined by the generated code.
 
-    // Create mesh and define function space
-    auto mesh = std::make_shared<mesh::Mesh<U>>(mesh::create_box<U>(
-        MPI_COMM_WORLD, {{{0.0, 0.0, 0.0}, {1.0, 1.0, 1.0}}}, {10, 10, 10},
-        mesh::CellType::tetrahedron,
-        mesh::create_cell_partitioner(mesh::GhostMode::none, 2)));
+  // Number of cubes in each direction
+  constexpr std::int64_t n = 10;
 
-    auto element = basix::create_element<U>(
-        basix::element::family::P, basix::cell::type::tetrahedron, 1,
-        basix::element::lagrange_variant::unset,
-        basix::element::dpc_variant::unset, false);
+  // Displace the face x = 1 by 0.005 times a 60 degree rotation about
+  // its centre
+  constexpr U scale = 0.005;
+  constexpr std::array<U, 2> centre = {0.5, 0.5};
+  constexpr U theta = std::numbers::pi_v<U> / 3;
+  solve_hyperelasticity(n, scale, centre, theta);
 
-    auto V
-        = std::make_shared<fem::FunctionSpace<U>>(fem::create_functionspace<U>(
-            mesh, std::make_shared<fem::FiniteElement<U>>(
-                      element, std::vector<std::size_t>{3})));
-
-    auto B = std::make_shared<fem::Constant<T>>(std::vector<T>{0, 0, 0});
-    auto traction = std::make_shared<fem::Constant<T>>(std::vector<T>{0, 0, 0});
-
-    // Define solution function
-    auto u = std::make_shared<fem::Function<T>>(V);
-    fem::Form<T> a
-        = fem::create_form<T>(*form_hyperelasticity_J_form, {V, V}, {{"u", u}},
-                              {{"B", B}, {"T", traction}}, {}, {});
-    fem::Form<T> L
-        = fem::create_form<T>(*form_hyperelasticity_F_form, {V}, {{"u", u}},
-                              {{"B", B}, {"T", traction}}, {}, {});
-
-    auto u_rotation = std::make_shared<fem::Function<T>>(V);
-    u_rotation->interpolate(
-        [](auto x) -> std::pair<std::vector<T>, std::vector<std::size_t>>
-        {
-          constexpr U scale = 0.005;
-
-          // Center of rotation
-          constexpr U x1_c = 0.5;
-          constexpr U x2_c = 0.5;
-
-          // Large angle of rotation (60 degrees)
-          constexpr U theta = std::numbers::pi / 3;
-
-          // New coordinates
-          std::vector<U> fdata(3 * x.extent(1), 0);
-          md::mdspan<U, md::extents<std::size_t, 3, md::dynamic_extent>> f(
-              fdata.data(), 3, x.extent(1));
-          for (std::size_t p = 0; p < x.extent(1); ++p)
-          {
-            U x1 = x(1, p);
-            U x2 = x(2, p);
-            f(1, p) = scale
-                      * (x1_c + (x1 - x1_c) * std::cos(theta)
-                         - (x2 - x2_c) * std::sin(theta) - x1);
-            f(2, p) = scale
-                      * (x2_c + (x1 - x1_c) * std::sin(theta)
-                         - (x2 - x2_c) * std::cos(theta) - x2);
-          }
-
-          return {std::move(fdata), {3, x.extent(1)}};
-        });
-
-    // Create Dirichlet boundary conditions
-    auto bdofs_left = fem::locate_dofs_geometrical(
-        *V,
-        [](auto x)
-        {
-          constexpr U eps = 1.0e-6;
-          std::vector<std::int8_t> marker(x.extent(1), false);
-          for (std::size_t p = 0; p < x.extent(1); ++p)
-          {
-            if (std::abs(x(0, p)) < eps)
-              marker[p] = true;
-          }
-          return marker;
-        });
-    auto bdofs_right = fem::locate_dofs_geometrical(
-        *V,
-        [](auto x)
-        {
-          constexpr U eps = 1.0e-6;
-          std::vector<std::int8_t> marker(x.extent(1), false);
-          for (std::size_t p = 0; p < x.extent(1); ++p)
-          {
-            if (std::abs(x(0, p) - 1) < eps)
-              marker[p] = true;
-          }
-          return marker;
-        });
-    std::vector bcs
-        = {fem::DirichletBC<T>(std::vector<T>{0, 0, 0}, bdofs_left, V),
-           fem::DirichletBC<T>(u_rotation, bdofs_right)};
-
-    HyperElasticProblem problem(L, a, bcs);
-    problem.rtol = 10 * std::numeric_limits<T>::epsilon();
-    problem.atol = 10 * std::numeric_limits<T>::epsilon();
-
-    la::petsc::Vector _u(la::petsc::create_vector_wrap(*u->x()), false);
-    auto [niter, success] = problem.solve(_u.vec());
-    std::cout << "Number of Newton iterations: " << niter << std::endl;
-
-    // Compute Cauchy stress. Construct appropriate Basix element for
-    // stress.
-    fem::Expression sigma_expression = fem::create_expression<T, U>(
-        *expression_hyperelasticity_sigma, {{"u", u}}, {}, {});
-
-    constexpr auto family = basix::element::family::P;
-    auto cell_type
-        = mesh::cell_type_to_basix_type(mesh->topology()->cell_type());
-    constexpr int k = 0;
-    constexpr bool discontinuous = true;
-    basix::FiniteElement S_element = basix::create_element<U>(
-        family, cell_type, k, basix::element::lagrange_variant::unset,
-        basix::element::dpc_variant::unset, discontinuous);
-    auto S
-        = std::make_shared<fem::FunctionSpace<U>>(fem::create_functionspace<U>(
-            mesh, std::make_shared<fem::FiniteElement<U>>(
-                      S_element, std::vector<std::size_t>{3, 3})));
-
-    fem::Function<T> sigma(S);
-    sigma.name = "cauchy_stress";
-    sigma.interpolate(sigma_expression);
-
-    // Save solution in VTK format
-    io::VTKFile file_u(mesh->comm(), "u.pvd", "w");
-    file_u.write<T>({*u}, 0);
-
-    // Save Cauchy stress in XDMF format
-    io::XDMFFile file_sigma(mesh->comm(), "sigma.xdmf", "w");
-    file_sigma.write_mesh(*mesh);
-    file_sigma.write_function(sigma, 0);
-  }
-
-  PetscFinalize();
-
+  common::petsc::check(PetscFinalize(), "PetscFinalize");
   return 0;
 }

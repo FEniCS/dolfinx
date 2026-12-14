@@ -17,10 +17,9 @@ import basix
 import ufl
 from basix.ufl import element
 from dolfinx import default_real_type
-from dolfinx.cpp.io import perm_vtk
 from dolfinx.fem import assemble_scalar, form, mixed_topology_form
-from dolfinx.io import XDMFFile
 from dolfinx.io.gmsh import model_to_mesh
+from dolfinx.io.utils import cell_perm_vtk
 from dolfinx.mesh import CellType, Mesh, create_mesh, create_submesh
 from ufl import dx
 
@@ -126,7 +125,7 @@ def test_submesh(order, dtype):
     # 1. The cell
     # 2. The facets of the cell
     # Gives the correct computation of: volume (case 1) or surface area (case 2)
-    for dim, dC in zip(dimensions, measures):
+    for dim, dC in zip(dimensions, measures, strict=True):
         # Integrate on original mesh
         value = assemble_scalar(form(1 * dC, dtype=dtype))
         num_local_entities = mesh.topology.index_map(dim).size_local
@@ -138,7 +137,7 @@ def test_submesh(order, dtype):
 @pytest.mark.skip_in_parallel
 @pytest.mark.parametrize("order", range(1, 5))
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_triangle_mesh(order, dtype):
+def test_triangle_mesh(order, dtype) -> None:
     points = []
     points += [[i / order, 0] for i in range(order + 1)]
     for j in range(1, order):
@@ -178,7 +177,7 @@ def test_triangle_mesh(order, dtype):
 @pytest.mark.skip_in_parallel
 @pytest.mark.parametrize("order", range(1, 5))
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_tetrahedron_mesh(order, dtype):
+def test_tetrahedron_mesh(order, dtype) -> None:
     points = []
     points += [[i / order, j / order, 0] for j in range(order + 1) for i in range(order + 1 - j)]
     for k in range(1, order):
@@ -251,7 +250,7 @@ def test_tetrahedron_mesh(order, dtype):
 @pytest.mark.skip_in_parallel
 @pytest.mark.parametrize("order", [1, 2, 3, 4])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_quadrilateral_mesh(order, dtype):
+def test_quadrilateral_mesh(order, dtype) -> None:
     random.seed(13)
 
     points = []
@@ -295,7 +294,7 @@ def test_quadrilateral_mesh(order, dtype):
 @pytest.mark.skip_in_parallel
 @pytest.mark.parametrize("order", [1, 2, 3, 4])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_hexahedron_mesh(order, dtype):
+def test_hexahedron_mesh(order, dtype) -> None:
     random.seed(13)
     points = []
     points += [[i / order, j / order, 0] for j in range(order + 1) for i in range(order + 1)]
@@ -392,7 +391,7 @@ def test_hexahedron_mesh(order, dtype):
 @pytest.mark.skip_in_parallel
 @pytest.mark.parametrize("order", range(1, 5))
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_triangle_mesh_vtk(order, dtype):
+def test_triangle_mesh_vtk(order, dtype) -> None:
     points = []
     points += [[i / order, 0] for i in range(order + 1)]
     for j in range(1, order):
@@ -422,7 +421,7 @@ def test_triangle_mesh_vtk(order, dtype):
         if order > 4:
             raise NotImplementedError
 
-    cell = np.array(cell)[perm_vtk(CellType.triangle, len(cell))]
+    cell = np.array(cell)[cell_perm_vtk(CellType.triangle, len(cell))]
     domain = ufl.Mesh(
         element(
             "Lagrange",
@@ -439,9 +438,7 @@ def test_triangle_mesh_vtk(order, dtype):
 @pytest.mark.skip_in_parallel
 @pytest.mark.parametrize("order", range(1, 5))
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_tetrahedron_mesh_vtk(order, dtype):
-    if order > 3:
-        pytest.xfail("VTK permutation for order > 3 tetrahedra not implemented in DOLFINx.")
+def test_tetrahedron_mesh_vtk(order, dtype) -> None:
     points = []
     points += [[i / order, j / order, 0] for j in range(order + 1) for i in range(order + 1 - j)]
     for k in range(1, order):
@@ -530,7 +527,7 @@ def test_tetrahedron_mesh_vtk(order, dtype):
                     for i in range(1, order - j - k):
                         cell.append(coord_to_vertex(i, j, k))
 
-    cell = np.array(cell)[perm_vtk(CellType.tetrahedron, len(cell))]
+    cell = np.array(cell)[cell_perm_vtk(CellType.tetrahedron, len(cell))]
     domain = ufl.Mesh(
         element(
             "Lagrange",
@@ -547,7 +544,7 @@ def test_tetrahedron_mesh_vtk(order, dtype):
 @pytest.mark.skip_in_parallel
 @pytest.mark.parametrize("order", [1, 2, 3, 4])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_quadrilateral_mesh_vtk(order, dtype):
+def test_quadrilateral_mesh_vtk(order, dtype) -> None:
     random.seed(13)
 
     points = []
@@ -576,7 +573,7 @@ def test_quadrilateral_mesh_vtk(order, dtype):
             for i in range(1, order):
                 cell.append(coord_to_vertex(i, j))
 
-    cell = np.array(cell)[perm_vtk(CellType.quadrilateral, len(cell))]
+    cell = np.array(cell)[cell_perm_vtk(CellType.quadrilateral, len(cell))]
     domain = ufl.Mesh(
         element(
             "Q",
@@ -593,9 +590,7 @@ def test_quadrilateral_mesh_vtk(order, dtype):
 @pytest.mark.skip_in_parallel
 @pytest.mark.parametrize("order", [1, 2, 3, 4])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_hexahedron_mesh_vtk(order, dtype):
-    if order > 2:
-        pytest.xfail("VTK permutation for order > 2 hexahedra not implemented in DOLFINx.")
+def test_hexahedron_mesh_vtk(order, dtype) -> None:
     random.seed(13)
 
     points = []
@@ -682,7 +677,7 @@ def test_hexahedron_mesh_vtk(order, dtype):
                 for i in range(1, order):
                     cell.append(coord_to_vertex(i, j, k))
 
-    cell = np.array(cell)[perm_vtk(CellType.hexahedron, len(cell))]
+    cell = np.array(cell)[cell_perm_vtk(CellType.hexahedron, len(cell))]
     domain = ufl.Mesh(
         element(
             "Q",
@@ -706,20 +701,23 @@ def test_hexahedron_mesh_vtk(order, dtype):
     ],
 )
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_map_vtk_to_dolfin(vtk, dolfin, cell_type, dtype):
-    p = perm_vtk(cell_type, len(vtk))
+def test_map_vtk_to_dolfin(vtk, dolfin, cell_type, dtype) -> None:
+    p = cell_perm_vtk(cell_type, len(vtk))
     cell_p = np.array(vtk)[p]
     assert (cell_p == dolfin).all()
 
-    p = np.argsort(perm_vtk(cell_type, len(vtk)))
+    p = np.argsort(cell_perm_vtk(cell_type, len(vtk)))
     cell_p = np.array(dolfin)[p]
     assert (cell_p == vtk).all()
 
 
+@pytest.mark.hdf5
 @pytest.mark.skipif(default_real_type != np.float64, reason="float32 not supported yet")
 @pytest.mark.skip_in_parallel
 @pytest.mark.parametrize("dtype", [np.float64])
-def test_xdmf_input_tri(datadir, dtype):
+def test_xdmf_input_tri(datadir, dtype) -> None:
+    from dolfinx.io import XDMFFile
+
     with XDMFFile(
         MPI.COMM_WORLD, Path(datadir, "mesh.xdmf"), "r", encoding=XDMFFile.Encoding.ASCII
     ) as xdmf:
@@ -731,7 +729,7 @@ def test_xdmf_input_tri(datadir, dtype):
 @pytest.mark.skip_in_parallel
 @pytest.mark.parametrize("order", [1, 2])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_gmsh_mixed_mesh_2d(order, dtype):
+def test_gmsh_mixed_mesh_2d(order, dtype) -> None:
     try:
         import gmsh
     except ImportError:
@@ -763,9 +761,9 @@ def test_gmsh_mixed_mesh_2d(order, dtype):
         Js = []
         for i, cell_type in enumerate(mesh._cpp_object.topology.cell_types):
             cell_name = cell_type.name
-            cmap = mesh._cpp_object.geometry.cmaps[i]
+            cmap = mesh.geometry.cmaps[i]
             domain = ufl.Mesh(
-                basix.ufl.element(
+                element(
                     "Lagrange",
                     cell_name,
                     cmap.degree,
@@ -786,7 +784,7 @@ def test_gmsh_mixed_mesh_2d(order, dtype):
 @pytest.mark.skip_in_parallel
 @pytest.mark.parametrize("order", [1, 2, 3])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_gmsh_input_2d(order, dtype):
+def test_gmsh_input_2d(order, dtype) -> None:
     try:
         import gmsh
     except ImportError:
@@ -819,7 +817,7 @@ def test_gmsh_input_2d(order, dtype):
 @pytest.mark.skip_in_parallel
 @pytest.mark.parametrize("order", [1, 2])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_gmsh_mixed_mesh_3d(order, dtype):
+def test_gmsh_mixed_mesh_3d(order, dtype) -> None:
     try:
         import gmsh
     except ImportError:
@@ -888,9 +886,9 @@ def test_gmsh_mixed_mesh_3d(order, dtype):
         Js = []
         for i, cell_type in enumerate(cell_types):
             cell_name = cell_type.name
-            cmap = mesh._cpp_object.geometry.cmaps[i]
+            cmap = mesh.geometry.cmaps[i]
             domain = ufl.Mesh(
-                basix.ufl.element(
+                element(
                     "Lagrange",
                     cell_name,
                     cmap.degree,
@@ -911,7 +909,7 @@ def test_gmsh_mixed_mesh_3d(order, dtype):
 @pytest.mark.skip_in_parallel
 @pytest.mark.parametrize("order", [1, 2, 3])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_gmsh_tetra(order, dtype):
+def test_gmsh_tetra(order, dtype) -> None:
     try:
         import gmsh
     except ImportError:
@@ -946,7 +944,7 @@ def test_gmsh_tetra(order, dtype):
 
 @pytest.mark.skip_in_parallel
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_quadrilateral_cell_order_3(dtype):
+def test_quadrilateral_cell_order_3(dtype) -> None:
     points = [
         [0.0, 0.0],
         [1.0, 0.0],
@@ -980,9 +978,9 @@ def test_quadrilateral_cell_order_3(dtype):
 
 
 @pytest.mark.parametrize("order", range(1, 11))
-def test_vtk_perm_tetrahedron(order):
+def test_vtk_perm_tetrahedron(order) -> None:
     size = (order + 1) * (order + 2) * (order + 3) // 6
-    p = perm_vtk(CellType.tetrahedron, size)
+    p = cell_perm_vtk(CellType.tetrahedron, size)
 
     if order == 1:
         q = [0, 1, 2, 3]
@@ -1987,9 +1985,9 @@ def test_vtk_perm_tetrahedron(order):
 
 
 @pytest.mark.parametrize("order", range(1, 7))
-def test_vtk_perm_hexahedron(order):
+def test_vtk_perm_hexahedron(order) -> None:
     size = (order + 1) ** 3
-    p = perm_vtk(CellType.hexahedron, size)
+    p = cell_perm_vtk(CellType.hexahedron, size)
 
     if order == 1:
         q = [0, 1, 3, 2, 4, 5, 7, 6]

@@ -1,4 +1,5 @@
 // Copyright (C) 2026 Chris Richardson
+// Copyright (C) 2026 Garth N. Wells
 //
 // This file is part of DOLFINx (https://www.fenicsproject.org)
 //
@@ -7,10 +8,11 @@
 #pragma once
 
 #include <dolfinx/common/IndexMap.h>
+#include <dolfinx/common/log.h>
 #include <dolfinx/la/MatrixCSR.h>
 #include <dolfinx/la/matmul.h>
 #include <mpi.h>
-#include <spdlog/spdlog.h>
+#include <stdexcept>
 
 #include <algorithm>
 #include <cassert>
@@ -42,7 +44,7 @@ template <typename T, int BS0 = -1, int BS1 = -1>
 std::tuple<std::vector<std::int32_t>, std::vector<std::int64_t>, std::vector<T>>
 local_transpose(const dolfinx::la::MatrixCSR<T>& A)
 {
-  spdlog::debug("local transpose");
+  logger().debug("local transpose");
   std::array<int, 2> bs = A.block_size();
   auto A_row_map = A.index_map(0);
   auto A_col_map = A.index_map(1);
@@ -83,15 +85,19 @@ local_transpose(const dolfinx::la::MatrixCSR<T>& A)
       {
         for (int k0 = 0; k0 < bs[0]; ++k0)
           for (int k1 = 0; k1 < bs[1]; ++k1)
+          {
             valsT[pos * bs[0] * bs[1] + k1 * bs[0] + k0]
                 = A_vals[k * bs[0] * bs[1] + k0 * bs[1] + k1];
+          }
       }
       else
       {
         for (int k0 = 0; k0 < BS0; ++k0)
           for (int k1 = 0; k1 < BS1; ++k1)
+          {
             valsT[pos * BS0 * BS1 + k1 * BS0 + k0]
                 = A_vals[k * BS0 * BS1 + k0 * BS1 + k1];
+          }
       }
     }
   }
@@ -133,7 +139,7 @@ dolfinx::la::MatrixCSR<T> transpose(const dolfinx::la::MatrixCSR<T>& A)
   if constexpr (BS0 != -1 or BS1 != -1)
   {
     if (bs[0] != BS0 or bs[1] != BS1)
-      throw std::runtime_error("Invalid template parameters/block size");
+      throw std::invalid_argument("Invalid template parameters/block size");
   }
 
   auto row_map_A = A.index_map(0); // row map
@@ -148,17 +154,11 @@ dolfinx::la::MatrixCSR<T> transpose(const dolfinx::la::MatrixCSR<T>& A)
   std::span<const int> src = col_map_A->src();
   std::span<const int> dest = col_map_A->dest();
 
-  // No-neighbour fast-path (parallel, but A's column map has no cross-process
-  // topology — i.e. A has no ghost columns). Also true for serial case.
-  //
-  // When src AND dest are both empty this rank does not appear in any other
-  // rank's neighbourhood communicator, so returning early without calling
-  // neighbourhood collectives is safe: no other rank is blocked waiting for
-  // us.
-  //
+  // Only serial execution may return early. Parallel ranks with no
+  // neighbours must still participate in communicator-wide collectives.
   MPI_Comm comm = row_map_A->comm();
   int comm_size = dolfinx::MPI::size(comm);
-  if (comm_size == 1 or (src.empty() && dest.empty()))
+  if (comm_size == 1)
   {
     // Pure local transpose: all columns are owned, so Aᵀ has no ghost columns.
     auto at_col_map = std::make_shared<dolfinx::common::IndexMap>(comm, n_row);
@@ -191,7 +191,7 @@ dolfinx::la::MatrixCSR<T> transpose(const dolfinx::la::MatrixCSR<T>& A)
   {
     auto it = std::lower_bound(src.begin(), src.end(), r);
     assert(it != src.end() && *it == r);
-    return static_cast<int>(std::distance(src.begin(), it));
+    return static_cast<int>(std::ranges::distance(src.begin(), it));
   };
   std::vector<int> ghost_col_owners(col_map_A->owners().size());
   std::transform(col_map_A->owners().begin(), col_map_A->owners().end(),
@@ -209,6 +209,7 @@ dolfinx::la::MatrixCSR<T> transpose(const dolfinx::la::MatrixCSR<T>& A)
   // Count off-process entries: A[i, j_ghost] grouped by owning rank.
   // -----------------------------------------------------------------------
   std::vector<int> send_count(src.size(), 0);
+  send_count.reserve(1); // ensure data is not a nullptr
   for (std::int32_t i = 0; i < n_row; ++i)
   {
     for (std::int64_t k = offset_row_A[i]; k < row_ptr_A[i + 1]; ++k)
@@ -219,6 +220,7 @@ dolfinx::la::MatrixCSR<T> transpose(const dolfinx::la::MatrixCSR<T>& A)
   }
 
   std::vector<int> recv_count(dest.size(), 0);
+  recv_count.reserve(1); // ensure data is not a nullptr
   MPI_Neighbor_alltoall(send_count.data(), 1, MPI_INT, recv_count.data(), 1,
                         MPI_INT, neigh_comm);
 
@@ -271,14 +273,8 @@ dolfinx::la::MatrixCSR<T> transpose(const dolfinx::la::MatrixCSR<T>& A)
   std::vector<T> recv_vals(total_recv * bs[0] * bs[1]);
 
   MPI_Request data_reqs[3];
-  MPI_Datatype mpi_T;
-  if (bs[0] * bs[1] == 1)
-    mpi_T = dolfinx::MPI::mpi_t<T>;
-  else
-  {
-    MPI_Type_contiguous(bs[0] * bs[1], dolfinx::MPI::mpi_t<T>, &mpi_T);
-    MPI_Type_commit(&mpi_T);
-  }
+  const dolfinx::MPI::Datatype<T> block(bs[0] * bs[1]);
+  MPI_Datatype mpi_T = block.type();
 
   MPI_Ineighbor_alltoallv(send_row_gidx.data(), send_count.data(),
                           send_disp.data(), MPI_INT64_T, recv_row_gidx.data(),
@@ -299,8 +295,6 @@ dolfinx::la::MatrixCSR<T> transpose(const dolfinx::la::MatrixCSR<T>& A)
   // Wait for all data exchanges to complete.
   // -----------------------------------------------------------------------
   MPI_Waitall(3, data_reqs, MPI_STATUSES_IGNORE);
-  if (bs[0] * bs[1] != 1)
-    MPI_Type_free(&mpi_T);
   MPI_Comm_free(&neigh_comm);
 
   // -----------------------------------------------------------------------
@@ -401,15 +395,19 @@ dolfinx::la::MatrixCSR<T> transpose(const dolfinx::la::MatrixCSR<T>& A)
       {
         for (int k0 = 0; k0 < bs[0]; ++k0)
           for (int k1 = 0; k1 < bs[1]; ++k1)
+          {
             at_vals[pos * bs[0] * bs[1] + k1 * bs[0] + k0]
                 = recv_vals[k * bs[0] * bs[1] + k0 * bs[1] + k1];
+          }
       }
       else
       {
         for (int k0 = 0; k0 < BS0; ++k0)
           for (int k1 = 0; k1 < BS1; ++k1)
+          {
             at_vals[pos * BS0 * BS1 + k1 * BS0 + k0]
                 = recv_vals[k * BS0 * BS1 + k0 * BS1 + k1];
+          }
       }
     }
   }
@@ -428,10 +426,10 @@ dolfinx::la::MatrixCSR<T> transpose(const dolfinx::la::MatrixCSR<T>& A)
 
   if (dolfinx::MPI::rank(comm) == 0)
   {
-    spdlog::info("Transpose: ({} x {}) -> ({} x {}), nnz {}",
-                 row_map_A->size_global(), col_map_A->size_global(),
-                 col_map_A->size_global(), row_map_A->size_global(),
-                 at_row_ptr.back());
+    logger().info("Transpose: ({} x {}) -> ({} x {}), nnz {}",
+                  row_map_A->size_global(), col_map_A->size_global(),
+                  col_map_A->size_global(), row_map_A->size_global(),
+                  at_row_ptr.back());
   }
 
   return At;

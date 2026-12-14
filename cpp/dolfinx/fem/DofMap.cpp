@@ -11,10 +11,12 @@
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/MPI.h>
+#include <dolfinx/common/log.h>
 #include <dolfinx/common/sort.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <dolfinx/mesh/Topology.h>
 #include <memory>
+#include <stdexcept>
 #include <utility>
 
 using namespace dolfinx;
@@ -23,19 +25,38 @@ using namespace dolfinx::fem;
 namespace
 {
 //-----------------------------------------------------------------------------
+// Throw if any rank saw a dof acquire a new owner when building a
+// sub-index map. `create_sub_index_map` reports this per rank, so it is
+// reduced first: throwing on only some ranks would leave the others in
+// a later collective. Developer builds only, since the check requires
+// MPI communication.
+void reject_owner_change([[maybe_unused]] const common::IndexMap& map,
+                         [[maybe_unused]] bool owners_changed)
+{
+#ifndef NDEBUG
+  int changed = owners_changed;
+  int changed_any;
+  const int ierr
+      = MPI_Allreduce(&changed, &changed_any, 1, MPI_INT, MPI_LOR, map.comm());
+  dolfinx::MPI::check_error(map.comm(), ierr);
+  if (changed_any)
+    throw std::runtime_error("Index owner change detected.");
+#endif
+}
+//-----------------------------------------------------------------------------
 // Build a collapsed DofMap from a dofmap view. Extracts dofs and
 // doesn't build a new re-ordered dofmap.
 fem::DofMap build_collapsed_dofmap(const DofMap& dofmap_view)
 {
-  spdlog::info("Build collapsed DofMap");
+  logger().info("Build collapsed DofMap");
 
   if (dofmap_view.element_dof_layout().block_size() > 1)
   {
-    throw std::runtime_error("Cannot collapse a dofmap view with "
-                             "block size greater "
-                             "than 1 when the parent has a block "
-                             "size of 1. Create new dofmap "
-                             "first.");
+    throw std::invalid_argument("Cannot collapse a dofmap view with "
+                                "block size greater "
+                                "than 1 when the parent has a block "
+                                "size of 1. Create new dofmap "
+                                "first.");
   }
 
   // Build set of dofs that are in the new dofmap (un-blocked)
@@ -55,11 +76,13 @@ fem::DofMap build_collapsed_dofmap(const DofMap& dofmap_view)
   // Map from indices in the sub-index map to indices in the original
   // index map
   std::vector<std::int32_t> sub_imap_to_imap;
-  spdlog::debug("bs_view={}", bs_view);
+  logger().debug("bs_view={}", bs_view);
   if (bs_view == 1)
   {
-    auto [_index_map, _sub_imap_to_imap] = common::create_sub_index_map(
-        *dofmap_view.index_map, dofs_view, common::IndexMapOrder::preserve);
+    auto [_index_map, _sub_imap_to_imap, owners_changed]
+        = common::create_sub_index_map(*dofmap_view.index_map, dofs_view,
+                                       common::IndexMapOrder::preserve);
+    reject_owner_change(*dofmap_view.index_map, owners_changed);
     index_map = std::make_shared<common::IndexMap>(std::move(_index_map));
     sub_imap_to_imap = std::move(_sub_imap_to_imap);
   }
@@ -69,13 +92,15 @@ fem::DofMap build_collapsed_dofmap(const DofMap& dofmap_view)
     indices.reserve(dofs_view.size());
     std::ranges::transform(dofs_view, std::back_inserter(indices),
                            [bs_view](auto idx) { return idx / bs_view; });
-    auto [_index_map, _sub_imap_to_imap] = common::create_sub_index_map(
-        *dofmap_view.index_map, indices, common::IndexMapOrder::preserve);
+    auto [_index_map, _sub_imap_to_imap, owners_changed]
+        = common::create_sub_index_map(*dofmap_view.index_map, indices,
+                                       common::IndexMapOrder::preserve);
+    reject_owner_change(*dofmap_view.index_map, owners_changed);
     index_map = std::make_shared<common::IndexMap>(std::move(_index_map));
     sub_imap_to_imap = std::move(_sub_imap_to_imap);
   }
 
-  spdlog::debug("Map old to new dofs");
+  logger().debug("Map old to new dofs");
   // Create a map from old dofs to new dofs
   std::size_t array_size = dofs_view.empty() ? 0 : dofs_view.back() + bs_view;
   std::vector<std::int32_t> old_to_new(array_size, -1);
@@ -89,7 +114,7 @@ fem::DofMap build_collapsed_dofmap(const DofMap& dofmap_view)
     }
   }
 
-  spdlog::debug("Map to new collapsed indices");
+  logger().debug("Map to new collapsed indices");
   // Map dofs to new collapsed indices for new dofmap
   auto dof_array_view = dofmap_view.map();
   std::vector<std::int32_t> dofmap;
@@ -106,7 +131,7 @@ fem::DofMap build_collapsed_dofmap(const DofMap& dofmap_view)
   assert(dofmap.size() % dofmap_view.element_dof_layout().num_dofs() == 0);
 
   // Copy dof layout, discarding parent data
-  spdlog::debug("Copy element layout");
+  logger().debug("Copy element layout");
   ElementDofLayout element_dof_layout = dofmap_view.element_dof_layout().copy();
 
   // Create new dofmap and return
@@ -149,14 +174,8 @@ graph::AdjacencyList<std::int32_t> fem::transpose_dofmap(
       data[pos[dofs[d]]++] = cell_offset++;
   }
 
-  // Sort the source indices for each global index
-  // This could improve linear memory access
-  // FIXME: needs profiling
-  for (int index = 0; index < max_index; ++index)
-  {
-    std::sort(data.begin() + index_offsets[index],
-              data.begin() + index_offsets[index + 1]);
-  }
+  // `data` is already sorted per index: `cell_offset` only increases,
+  // so repeat occurrences of a dof are written in increasing order.
 
   return graph::AdjacencyList(std::move(data), std::move(index_offsets));
 }
@@ -184,14 +203,25 @@ DofMap DofMap::extract_sub_dofmap(std::span<const int> component) const
   const std::int32_t dofs_per_cell = sub_element_map_view.size();
   std::vector<std::int32_t> dofmap(num_cells * dofs_per_cell);
   const int bs_parent = this->bs();
+
+  // Split each entry once, rather than dividing per cell below
+  std::vector<std::int32_t> parent_dof_index(dofs_per_cell);
+  std::vector<std::int32_t> parent_dof_component(dofs_per_cell);
+  for (std::int32_t i = 0; i < dofs_per_cell; ++i)
+  {
+    std::div_t pos = std::div(sub_element_map_view[i], bs_parent);
+    parent_dof_index[i] = pos.quot;
+    parent_dof_component[i] = pos.rem;
+  }
+
   for (std::int32_t c = 0; c < num_cells; ++c)
   {
     auto cell_dmap_parent = this->cell_dofs(c);
     for (std::int32_t i = 0; i < dofs_per_cell; ++i)
     {
-      std::div_t pos = std::div(sub_element_map_view[i], bs_parent);
       dofmap[c * dofs_per_cell + i]
-          = bs_parent * cell_dmap_parent[pos.quot] + pos.rem;
+          = bs_parent * cell_dmap_parent[parent_dof_index[i]]
+            + parent_dof_component[i];
     }
   }
 
@@ -208,15 +238,13 @@ std::pair<DofMap, std::vector<std::int32_t>> DofMap::collapse(
     std::function<std::vector<int>(const graph::AdjacencyList<std::int32_t>&)>&&
         reorder_fn) const
 {
-  spdlog::debug("DofMap::collapse");
+  logger().debug("DofMap::collapse");
   if (!reorder_fn)
-  {
-    reorder_fn = [](const graph::AdjacencyList<std::int32_t>& g)
-    { return graph::reorder_gps(g); };
-  }
+    reorder_fn = graph::reorder_rcm;
   // Create new dofmap
-  auto create_subdofmap = [](MPI_Comm comm, auto index_map_bs, auto& layout,
-                             auto& topology, auto& reorder_fn, auto& dmap)
+  auto create_subdofmap
+      = [](MPI_Comm dofmap_comm, auto index_map_bs, auto& layout,
+           auto& topology, auto& reorder_fn, auto& dmap)
   {
     if (index_map_bs == 1 and layout.block_size() > 1)
     {
@@ -226,7 +254,7 @@ std::pair<DofMap, std::vector<std::int32_t>> DofMap::collapse(
       // Create new element dof layout and reset parent
       ElementDofLayout collapsed_dof_layout = layout.copy();
       auto [_index_map, bs, dofmaps] = build_dofmap_data(
-          comm, topology, {collapsed_dof_layout}, reorder_fn);
+          dofmap_comm, topology, {collapsed_dof_layout}, reorder_fn);
       auto index_map
           = std::make_shared<common::IndexMap>(std::move(_index_map));
       return DofMap(layout, index_map, bs, std::move(dofmaps.front()), bs);
@@ -242,7 +270,7 @@ std::pair<DofMap, std::vector<std::int32_t>> DofMap::collapse(
       comm, index_map_bs(), _element_dof_layout, topology, reorder_fn, *this);
 
   // Build map from collapsed dof index to original dof index
-  spdlog::debug("New IndexMap");
+  logger().debug("New IndexMap");
   auto index_map_new = dofmap_new.index_map;
   const std::int32_t size
       = (index_map_new->size_local() + index_map_new->num_ghosts())

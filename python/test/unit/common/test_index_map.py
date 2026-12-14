@@ -11,12 +11,12 @@ from mpi4py import MPI
 import numpy as np
 import pytest
 
-import dolfinx
-from dolfinx import cpp as _cpp
-from dolfinx.mesh import GhostMode, create_unit_square
+from dolfinx.common import create_sub_index_map, index_map, scatterer
+from dolfinx.fem import functionspace
+from dolfinx.mesh import GhostMode, create_unit_cube, create_unit_square
 
 
-def test_sub_index_map():
+def test_sub_index_map() -> None:
     comm = MPI.COMM_WORLD
     my_rank = comm.rank
 
@@ -29,7 +29,7 @@ def test_sub_index_map():
     # to the current rank, i.e. rank 0 contains the first index of rank
     # 2, second of rank 3 etc. rank 1 contains the first index of rank
     # 0, the second of rank 2 etc.
-    # Ghost one index from from every other rank
+    # Ghost one index from every other rank
     dest_ranks = np.delete(np.arange(0, comm.size, dtype=np.int32), my_rank)
     map_ghosts = np.array(
         [map_local_size * dest_ranks[r] + r % map_local_size for r in range(len(dest_ranks))],
@@ -38,21 +38,19 @@ def test_sub_index_map():
     src_ranks = dest_ranks
 
     # Create index map
-    map = dolfinx.common.IndexMap(
-        comm, map_local_size, [dest_ranks, src_ranks], map_ghosts, src_ranks
-    )
+    map = index_map(comm, map_local_size, (map_ghosts, src_ranks), dest_src=[dest_ranks, src_ranks])
     assert map.size_global == map_local_size * comm.size
 
     # Build list for each rank of the first (myrank + myrank % 2) local
     # indices
-    submap_local_size = [int(rank + rank % 2) for rank in range(comm.size)]
+    submap_local_size = [rank + rank % 2 for rank in range(comm.size)]
     local_indices = [
         np.arange(submap_local_size[rank], dtype=np.int32) for rank in range(comm.size)
     ]
 
     # Create sub index map and a map from the ghost position in new map
     # to the position in old map
-    submap, submap_to_map = _cpp.common.create_sub_index_map(map, local_indices[my_rank], False)
+    submap, submap_to_map, _ = create_sub_index_map(map, local_indices[my_rank])
     ghosts_pos_sub = submap_to_map[map_local_size:] - map_local_size
 
     # Check local and global sizes
@@ -71,22 +69,22 @@ def test_sub_index_map():
     assert (owners[ghosts_pos_sub] == subowners).all()
 
 
-def test_sub_index_map_ghost_mode_none():
+def test_sub_index_map_ghost_mode_none() -> None:
     n = 3
     mesh = create_unit_square(MPI.COMM_WORLD, n, n, ghost_mode=GhostMode.none)
     tdim = mesh.topology.dim
     map = mesh.topology.index_map(tdim)
     submap_indices = np.arange(0, min(2, map.size_local), dtype=np.int32)
-    _cpp.common.create_sub_index_map(map, submap_indices, False)
+    create_sub_index_map(map, submap_indices)
 
 
-def test_index_map_ghost_lifetime():
+def test_index_map_ghost_lifetime() -> None:
     """Test lifetime management of arrays."""
     # Create index map with one ghost from each other process. The
     # ghosts added are the ith ghost from the ith process relative to
     # the current rank, i.e. rank 0 contains the first index of rank 2,
     # second of rank 3 etc. rank 1 contains the first index of rank 0,
-    # the second of rank 2 etc. Ghost one index from from every other
+    # the second of rank 2 etc. Ghost one index from every other
     # rank
     comm = MPI.COMM_WORLD
     n = 7
@@ -97,7 +95,7 @@ def test_index_map_ghost_lifetime():
         [local_size * dest[r] + r % local_size for r in range(len(dest))], dtype=np.int64
     )
     src = dest
-    map = dolfinx.common.IndexMap(comm, local_size, [dest, src], map_ghosts, src)
+    map = index_map(comm, local_size, (map_ghosts, src), dest_src=[dest, src])
     assert map.size_global == local_size * comm.size
 
     # Test global to local map
@@ -120,9 +118,40 @@ def test_index_map_ghost_lifetime():
     assert np.array_equal(ghosts, map_ghosts)
 
 
+def test_explicit_index_map_dest_src_order() -> None:
+    """Check the documented order of explicit IndexMap neighbour lists."""
+    comm = MPI.COMM_WORLD
+    if comm.size < 3:
+        pytest.skip("Test requires 3 or more processes")
+
+    src = np.array([(comm.rank + 1) % comm.size], dtype=np.int32)
+    dest = np.array([(comm.rank - 1) % comm.size], dtype=np.int32)
+    ghosts = np.array([src[0]], dtype=np.int64)
+
+    imap = index_map(comm, 1, (ghosts, src), dest_src=[dest, src])
+    assert np.array_equal(imap.owners, src)
+
+    # Exercise the neighbour lists through a forward exchange. Checking
+    # `owners` alone cannot detect a swapped `dest_src` binding.
+    sc = scatterer(imap)
+    local_idx = sc.local_indices_block
+    remote_idx = sc.remote_indices_block
+
+    values = np.full(imap.size_local + imap.num_ghosts, -1, dtype=np.int64)
+    values[: imap.size_local] = comm.rank
+
+    send_buffer = values[local_idx]
+    recv_buffer = np.empty(remote_idx.size, dtype=values.dtype)
+    request = sc.scatter_fwd_begin(send_buffer, recv_buffer, 1)
+    sc.scatter_fwd_end(request)
+    values[imap.size_local + remote_idx] = recv_buffer
+
+    assert np.array_equal(values[imap.size_local :], src)
+
+
 # TODO: Add test for case where more than one two process shares an index
 # whose owner changes in the submap
-def test_create_submap_owner_change():
+def test_create_submap_owner_change() -> None:
     """Test create_sub_index_map where the ownership of indices is not
     preserved in the submap. The diagram illustrates the case with four
     processes. Original map numbering and connectivity (G indicates a ghost
@@ -171,8 +200,11 @@ def test_create_submap_owner_change():
         owners = np.array([comm.rank - 1, comm.rank + 1], dtype=np.int32)
         submap_indices = np.array([0, 2, 3], dtype=np.int32)
 
-    imap = dolfinx.common.IndexMap(comm, local_size, ghosts, owners, 1)
-    sub_imap, sub_imap_to_imap = _cpp.common.create_sub_index_map(imap, submap_indices, True)
+    imap = index_map(comm, local_size, (ghosts, owners), tag=1)
+    sub_imap, sub_imap_to_imap, owners_changed = create_sub_index_map(imap, submap_indices)
+    # Ownership changes in this submap. `owners_changed` is rank-local, so
+    # reduce it the way a caller is expected to.
+    assert comm.allreduce(owners_changed, op=MPI.LOR)
 
     if comm.rank == 0:
         assert sub_imap.size_local == 2
@@ -195,7 +227,7 @@ def test_create_submap_owner_change():
     assert np.array_equal(global_indices, np.arange(comm.rank * 2, comm.rank * 2 + 3))
 
 
-def test_sub_index_map_multiple_possible_owners():
+def test_sub_index_map_multiple_possible_owners() -> None:
     """Check that creating a submap doesn't crash when an index need to change owner and
     there are multiple possible new owners.
     """
@@ -236,12 +268,82 @@ def test_sub_index_map_multiple_possible_owners():
         submap_size_local_expected = 0
         submap_num_ghosts_expected = 0
 
-    imap = dolfinx.common.IndexMap(comm, local_size, ghosts, owners, 0)
+    imap = index_map(comm, local_size, (ghosts, owners), tag=0)
 
     # Create a submap where both processes 0 and 1 include the index on process 2,
     # but process 2 does not include it
-    sub_imap = _cpp.common.create_sub_index_map(imap, submap_indices, True)[0]
+    sub_imap, _, owners_changed = create_sub_index_map(imap, submap_indices)
+    # `owners_changed` is rank-local; reduce as a caller would.
+    assert comm.allreduce(owners_changed, op=MPI.LOR)
 
     assert sub_imap.size_global == 3
     assert sub_imap.size_local == submap_size_local_expected
     assert sub_imap.num_ghosts == submap_num_ghosts_expected
+
+
+def test_index_map_equality() -> None:
+    """Index maps for the same C++ object compare (and hash) equal."""
+    msh = create_unit_square(MPI.COMM_WORLD, 3, 3)
+    V = functionspace(msh, ("Lagrange", 1))
+    imap = V.dofmap.index_map
+    assert imap == V.dofmap.index_map
+
+    # Building a set exercises __hash__: equal wrappers must hash equal
+    # and collapse to a single entry.
+    assert len({imap, V.dofmap.index_map}) == 1
+
+    # A distinct C++ index map, even with the same layout, is not equal
+    assert imap != index_map(MPI.COMM_WORLD, imap.size_local)
+    assert imap != msh.topology.index_map(msh.topology.dim)
+
+
+def _check_index_to_dest_ranks(imap):
+    """Check IndexMap.index_to_dest_ranks against a gather of all indices."""
+    comm = imap.comm
+    num_local = imap.size_local + imap.num_ghosts
+    global_indices = imap.local_to_global(np.arange(num_local, dtype=np.int32))
+
+    # Ranks holding each global index, as owner or ghost
+    holders: dict[int, set[int]] = {}
+    for rank, indices in enumerate(comm.allgather(global_indices)):
+        for idx in indices:
+            holders.setdefault(int(idx), set()).add(rank)
+
+    data, offsets = imap.index_to_dest_ranks()
+    assert offsets.shape == (num_local + 1,)
+    assert offsets[-1] == data.size
+    for i, idx in enumerate(global_indices):
+        sharing = np.sort(data[offsets[i] : offsets[i + 1]])
+        assert sharing.tolist() == sorted(holders[int(idx)] - {comm.rank})
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_index_to_dest_ranks(seed) -> None:
+    """Sharing ranks of an index map with randomly chosen ghosts."""
+    comm = MPI.COMM_WORLD
+    local_size = 10
+
+    # Ghost random indices owned by other ranks, so ranks can ghost the
+    # same index and the source and destination ranks differ
+    rng = np.random.default_rng(seed + 100 * comm.rank)
+    owned = np.arange(local_size * comm.rank, local_size * (comm.rank + 1))
+    candidates = np.setdiff1d(np.arange(local_size * comm.size), owned)
+    ghosts = rng.choice(candidates, size=min(6, candidates.size), replace=False)
+    ghosts = ghosts.astype(np.int64)
+    owners = (ghosts // local_size).astype(np.int32)
+
+    imap = index_map(comm, local_size, (ghosts, owners))
+    _check_index_to_dest_ranks(imap)
+
+
+@pytest.mark.parametrize("ghost_mode", [GhostMode.none, GhostMode.shared_facet])
+@pytest.mark.parametrize("tdim", [2, 3])
+def test_index_to_dest_ranks_mesh(ghost_mode, tdim) -> None:
+    """Sharing ranks of the index maps of all mesh entity dimensions."""
+    if tdim == 2:
+        msh = create_unit_square(MPI.COMM_WORLD, 8, 8, ghost_mode=ghost_mode)
+    else:
+        msh = create_unit_cube(MPI.COMM_WORLD, 4, 4, 4, ghost_mode=ghost_mode)
+    for d in range(tdim + 1):
+        msh.topology.create_entities(d)
+        _check_index_to_dest_ranks(msh.topology.index_map(d))

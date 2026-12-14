@@ -1,18 +1,25 @@
+from typing import cast
+
 from mpi4py import MPI
 
 import numpy as np
+import pytest
 
 import basix
-from dolfinx.cpp.mesh import Mesh_float64, create_geometry, create_topology
-from dolfinx.fem import coordinate_element, create_dofmaps
+import ufl
+from basix.ufl import element
+from dolfinx.cpp.fem import FiniteElement_float64, FunctionSpace_float64
+from dolfinx.cpp.mesh import Mesh_float64, create_geometry, create_topology, locate_entities
+from dolfinx.fem import FunctionSpace, coordinate_element, create_dofmaps, locate_dofs_topological
 from dolfinx.fem.element import finiteelement
 from dolfinx.log import LogLevel, set_log_level
-from dolfinx.mesh import CellType, Topology
+from dolfinx.mesh import CellType, Mesh, Topology
 
 
 def create_element_dofmap(mesh, cell_types, degree):
     elements = [
-        finiteelement(ct, basix.ufl.element("P", ct, degree), np.float64) for ct in cell_types
+        finiteelement(ct, basix.ufl.element("P", ct, degree), np.float64, mesh.geometry.dim)
+        for ct in cell_types
     ]
     dofmaps = create_dofmaps(mesh.comm, Topology(mesh.topology), elements)
     return (elements, dofmaps)
@@ -25,12 +32,18 @@ def test_dofmap_mixed_topology():
     tri = [0, 1, 4, 0, 3, 4]
     quad = [1, 4, 2, 5]
     # cells with global indexing
-    cells = [[t + 3 * rank for t in tri], [q + 3 * rank for q in quad]]
-    orig_index = [[3 * rank, 1 + 3 * rank], [2 + 3 * rank]]
+    cells = [
+        np.array([t + 3 * rank for t in tri], dtype=np.int64),
+        np.array([q + 3 * rank for q in quad], dtype=np.int64),
+    ]
+    orig_index = [
+        np.array([3 * rank, 1 + 3 * rank], dtype=np.int64),
+        np.array([2 + 3 * rank], dtype=np.int64),
+    ]
     # No ghosting
-    ghost_owners = [[], []]
+    ghost_owners = [np.array([], dtype=np.int32), np.array([], dtype=np.int32)]
     # All vertices are on boundary
-    boundary_vertices = [3 * rank + i for i in range(6)]
+    boundary_vertices = np.array([3 * rank + i for i in range(6)], dtype=np.int64)
 
     topology = create_topology(
         MPI.COMM_WORLD,
@@ -39,7 +52,7 @@ def test_dofmap_mixed_topology():
         orig_index,
         ghost_owners,
         boundary_vertices,
-        0,
+        1,
     )
     # Create dofmaps for Geometry
     tri = coordinate_element(CellType.triangle, 1)
@@ -83,17 +96,17 @@ def test_dofmap_mixed_topology():
 
 def test_dofmap_prism_mesh():
     # Prism mesh
-    cells = [[0, 1, 2, 3, 4, 5]]
+    cells = [np.array([0, 1, 2, 3, 4, 5], dtype=np.int64)]
     # cells with global indexing
-    orig_index = [[0, 1, 2, 3, 4, 5]]
+    orig_index = [np.array([0, 1, 2, 3, 4, 5], dtype=np.int64)]
     # No ghosting
-    ghost_owners = [[]]
+    ghost_owners = [np.array([], dtype=np.int32)]
     # All vertices are on boundary
-    boundary_vertices = [0, 1, 2, 3, 4, 5]
+    boundary_vertices = np.array([0, 1, 2, 3, 4, 5], dtype=np.int64)
 
     topology = Topology(
         create_topology(
-            MPI.COMM_SELF, [CellType.prism], cells, orig_index, ghost_owners, boundary_vertices, 0
+            MPI.COMM_SELF, [CellType.prism], cells, orig_index, ghost_owners, boundary_vertices, 1
         )
     )
     topology.create_entities(2)
@@ -128,3 +141,45 @@ def test_dofmap_prism_mesh():
     for j in range(5):
         facet_dofs += q.dof_layout.entity_dofs(2, j)
     assert len(facet_dofs) == 3
+
+
+def test_locate_dofs_mixed_topology(mixed_topology_mesh: Mesh_float64) -> None:
+    cpp_mesh = mixed_topology_mesh
+    cell_types = cpp_mesh.topology.cell_types
+    elements = [element("Lagrange", cell_type.name, 1) for cell_type in cell_types]
+    domain = ufl.Mesh(element("Lagrange", cell_types[0].name, 1, shape=(3,)))
+    mesh = Mesh(cpp_mesh, domain)
+    cpp_elements = [
+        finiteelement(ct, e, np.float64, 3) for ct, e in zip(cell_types, elements, strict=True)
+    ]
+    dofmaps = create_dofmaps(mesh.comm, mesh.topology, cpp_elements)
+    cpp_space = FunctionSpace_float64(
+        cpp_mesh,
+        [cast(FiniteElement_float64, e._cpp_object) for e in cpp_elements],
+        [d._cpp_object for d in dofmaps],
+    )
+    V = FunctionSpace(mesh, elements[0], cpp_space)
+
+    def bottom(x):
+        return np.isclose(x[2], 0.0)
+
+    tdim = mesh.topology.dim
+    fdim = tdim - 1
+    mesh.topology.create_connectivity(fdim, tdim)
+    dofs = []
+    for facet_type in (CellType.triangle, CellType.quadrilateral):
+        index = mesh.topology.entity_types[fdim].index(facet_type)
+        facets = locate_entities(cpp_mesh, fdim, bottom, index)
+        assert mesh.comm.allreduce(facets.size, op=MPI.SUM) > 0
+        dofs.append(locate_dofs_topological(V, fdim, facets, entity_type_index=index))
+
+    expected = []
+    for dofmap, geometry_dofs in zip(dofmaps, mesh.geometry.dofmaps, strict=True):
+        on_bottom = np.isclose(mesh.geometry.x[geometry_dofs, 2], 0.0)
+        expected.append(dofmap.list[on_bottom])
+    np.testing.assert_array_equal(np.union1d(*dofs), np.unique(np.concatenate(expected)))
+
+    with pytest.raises(IndexError, match="Entity type index"):
+        locate_dofs_topological(V, fdim, np.empty(0, dtype=np.int32), entity_type_index=-1)
+    with pytest.raises(IndexError, match="Input entity"):
+        locate_dofs_topological(V, fdim, np.array([-1], dtype=np.int32), entity_type_index=0)

@@ -6,6 +6,7 @@
 """Test that interpolation is done correctly."""
 
 import random
+import sys
 
 from mpi4py import MPI
 
@@ -52,13 +53,13 @@ parametrize_cell_types = pytest.mark.parametrize(
 
 def random_point_in_reference(cell_type):
     if cell_type == CellType.interval:
-        return (random.random(), 0, 0)
+        return (random.random(),)
     elif cell_type == CellType.triangle:
         x, y = random.random(), random.random()
         # If point is outside cell, move it back inside
         if x + y > 1:
             x, y = 1 - x, 1 - y
-        return (x, y, 0)
+        return (x, y)
     elif cell_type == CellType.tetrahedron:
         x, y, z = random.random(), random.random(), random.random()
         # If point is outside cell, move it back inside
@@ -71,9 +72,11 @@ def random_point_in_reference(cell_type):
         return (x, y, z)
     elif cell_type == CellType.quadrilateral:
         x, y = random.random(), random.random()
-        return (x, y, 0)
+        return (x, y)
     elif cell_type == CellType.hexahedron:
         return (random.random(), random.random(), random.random())
+    else:
+        raise ValueError(f"Unsupported {cell_type=}")
 
 
 def random_point_in_cell(mesh):
@@ -97,7 +100,8 @@ def random_point_in_cell(mesh):
         axes = (mesh.geometry.x[1], mesh.geometry.x[2], mesh.geometry.x[4])
 
     return tuple(
-        origin[i] + sum((axis[i] - origin[i]) * p for axis, p in zip(axes, point)) for i in range(3)
+        origin[i] + sum((axis[i] - origin[i]) * p for axis, p in zip(axes, point, strict=True))
+        for i in range(3)
     )
 
 
@@ -232,7 +236,7 @@ def run_scalar_test(V, poly_order):
     points = np.asarray(points, dtype=default_real_type)
     cells = [0 for count in range(5)]
     values = v.eval(points, cells)
-    for p, val in zip(points, values):
+    for p, val in zip(points, values, strict=True):
         assert np.allclose(val, f(p), atol=1.0e-5)
 
 
@@ -263,14 +267,14 @@ def run_vector_test(V, poly_order):
     points = [random_point_in_cell(V.mesh) for count in range(5)]
     cells = [0 for count in range(5)]
     values = v.eval(points, cells)
-    for p, val in zip(points, values):
+    for p, val in zip(points, values, strict=True):
         assert np.allclose(val, f(p), atol=1.0e-5)
 
 
 @pytest.mark.skip_in_parallel
 @parametrize_cell_types
 @pytest.mark.parametrize("order", range(1, 5))
-def test_Lagrange_interpolation(cell_type, order):
+def test_Lagrange_interpolation(cell_type, order) -> None:
     """Test that interpolation is correct in a function space."""
     mesh = one_cell_mesh(cell_type)
     V = functionspace(mesh, ("Lagrange", order))
@@ -282,7 +286,7 @@ def test_Lagrange_interpolation(cell_type, order):
     "cell_type", [CellType.interval, CellType.quadrilateral, CellType.hexahedron]
 )
 @pytest.mark.parametrize("order", range(1, 5))
-def test_serendipity_interpolation(cell_type, order):
+def test_serendipity_interpolation(cell_type, order) -> None:
     """Test that interpolation is correct in a function space."""
     mesh = one_cell_mesh(cell_type)
     V = functionspace(mesh, ("S", order))
@@ -292,7 +296,7 @@ def test_serendipity_interpolation(cell_type, order):
 @pytest.mark.skip_in_parallel
 @parametrize_cell_types
 @pytest.mark.parametrize("order", range(1, 5))
-def test_vector_interpolation(cell_type, order):
+def test_vector_interpolation(cell_type, order) -> None:
     """Test that interpolation is correct in a blocked (vector) function space."""
     mesh = one_cell_mesh(cell_type)
     gdim = mesh.geometry.dim
@@ -303,7 +307,7 @@ def test_vector_interpolation(cell_type, order):
 @pytest.mark.skip_in_parallel
 @pytest.mark.parametrize("cell_type", [CellType.triangle, CellType.tetrahedron])
 @pytest.mark.parametrize("order", range(1, 5))
-def test_N1curl_interpolation(cell_type, order):
+def test_N1curl_interpolation(cell_type, order) -> None:
     random.seed(8)
     mesh = one_cell_mesh(cell_type)
     V = functionspace(mesh, ("Nedelec 1st kind H(curl)", order))
@@ -313,7 +317,7 @@ def test_N1curl_interpolation(cell_type, order):
 @pytest.mark.skip_in_parallel
 @pytest.mark.parametrize("cell_type", [CellType.triangle])
 @pytest.mark.parametrize("order", [1, 2])
-def test_N2curl_interpolation(cell_type, order):
+def test_N2curl_interpolation(cell_type, order) -> None:
     mesh = one_cell_mesh(cell_type)
     V = functionspace(mesh, ("Nedelec 2nd kind H(curl)", order))
     run_vector_test(V, order)
@@ -322,7 +326,7 @@ def test_N2curl_interpolation(cell_type, order):
 @pytest.mark.skip_in_parallel
 @pytest.mark.parametrize("cell_type", [CellType.quadrilateral])
 @pytest.mark.parametrize("order", range(1, 5))
-def test_RTCE_interpolation(cell_type, order):
+def test_RTCE_interpolation(cell_type, order) -> None:
     random.seed(8)
     mesh = one_cell_mesh(cell_type)
     V = functionspace(mesh, ("RTCE", order))
@@ -332,14 +336,14 @@ def test_RTCE_interpolation(cell_type, order):
 @pytest.mark.skip_in_parallel
 @pytest.mark.parametrize("cell_type", [CellType.hexahedron])
 @pytest.mark.parametrize("order", range(1, 5))
-def test_NCE_interpolation(cell_type, order):
+def test_NCE_interpolation(cell_type, order) -> None:
     random.seed(8)
     mesh = one_cell_mesh(cell_type)
     V = functionspace(mesh, ("NCE", order))
     run_vector_test(V, order - 1)
 
 
-def test_mixed_sub_interpolation():
+def test_mixed_sub_interpolation() -> None:
     """Test interpolation of sub-functions."""
     mesh = create_unit_cube(MPI.COMM_WORLD, 3, 3, 3)
 
@@ -390,14 +394,14 @@ def test_mixed_sub_interpolation():
         V0 = functionspace(mesh, P.sub_elements[0])
         V1 = functionspace(mesh, P.sub_elements[1])
         v0, v1 = Function(V0), Function(V1)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ValueError):
             v0.interpolate(U.sub(1))
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ValueError):
             v1.interpolate(U.sub(0))
 
 
 @pytest.mark.skip_in_parallel
-def test_mixed_interpolation():
+def test_mixed_interpolation() -> None:
     """Test that mixed interpolation raised an exception."""
     mesh = one_cell_mesh(CellType.triangle)
     A = element("Lagrange", mesh.basix_cell(), 1, dtype=default_real_type)
@@ -405,99 +409,231 @@ def test_mixed_interpolation():
         "Lagrange", mesh.basix_cell(), 1, shape=(mesh.geometry.dim,), dtype=default_real_type
     )
     v = Function(functionspace(mesh, mixed_element([A, B])))
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ValueError):
         v.interpolate(lambda x: (x[1], 2 * x[0], 3 * x[1]))
 
 
 @pytest.mark.parametrize("order1", [2, 3, 4])
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        np.float32,
+        pytest.param(
+            np.complex64,
+            marks=pytest.mark.xfail(
+                sys.platform.startswith("win32"),
+                raises=NotImplementedError,
+                reason="missing _Complex",
+            ),
+        ),
+        np.float64,
+        pytest.param(
+            np.complex128,
+            marks=pytest.mark.xfail(
+                sys.platform.startswith("win32"),
+                raises=NotImplementedError,
+                reason="missing _Complex",
+            ),
+        ),
+    ],
+)
 @pytest.mark.parametrize("order2", [2, 3, 4])
-def test_interpolation_nedelec(order1, order2):
-    mesh = create_unit_cube(MPI.COMM_WORLD, 2, 2, 2)
+def test_interpolation_nedelec(order1, order2, dtype) -> None:
+    xdtype = dtype(0).real.dtype
+    mesh = create_unit_cube(MPI.COMM_WORLD, 2, 2, 2, dtype=xdtype)
     V = functionspace(mesh, ("N1curl", order1))
     V1 = functionspace(mesh, ("N1curl", order2))
-    u, v = Function(V), Function(V1)
+    u, v = Function(V, dtype=dtype), Function(V1, dtype=dtype)
 
     # The expression "lambda x: x" is contained in the N1curl function
     # space for order > 1
     u.interpolate(lambda x: x)
     v.interpolate(u)
-    assert assemble_scalar(form(ufl.inner(u - v, u - v) * ufl.dx)) == pytest.approx(0, abs=1.0e-10)
+    assert assemble_scalar(form(ufl.inner(u - v, u - v) * ufl.dx, dtype=dtype)) == pytest.approx(
+        0, abs=1.0e-10
+    )
 
     # The target expression is also contained in N2curl space of any
     # order
     V2 = functionspace(mesh, ("N2curl", 1))
-    w = Function(V2)
+    w = Function(V2, dtype=dtype)
     w.interpolate(u)
-    assert assemble_scalar(form(ufl.inner(u - w, u - w) * ufl.dx)) == pytest.approx(0, abs=1.0e-10)
+    assert assemble_scalar(form(ufl.inner(u - w, u - w) * ufl.dx, dtype=dtype)) == pytest.approx(
+        0, abs=1.0e-10
+    )
 
 
 @pytest.mark.parametrize("tdim", [2, 3])
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        np.float32,
+        pytest.param(
+            np.complex64,
+            marks=pytest.mark.xfail(
+                sys.platform.startswith("win32"),
+                raises=NotImplementedError,
+                reason="missing _Complex",
+            ),
+        ),
+        np.float64,
+        pytest.param(
+            np.complex128,
+            marks=pytest.mark.xfail(
+                sys.platform.startswith("win32"),
+                raises=NotImplementedError,
+                reason="missing _Complex",
+            ),
+        ),
+    ],
+)
 @pytest.mark.parametrize("order", [1, 2, 3])
-def test_interpolation_dg_to_n1curl(tdim, order):
+def test_interpolation_dg_to_n1curl(tdim, order, dtype) -> None:
+    xdtype = dtype(0).real.dtype
     if tdim == 2:
-        mesh = create_unit_square(MPI.COMM_WORLD, 5, 5)
+        mesh = create_unit_square(MPI.COMM_WORLD, 5, 5, dtype=xdtype)
     else:
-        mesh = create_unit_cube(MPI.COMM_WORLD, 2, 2, 2)
+        mesh = create_unit_cube(MPI.COMM_WORLD, 2, 2, 2, dtype=xdtype)
     V = functionspace(mesh, ("DG", order, (tdim,)))
     V1 = functionspace(mesh, ("N1curl", order + 1))
-    u, v = Function(V), Function(V1)
+    u, v = Function(V, dtype=dtype), Function(V1, dtype=dtype)
     u.interpolate(lambda x: x[:tdim] ** order)
     v.interpolate(u)
-    assert assemble_scalar(form(ufl.inner(u - v, u - v) * ufl.dx)) == pytest.approx(0.0, abs=1.0e-8)
+    assert assemble_scalar(form(ufl.inner(u - v, u - v) * ufl.dx, dtype=dtype)) == pytest.approx(
+        0.0, abs=1.0e-8
+    )
 
 
 @pytest.mark.parametrize("tdim", [2, 3])
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        np.float32,
+        pytest.param(
+            np.complex64,
+            marks=pytest.mark.xfail(
+                sys.platform.startswith("win32"),
+                raises=NotImplementedError,
+                reason="missing _Complex",
+            ),
+        ),
+        np.float64,
+        pytest.param(
+            np.complex128,
+            marks=pytest.mark.xfail(
+                sys.platform.startswith("win32"),
+                raises=NotImplementedError,
+                reason="missing _Complex",
+            ),
+        ),
+    ],
+)
 @pytest.mark.parametrize("order", [1, 2, 3])
-def test_interpolation_n1curl_to_dg(tdim, order):
+def test_interpolation_n1curl_to_dg(tdim, order, dtype) -> None:
+    xdtype = dtype(0).real.dtype
     if tdim == 2:
-        mesh = create_unit_square(MPI.COMM_WORLD, 5, 5)
+        mesh = create_unit_square(MPI.COMM_WORLD, 5, 5, dtype=xdtype)
     else:
-        mesh = create_unit_cube(MPI.COMM_WORLD, 2, 2, 2)
+        mesh = create_unit_cube(MPI.COMM_WORLD, 2, 2, 2, dtype=xdtype)
     V = functionspace(mesh, ("N1curl", order + 1))
     V1 = functionspace(mesh, ("DG", order, (tdim,)))
-    u, v = Function(V), Function(V1)
+    u, v = Function(V, dtype=dtype), Function(V1, dtype=dtype)
     u.interpolate(lambda x: x[:tdim] ** order)
     v.interpolate(u)
-    assert assemble_scalar(form(ufl.inner(u - v, u - v) * ufl.dx)) == pytest.approx(0.0, abs=1e-10)
+    assert assemble_scalar(form(ufl.inner(u - v, u - v) * ufl.dx, dtype=dtype)) == pytest.approx(
+        0.0, abs=1.0e-10
+    )
 
 
 @pytest.mark.parametrize("tdim", [2, 3])
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        np.float32,
+        pytest.param(
+            np.complex64,
+            marks=pytest.mark.xfail(
+                sys.platform.startswith("win32"),
+                raises=NotImplementedError,
+                reason="missing _Complex",
+            ),
+        ),
+        np.float64,
+        pytest.param(
+            np.complex128,
+            marks=pytest.mark.xfail(
+                sys.platform.startswith("win32"),
+                raises=NotImplementedError,
+                reason="missing _Complex",
+            ),
+        ),
+    ],
+)
 @pytest.mark.parametrize("order", [1, 2, 3])
-def test_interpolation_n2curl_to_bdm(tdim, order):
+def test_interpolation_n2curl_to_bdm(tdim, order, dtype) -> None:
+    xdtype = dtype(0).real.dtype
     if tdim == 2:
-        mesh = create_unit_square(MPI.COMM_WORLD, 5, 5)
+        mesh = create_unit_square(MPI.COMM_WORLD, 5, 5, dtype=xdtype)
     else:
-        mesh = create_unit_cube(MPI.COMM_WORLD, 2, 2, 2)
+        mesh = create_unit_cube(MPI.COMM_WORLD, 2, 2, 2, dtype=xdtype)
     V = functionspace(mesh, ("N2curl", order))
     V1 = functionspace(mesh, ("BDM", order))
-    u, v = Function(V), Function(V1)
+    u, v = Function(V, dtype=dtype), Function(V1, dtype=dtype)
     u.interpolate(lambda x: x[:tdim] ** order)
     v.interpolate(u)
-    assert assemble_scalar(form(ufl.inner(u - v, u - v) * ufl.dx)) == pytest.approx(
+    assert assemble_scalar(form(ufl.inner(u - v, u - v) * ufl.dx, dtype=dtype)) == pytest.approx(
         0.0, abs=1.0e-10
     )
 
 
 @pytest.mark.parametrize("order1", [1, 2, 3, 4, 5])
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        np.float32,
+        pytest.param(
+            np.complex64,
+            marks=pytest.mark.xfail(
+                sys.platform.startswith("win32"),
+                raises=NotImplementedError,
+                reason="missing _Complex",
+            ),
+        ),
+        np.float64,
+        pytest.param(
+            np.complex128,
+            marks=pytest.mark.xfail(
+                sys.platform.startswith("win32"),
+                raises=NotImplementedError,
+                reason="missing _Complex",
+            ),
+        ),
+    ],
+)
 @pytest.mark.parametrize("order2", [1, 2, 3])
-def test_interpolation_p2p(order1, order2):
-    mesh = create_unit_cube(MPI.COMM_WORLD, 2, 2, 2)
+def test_interpolation_p2p(order1, order2, dtype) -> None:
+    xdtype = dtype(0).real.dtype
+    mesh = create_unit_cube(MPI.COMM_WORLD, 2, 2, 2, dtype=xdtype)
     V = functionspace(mesh, ("Lagrange", order1))
     V1 = functionspace(mesh, ("Lagrange", order2))
-    u, v = Function(V), Function(V1)
+    u, v = Function(V, dtype=dtype), Function(V1, dtype=dtype)
     u.interpolate(lambda x: x[0])
     v.interpolate(u)
-    assert assemble_scalar(form(ufl.inner(u - v, u - v) * ufl.dx)) == pytest.approx(0.0, abs=1e-10)
+    assert assemble_scalar(form(ufl.inner(u - v, u - v) * ufl.dx, dtype=dtype)) == pytest.approx(
+        0.0, abs=1.0e-10
+    )
 
     DG = functionspace(mesh, ("DG", order2))
-    w = Function(DG)
+    w = Function(DG, dtype=dtype)
     w.interpolate(u)
-    assert assemble_scalar(form(ufl.inner(u - w, u - w) * ufl.dx)) == pytest.approx(0.0, abs=1e-10)
+    assert assemble_scalar(form(ufl.inner(u - w, u - w) * ufl.dx, dtype=dtype)) == pytest.approx(
+        0.0, abs=1.0e-10
+    )
 
 
 @pytest.mark.parametrize("order1", [1, 2, 3])
 @pytest.mark.parametrize("order2", [1, 2])
-def test_interpolation_vector_elements(order1, order2):
+def test_interpolation_vector_elements(order1, order2) -> None:
     mesh = create_unit_cube(MPI.COMM_WORLD, 2, 2, 2)
     gdim = mesh.geometry.dim
     V = functionspace(mesh, ("Lagrange", order1, (gdim,)))
@@ -606,7 +742,7 @@ def test_interpolation_non_affine_nonmatching_maps():
 
 @pytest.mark.parametrize("order", [2, 3, 4])
 @pytest.mark.parametrize("dim", [2, 3])
-def test_nedelec_spatial(order, dim):
+def test_nedelec_spatial(order, dim) -> None:
     if dim == 2:
         mesh = create_unit_square(MPI.COMM_WORLD, 4, 4)
     elif dim == 3:
@@ -637,7 +773,7 @@ def test_nedelec_spatial(order, dim):
 @pytest.mark.parametrize("order", [1, 2, 3, 4])
 @pytest.mark.parametrize("dim", [2, 3])
 @pytest.mark.parametrize("affine", [True, False])
-def test_vector_interpolation_spatial(order, dim, affine):
+def test_vector_interpolation_spatial(order, dim, affine) -> None:
     if dim == 2:
         ct = CellType.triangle if affine else CellType.quadrilateral
         mesh = create_unit_square(MPI.COMM_WORLD, 3, 4, ct)
@@ -656,7 +792,7 @@ def test_vector_interpolation_spatial(order, dim, affine):
 
 
 @pytest.mark.parametrize("order", [1, 2, 3, 4])
-def test_2D_lagrange_to_curl(order):
+def test_2D_lagrange_to_curl(order) -> None:
     mesh = create_unit_square(MPI.COMM_WORLD, 3, 4)
     V, W = functionspace(mesh, ("N1curl", order)), functionspace(mesh, ("Lagrange", order))
     u, u0 = Function(V), Function(W)
@@ -672,7 +808,7 @@ def test_2D_lagrange_to_curl(order):
 
 
 @pytest.mark.parametrize("order", [2, 3, 4])
-def test_de_rahm_2D(order):
+def test_de_rahm_2D(order) -> None:
     mesh = create_unit_square(MPI.COMM_WORLD, 3, 4)
     W = functionspace(mesh, ("Lagrange", order))
     w = Function(W)
@@ -684,7 +820,7 @@ def test_de_rahm_2D(order):
     x = ufl.SpatialCoordinate(mesh)
     g_ex = ufl.as_vector((1 + x[1], 4 * x[1] + x[0]))
     assert np.abs(assemble_scalar(form(ufl.inner(q - g_ex, q - g_ex) * ufl.dx))) == pytest.approx(
-        0, abs=np.sqrt(np.finfo(mesh.geometry.x.dtype).eps)
+        0, abs=float(np.sqrt(np.finfo(mesh.geometry.x.dtype).eps))
     )
 
     V = functionspace(mesh, ("BDM", order - 1))
@@ -696,7 +832,7 @@ def test_de_rahm_2D(order):
     v.interpolate(Expression(curl2D(ufl.grad(w)), V.element.interpolation_points))
     h_ex = ufl.as_vector((1, -1))
     assert np.abs(assemble_scalar(form(ufl.inner(v - h_ex, v - h_ex) * ufl.dx))) == pytest.approx(
-        0, abs=np.sqrt(np.finfo(mesh.geometry.x.dtype).eps)
+        0, abs=float(np.sqrt(np.finfo(mesh.geometry.x.dtype).eps))
     )
 
 
@@ -732,7 +868,7 @@ def test_interpolate_subset(order, dim, affine, callable_):
     assert integral == pytest.approx(1 / (order + 1) * 0.5 ** (order + 1), abs=1.0e-6)
 
 
-def test_interpolate_callable():
+def test_interpolate_callable() -> None:
     """Test interpolation with callables."""
     numba = pytest.importorskip("numba")
     mesh = create_unit_square(MPI.COMM_WORLD, 2, 1)
@@ -746,12 +882,12 @@ def test_interpolate_callable():
     u0.interpolate(lambda x: x[0])
     u1.interpolate(f)
     assert np.allclose(u0.x.array, u1.x.array)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ValueError):
         u0.interpolate(lambda x: np.vstack([x[0], x[1]]))
 
 
 @pytest.mark.parametrize("bound", [1.5, 0.5])
-def test_interpolate_callable_subset(bound):
+def test_interpolate_callable_subset(bound) -> None:
     """Test interpolation on subsets with callables."""
     mesh = create_unit_square(MPI.COMM_WORLD, 3, 4)
     cells = locate_entities(mesh, mesh.topology.dim, lambda x: x[1] <= bound + 1e-10)
@@ -793,7 +929,7 @@ def test_interpolate_callable_subset(bound):
         ),
     ],
 )
-def test_vector_element_interpolation(scalar_element):
+def test_vector_element_interpolation(scalar_element) -> None:
     """Test interpolation into a range of vector elements."""
     mesh = create_unit_square(
         MPI.COMM_WORLD, 10, 10, getattr(CellType, scalar_element.cell.cellname)
@@ -807,7 +943,7 @@ def test_vector_element_interpolation(scalar_element):
     assert np.allclose(u2.x.array, u.x.array)
 
 
-def test_custom_vector_element():
+def test_custom_vector_element() -> None:
     """Test interpolation into an element with a value size that uses an identity map."""
     mesh = create_unit_square(MPI.COMM_WORLD, 10, 10)
     wcoeffs = np.eye(6)
@@ -852,7 +988,7 @@ def test_custom_vector_element():
 @pytest.mark.skip_in_parallel
 @pytest.mark.parametrize("cell_type", [CellType.triangle, CellType.tetrahedron])
 @pytest.mark.parametrize("order", range(1, 5))
-def test_mixed_interpolation_permuting(cell_type, order):
+def test_mixed_interpolation_permuting(cell_type, order) -> None:
     random.seed(8)
     mesh = two_cell_mesh(cell_type)
 
@@ -911,7 +1047,15 @@ def test_nonmatching_mesh_interpolation(xtype, cell_type0, cell_type1):
     # Interpolate 3D->2D
     u1 = Function(V1, dtype=xtype)
 
-    u1.interpolate_nonmatching(u0, cells, interpolation_data=interpolation_data)
+    # Pass by keyword to check each name binds the parameter it names;
+    # interpolate_nonmatching (used for 2D->3D below) passes positionally.
+    u1._cpp_object.interpolate(
+        u=u0._cpp_object,
+        cells=cells,
+        tol=1e-6,
+        maxit=15,
+        interpolation_data=interpolation_data._cpp_object,
+    )
     u1.x.scatter_forward()
 
     # Exact interpolation on 2D mesh
@@ -949,8 +1093,20 @@ def test_nonmatching_mesh_interpolation(xtype, cell_type0, cell_type1):
     assert np.isclose(assemble_scalar(form(residual, dtype=xtype)), 0)
 
 
+def test_interpolate_mismatched_dtype_raises() -> None:
+    """Test that a Function of incompatible dtype reports the type error,
+    rather than being mistaken for a callable f(x).
+    """
+    mesh = create_unit_square(MPI.COMM_WORLD, 4, 4, dtype=np.float64)
+    V = functionspace(mesh, ("Lagrange", 1))
+    u = Function(V, dtype=np.float64)
+    v = Function(V, dtype=np.complex128)
+    with pytest.raises(TypeError):
+        u.interpolate(v)
+
+
 @pytest.mark.parametrize("xtype", [np.float64])
-def test_nonmatching_mesh_single_cell_overlap_interpolation(xtype):
+def test_nonmatching_mesh_single_cell_overlap_interpolation(xtype) -> None:
     # mesh2 is contained by a single cell of mesh1. Here we test
     # interpolation when *not* every process has data to communicate
 
@@ -1165,8 +1321,8 @@ def test_submesh_interpolation_mapped(ghost_mode):
     sub_cells = locate_entities(domain, tdim, lambda x: x[0] <= 0.5 + eps)
 
     submesh, sub_to_parent = create_submesh(domain, tdim, sub_cells)[:2]
-    submesh.topology.create_entity_permutations()
-    domain.topology.create_entity_permutations()
+    submesh.topology.create_cell_permutations()
+    domain.topology.create_cell_permutations()
 
     smsh_cell_imap = submesh.topology.index_map(tdim)
     smsh_cells = np.arange(smsh_cell_imap.size_local + smsh_cell_imap.num_ghosts)

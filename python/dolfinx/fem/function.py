@@ -11,13 +11,15 @@ from __future__ import annotations
 import typing
 from collections.abc import Callable, Sequence
 from functools import cached_property, singledispatch
-from typing import Generic
+from typing import Generic, Self
 
 import numpy as np
 import numpy.typing as npt
 
-import basix
-import ufl
+import basix.ufl
+import ufl.algorithms
+import ufl.argument
+import ufl.core.expr
 from dolfinx import cpp as _cpp
 from dolfinx import default_scalar_type, jit, la
 from dolfinx.fem.dofmap import DofMap
@@ -35,6 +37,14 @@ if typing.TYPE_CHECKING:
 class Constant(ufl.Constant, Generic[Scalar]):
     """A constant with respect to a domain."""
 
+    # Built-in scalar types. Public: extend with additional scalar dtypes
+    # as needed.
+    cpp_types: typing.ClassVar[dict] = {
+        np.dtype(np.float32): _cpp.fem.Constant_float32,
+        np.dtype(np.float64): _cpp.fem.Constant_float64,
+        np.dtype(np.complex64): _cpp.fem.Constant_complex64,
+        np.dtype(np.complex128): _cpp.fem.Constant_complex128,
+    }
     _cpp_object: (
         _cpp.fem.Constant_complex64
         | _cpp.fem.Constant_complex128
@@ -44,7 +54,7 @@ class Constant(ufl.Constant, Generic[Scalar]):
 
     def __init__(
         self,
-        domain,
+        domain: Mesh | ufl.Mesh,
         c: float | np.floating | complex | np.complexfloating | Sequence | np.ndarray,
     ):
         """Create a Constant.
@@ -56,26 +66,18 @@ class Constant(ufl.Constant, Generic[Scalar]):
         c = np.asarray(c)
         super().__init__(domain, c.shape)
         try:
-            if np.issubdtype(c.dtype, np.complex64):
-                self._cpp_object = _cpp.fem.Constant_complex64(c)
-            elif np.issubdtype(c.dtype, np.complex128):
-                self._cpp_object = _cpp.fem.Constant_complex128(c)
-            elif np.issubdtype(c.dtype, np.float32):
-                self._cpp_object = _cpp.fem.Constant_float32(c)
-            elif np.issubdtype(c.dtype, np.float64):
-                self._cpp_object = _cpp.fem.Constant_float64(c)
-            else:
-                raise RuntimeError("Unsupported dtype")
-        except AttributeError:
-            raise AttributeError("Constant value must have a dtype attribute.")
+            cpp_type = Constant.cpp_types[c.dtype]
+        except AttributeError as err:
+            raise AttributeError("Constant value must have a dtype attribute.") from err
+        self._cpp_object = cpp_type(c)
 
     @property
-    def value(self):
+    def value(self) -> npt.NDArray[Scalar]:
         """The value of the constant."""
-        return self._cpp_object.value
+        return typing.cast(npt.NDArray[Scalar], self._cpp_object.value)
 
     @value.setter
-    def value(self, v: npt.NDArray[Scalar]) -> None:
+    def value(self, v: npt.ArrayLike) -> None:
         np.copyto(self._cpp_object.value, np.asarray(v))
 
     @property
@@ -112,7 +114,17 @@ class Expression(Generic[Scalar]):
 
     """
 
+    # Matched-precision built-ins (geometry == real scalar part). An
+    # ``Expression`` is built through a factory, not a class constructor.
+    # Public: extend with additional (scalar, geometry) dtype pairs.
+    cpp_types: typing.ClassVar[dict] = {
+        (np.dtype(np.float32), np.dtype(np.float32)): _cpp.fem.create_expression_float32,
+        (np.dtype(np.float64), np.dtype(np.float64)): _cpp.fem.create_expression_float64,
+        (np.dtype(np.complex64), np.dtype(np.float32)): _cpp.fem.create_expression_complex64,
+        (np.dtype(np.complex128), np.dtype(np.float64)): _cpp.fem.create_expression_complex128,
+    }
     _ufl_expression: ufl.core.expr.Expr
+    _ufcx_expression: typing.Any
     _argument_space: FunctionSpace | None
     _cpp_object: (
         _cpp.fem.Expression_complex64
@@ -136,8 +148,11 @@ class Expression(Generic[Scalar]):
 
         Args:
             e: UFL expression.
-            X: Array of points of shape ``(num_points, tdim)`` on the
-                reference element.
+            X: Array of points on the reference cell of the entities
+                the Expression is evaluated on, of shape
+                ``(num_points, entity_dim)``: ``tdim`` for cells,
+                ``tdim - 1`` for facets, ``tdim - 2`` for ridges and
+                ``tdim - 3`` for peaks.
             comm: Communicator that the Expression is defined on.
             form_compiler_options: Options used in FFCx compilation of
                 this Expression. Run ``ffcx --help`` in the commandline
@@ -147,12 +162,21 @@ class Expression(Generic[Scalar]):
                 the dtype is deduced from the UFL expression.
             entity_maps: Maps between different meshes.
 
+        Raises:
+            ValueError: If ``e`` contains restrictions, including those
+                introduced by ``ufl.jump`` or ``ufl.avg``. Expression
+                evaluation provides data from only one cell at a time.
+
         Note:
             This wrapper is responsible for the FFCx compilation of the
             UFL Expr and attaching the correct data to the underlying
             C++ Expression.
         """
-        assert X.ndim < 3
+        if ufl.algorithms.analysis.has_type(e, ufl.classes.Restricted):
+            raise ValueError("Expressions with restrictions are not supported.")
+
+        if X.ndim >= 3:
+            raise ValueError("X must be a 1D or 2D array of points.")
         num_points = X.shape[0] if X.ndim == 2 else 1
         _X = np.reshape(X, (num_points, -1))
 
@@ -161,10 +185,12 @@ class Expression(Generic[Scalar]):
             try:
                 domains = ufl.domain.extract_domains(e)
                 if len(domains) == 0:
-                    raise RuntimeError("Could not extract MPI communicator for Expression.")
+                    raise ValueError("Could not extract MPI communicator for Expression.")
                 domain = domains[0]
                 assert isinstance(domain, ufl.Mesh)
-                mesh = domain.ufl_cargo()
+                from dolfinx.mesh import _mesh_from_ufl_domain
+
+                mesh = _mesh_from_ufl_domain(domain)
                 comm = mesh.comm
             except AttributeError:
                 print(
@@ -197,25 +223,30 @@ class Expression(Generic[Scalar]):
         ]
         ufl_constants = ufl.algorithms.analysis.extract_constants(e)
         constants = [constant._cpp_object for constant in ufl_constants]
-        arguments = ufl.algorithms.extract_arguments(e)
+        # extract_arguments, with base_form_op_as_expr=True.
+        # This disregards UFL BaseFormOperator's dual argument, i.e. treat
+        # it as an expression not as an operator between function spaces.
+        arguments = list(
+            ufl.algorithms.extract_type(e, ufl.argument.BaseArgument, base_form_op_as_expr=True)
+        )
         if len(arguments) == 0:
             self._argument_space = None
         elif len(arguments) == 1:
-            self._argument_space = arguments[0].ufl_function_space()._cpp_object
+            self._argument_space = arguments[0].ufl_function_space()
         else:
-            raise RuntimeError("Expressions with more that one Argument not allowed.")
+            raise ValueError("Expressions with more than one Argument not allowed.")
 
-        def _create_expression(dtype):
-            if np.issubdtype(dtype, np.float32):
-                return _cpp.fem.create_expression_float32
-            elif np.issubdtype(dtype, np.float64):
-                return _cpp.fem.create_expression_float64
-            elif np.issubdtype(dtype, np.complex64):
-                return _cpp.fem.create_expression_complex64
-            elif np.issubdtype(dtype, np.complex128):
-                return _cpp.fem.create_expression_complex128
-            else:
-                raise NotImplementedError(f"Type {dtype} not supported.")
+        # Geometry type is fixed by the expression's mesh.
+        expr_domains = ufl.domain.extract_domains(e)
+        if len(expr_domains) > 0:
+            expr_domain = expr_domains[0]
+            assert isinstance(expr_domain, ufl.Mesh)
+            from dolfinx.mesh import _mesh_from_ufl_domain
+
+            geometry_dtype = _mesh_from_ufl_domain(expr_domain).geometry.x.dtype
+        else:
+            geometry_dtype = np.dtype(dtype).type(0).real.dtype
+        create_expression = Expression.cpp_types[np.dtype(dtype), geometry_dtype]
 
         _entity_maps = (
             [entity_map._cpp_object for entity_map in entity_maps]
@@ -223,12 +254,12 @@ class Expression(Generic[Scalar]):
             else []
         )
         ffi = module.ffi
-        self._cpp_object = _create_expression(dtype)(
-            ffi.cast("uintptr_t", ffi.addressof(self._ufcx_expression)),
+        self._cpp_object = create_expression(
+            int(ffi.cast("uintptr_t", ffi.addressof(self._ufcx_expression))),
             coeffs,
             constants,
             _entity_maps,
-            self.argument_space,
+            self._argument_space._cpp_object if self._argument_space is not None else None,
         )
 
     def eval(
@@ -242,8 +273,9 @@ class Expression(Generic[Scalar]):
         Args:
             mesh: Mesh to evaluate Expression on.
             entities: Entities to evaluate the Expression over. For
-                cells, it is a list of cell indices. For facets, it is a
-                2D array of (cell index, local facet index).
+                cells, it is a list of cell indices. For facets, ridges
+                and peaks, it is a 2D array of (cell index, local entity
+                index).
             values: Array to fill with evaluated values. If ``None``,
                 storage will be allocated. Otherwise it must have shape
                 ``(entities.shape[0], num_points, *value_shape)`` if
@@ -259,19 +291,15 @@ class Expression(Generic[Scalar]):
             num_points, *value_shape, argument_space_dim)`` if the
             Expression does have an argument function.
         """
+        # Packing the coefficients checks that the Expression can be
+        # evaluated over `entities`
         _entities = np.asarray(entities, dtype=np.int32)
-        if (tdim := mesh.topology.dim) != (expr_dim := self._cpp_object.X().shape[1]):
-            assert expr_dim == tdim - 1
-            assert entities.ndim == 2, (
-                "entities list should have two dimensions for expression evaluation on facets."
-            )
-
         if self.argument_space is None:
-            values_shape = (_entities.shape[0], self.X().shape[0], *self.value_shape)
+            values_shape = (_entities.shape[0], self.num_points, *self.value_shape)
         else:
             values_shape = (
                 _entities.shape[0],
-                self.X().shape[0],
+                self.num_points,
                 *self.value_shape,
                 self.argument_space.element.space_dimension,
             )
@@ -281,20 +309,44 @@ class Expression(Generic[Scalar]):
             values = np.zeros(values_shape, dtype=self.dtype)
         else:
             if values.shape != values_shape:
-                raise TypeError("Passed values array does not have correct shape.")
+                raise ValueError("Passed values array does not have correct shape.")
             if values.dtype != self.dtype:
                 raise TypeError("Passed values array does not have correct dtype.")
 
         constants = _cpp.fem.pack_constants(self._cpp_object)
-        coeffs = _cpp.fem.pack_coefficients(self._cpp_object, mesh._cpp_object, _entities)
+        coeffs = _cpp.fem.pack_coefficients(
+            self._cpp_object,
+            mesh._cpp_object,
+            _entities,
+        )
         _cpp.fem.tabulate_expression(
-            values, self._cpp_object, constants, coeffs, mesh._cpp_object, _entities
+            values,
+            self._cpp_object,
+            constants,
+            coeffs,
+            mesh._cpp_object,
+            _entities,
         )
         return values
 
     def X(self) -> npt.NDArray:
-        """Evaluation points on the reference cell."""
+        """Evaluation points on the reference entity."""
         return self._cpp_object.X()
+
+    @property
+    def num_points(self) -> int:
+        """Number of evaluation points."""
+        return self._cpp_object.num_points
+
+    @property
+    def entity_dim(self) -> int:
+        """Topological dimension of the entities evaluated on.
+
+        The evaluation points are given on the reference entity, e.g. on a
+        tetrahedral mesh this is 3 for cells, 2 for facets, 1 for ridges
+        and 0 for peaks.
+        """
+        return self._cpp_object.entity_dim
 
     @property
     def ufl_expression(self) -> ufl.core.expr.Expr:
@@ -317,7 +369,7 @@ class Expression(Generic[Scalar]):
         return self._argument_space
 
     @property
-    def ufcx_expression(self):
+    def ufcx_expression(self) -> typing.Any:
         """The compiled ufcx_expression object."""
         return self._ufcx_expression
 
@@ -341,6 +393,14 @@ class Function(ufl.Coefficient, Generic[Scalar]):
 
     """
 
+    # Matched-precision built-ins (geometry == real scalar part). Public:
+    # extend with additional (scalar, geometry) dtype pairs.
+    cpp_types: typing.ClassVar[dict] = {
+        (np.dtype(np.float32), np.dtype(np.float32)): _cpp.fem.Function_float32,
+        (np.dtype(np.float64), np.dtype(np.float64)): _cpp.fem.Function_float64,
+        (np.dtype(np.complex64), np.dtype(np.float32)): _cpp.fem.Function_complex64,
+        (np.dtype(np.complex128), np.dtype(np.float64)): _cpp.fem.Function_complex128,
+    }
     _cpp_object: (
         _cpp.fem.Function_complex64
         | _cpp.fem.Function_complex128
@@ -371,32 +431,20 @@ class Function(ufl.Coefficient, Generic[Scalar]):
             if dtype is None:
                 dtype = x.array.dtype
             else:
-                assert x.array.dtype == dtype, "Incompatible Vector and dtype."
+                if x.array.dtype != dtype:
+                    raise ValueError("Incompatible Vector and dtype.")
         else:
             if dtype is None:
                 dtype = default_scalar_type
 
-        assert np.issubdtype(V.element.dtype, np.dtype(dtype).type(0).real.dtype), (
-            "Incompatible FunctionSpace dtype and requested dtype."
-        )
-
-        # Create cpp Function
-        def functiontype(dtype):
-            if np.issubdtype(dtype, np.float32):
-                return _cpp.fem.Function_float32
-            elif np.issubdtype(dtype, np.float64):
-                return _cpp.fem.Function_float64
-            elif np.issubdtype(dtype, np.complex64):
-                return _cpp.fem.Function_complex64
-            elif np.issubdtype(dtype, np.complex128):
-                return _cpp.fem.Function_complex128
-            else:
-                raise NotImplementedError(f"Type {dtype} not supported.")
-
+        # Scalar type (dtype) is independent of the geometry type, which
+        # is fixed by the mesh.
+        geometry_dtype = V.mesh.geometry.x.dtype
+        cpp_type = Function.cpp_types[np.dtype(dtype), geometry_dtype]
         if x is not None:
-            self._cpp_object = functiontype(dtype)(V._cpp_object, x._cpp_object)  # type: ignore
+            self._cpp_object = cpp_type(V._cpp_object, x._cpp_object)
         else:
-            self._cpp_object = functiontype(dtype)(V._cpp_object)  # type: ignore
+            self._cpp_object = cpp_type(V._cpp_object)
 
         # Initialize the ufl.FunctionSpace
         super().__init__(V.ufl_function_space())
@@ -422,7 +470,7 @@ class Function(ufl.Coefficient, Generic[Scalar]):
         self,
         x: npt.ArrayLike,
         cells: npt.NDArray[np.int32],
-        u: None | npt.NDArray[Scalar] = None,
+        u: npt.NDArray[Scalar] | None = None,
         tol: float = 1.0e-6,
         maxit: int = 15,
     ) -> npt.NDArray[Scalar]:
@@ -441,7 +489,8 @@ class Function(ufl.Coefficient, Generic[Scalar]):
         """
         # Make sure input coordinates are a NumPy array
         _x = np.asarray(x, dtype=self._V.mesh.geometry.x.dtype)
-        assert _x.ndim < 3
+        if _x.ndim >= 3:
+            raise ValueError("x must be a 1D or 2D array of points.")
         if len(_x) == 0:
             _x = np.zeros((0, 3), dtype=self._V.mesh.geometry.x.dtype)
         else:
@@ -453,7 +502,8 @@ class Function(ufl.Coefficient, Generic[Scalar]):
 
         # Make sure cells are a NumPy array
         _cells = np.asarray(cells, dtype=np.int32)
-        assert _cells.ndim < 2
+        if _cells.ndim >= 2:
+            raise ValueError("cells must be a 1D array of cell indices.")
         num_points_c = _cells.shape[0] if _cells.ndim == 1 else 1
         _cells = np.reshape(_cells, num_points_c)
 
@@ -462,10 +512,11 @@ class Function(ufl.Coefficient, Generic[Scalar]):
             value_size = self._V.value_size
             u = np.empty((num_points, value_size), self.dtype)
 
+        assert u is not None
         self._cpp_object.eval(_x, _cells, u, tol, maxit)  # type: ignore
         if num_points == 1:
             u = np.reshape(u, (-1,))
-        return u
+        return typing.cast(npt.NDArray[Scalar], u)
 
     def interpolate_nonmatching(
         self,
@@ -490,8 +541,12 @@ class Function(ufl.Coefficient, Generic[Scalar]):
                 Ignored if mesh geometry is affine.
         """
         self._cpp_object.interpolate(
-            u0._cpp_object, cells, tol, maxit, interpolation_data._cpp_object
-        )  # type: ignore
+            u0._cpp_object,  # type: ignore[arg-type]
+            cells,
+            tol,
+            maxit,
+            interpolation_data._cpp_object,  # type: ignore[arg-type]
+        )
 
     def interpolate(
         self,
@@ -510,36 +565,62 @@ class Function(ufl.Coefficient, Generic[Scalar]):
                 interpolate over. If ``None``, then taken to be the same
                 cells as ``cells0``. If ``cells1`` is not ``None`` it
                 must have the same length as ``cells0``.
+
+        Note:
+            A symmetric rank-2 tensor space (``symmetry=True`` on the
+            element) stores only the ``d * (d + 1) / 2`` independent
+            components of a ``(d, d)`` tensor, but its value size is
+            ``d * d``. A callable ``u0`` may return either all ``d * d``
+            components, row-major, or only the ``d * (d + 1) / 2``
+            stored components: the lower triangle, row by row, i.e.
+            ``(0, 0), (1, 0), (1, 1), (2, 0), ...``. An
+            :class:`Expression` ``u0`` must supply all ``d * d``
+            components. All ``d * d`` components should be symmetric.
+            Symmetry is not checked. The diagonal is taken from the
+            diagonal of the input; the choice of off-diagonal components
+            retained from non-symmetric data is unspecified.
+
+            Direct Function-to-Function interpolation between a blocked
+            tensor element with ``symmetry=True`` and an element using a
+            full tensor representation is supported. Regge and HHJ
+            tensors are mathematically symmetric, but use a full tensor
+            representation. A blocked source with ``symmetry=True`` has
+            its stored components expanded to the full tensor. When
+            interpolating into a symmetric space, the input should be
+            symmetric. The diagonal is taken from the diagonal of the
+            input; the choice of off-diagonal components retained from
+            non-symmetric data is unspecified.
         """
 
         @singledispatch
-        def _interpolate(u0):
+        def _interpolate(u0: typing.Any) -> None:
             """Interpolate a cpp.fem.Function."""
             self._cpp_object.interpolate(u0, cells0, cells1)
 
         @_interpolate.register(Function)
-        def _(u0: Function):
+        def _(u0: Function) -> None:
             """Interpolate a fem.Function."""
-            self._cpp_object.interpolate(u0._cpp_object, cells0, cells1)
+            self._cpp_object.interpolate(u0._cpp_object, cells0, cells1)  # type: ignore[arg-type]
 
         @_interpolate.register(int)
-        def _(u0_ptr: int):
+        def _(u0_ptr: int) -> None:
             """Interpolate using a pointer to a function f(x)."""
             self._cpp_object.interpolate_ptr(u0_ptr, cells0)
 
         @_interpolate.register(Expression)
-        def _(e0: Expression):
+        def _(e0: Expression) -> None:
             """Interpolate a fem.Expression."""
-            self._cpp_object.interpolate_expr(e0._cpp_object, cells0, cells1)
+            self._cpp_object.interpolate_expr(e0._cpp_object, cells0, cells1)  # type: ignore[arg-type]
 
-        try:
-            # u is a Function or Expression (or pointer to one)
+        # A Function is callable (UFL Coefficient.__call__), so only type
+        # can identify a user-supplied callable.
+        if isinstance(u0, Function | Expression | int) or not callable(u0):
             _interpolate(u0)
-        except TypeError:
-            # u0 is callable
-            assert callable(u0)
+        else:
             x = _cpp.fem.interpolation_coords(
-                self._V.element._cpp_object, self._V.mesh.geometry._cpp_object, cells0
+                self._V.element._cpp_object,
+                self._V.mesh.geometry._cpp_object,
+                cells0,
             )
             self._cpp_object.interpolate_f(np.asarray(u0(x), dtype=self.dtype), cells0)
 
@@ -554,7 +635,7 @@ class Function(ufl.Coefficient, Generic[Scalar]):
         """
         return Function(
             self.function_space,
-            la.Vector(type(self.x._cpp_object)(self.x._cpp_object)),
+            la.Vector(type(self.x._cpp_object)(self.x._cpp_object)),  # type: ignore[arg-type]
             name=self.name,
         )
 
@@ -571,10 +652,10 @@ class Function(ufl.Coefficient, Generic[Scalar]):
     @property
     def name(self) -> str:
         """Name of the Function."""
-        return self._cpp_object.name  # type: ignore
+        return self._cpp_object.name
 
     @name.setter
-    def name(self, name):
+    def name(self, name: str) -> None:
         self._cpp_object.name = name
 
     def __str__(self) -> str:
@@ -617,10 +698,10 @@ class Function(ufl.Coefficient, Generic[Scalar]):
 
     def collapse(self) -> Function[Scalar]:
         """Create a collapsed version of this Function."""
-        u_collapsed = self._cpp_object.collapse()  # type: ignore
+        u_collapsed = self._cpp_object.collapse()
         V_collapsed = FunctionSpace(
             self.function_space._mesh,
-            self.ufl_element(),  # type: ignore
+            self.ufl_element(),
             u_collapsed.function_space,
         )
         return Function(V_collapsed, la.Vector(u_collapsed.x))
@@ -663,47 +744,42 @@ def functionspace(
     """
     # Create UFL element
     dtype = mesh.geometry.x.dtype
+    ufl_e: basix.ufl._ElementBase
     try:
-        e = ElementMetaData(*element)  # type: ignore
+        e = ElementMetaData(*typing.cast(tuple, element))
         ufl_e = basix.ufl.element(
             e.family,
-            mesh.basix_cell(),  # type: ignore
+            mesh.basix_cell(),
             e.degree,
             shape=e.shape,
             symmetry=e.symmetry,
             dtype=dtype,
         )
     except TypeError:
-        ufl_e = element  # type: ignore
+        ufl_e = typing.cast(basix.ufl._ElementBase, element)
 
     # Check that element and mesh cell types match
     if ((domain := mesh.ufl_domain()) is None) or ufl_e.cell != domain.ufl_cell():
         raise ValueError("Non-matching UFL cell and mesh cell shapes.")
+
     # Create DOLFINx objects
-    element = finiteelement(mesh.topology.cell_type, ufl_e, dtype)  # type: ignore
+    dolfinx_element = finiteelement(mesh.topology.cell_type, ufl_e, dtype, mesh.geometry.dim)
 
     if ufl_e.is_real:
-        cpp_dofmap = _cpp.fem.build_real_element_dofmap(
-            mesh.topology._cpp_object,
-            element.basix_element.entity_dofs,  # type: ignore
-            element.basix_element.entity_closure_dofs,  # type: ignore
-            int(np.prod(element.value_shape)),  # type: ignore
-        )
+        dof_layout = _cpp.fem.create_element_dof_layout(dolfinx_element._cpp_object, [])
+        cpp_dofmap = _cpp.fem.build_real_element_dofmap(mesh.topology._cpp_object, dof_layout)
     else:
         cpp_dofmap = _cpp.fem.create_dofmap(
             mesh.comm,
             mesh.topology._cpp_object,
-            element._cpp_object,  # type: ignore
+            dolfinx_element._cpp_object,
         )
-    assert np.issubdtype(mesh.geometry.x.dtype, element.dtype), (  # type: ignore
-        "Mesh and element dtype are not compatible."
-    )
+    if not np.issubdtype(mesh.geometry.x.dtype, dolfinx_element.dtype):
+        raise ValueError("Mesh and element dtype are not compatible.")
 
-    # Initialize the cpp.FunctionSpace
-    try:
-        cppV = _cpp.fem.FunctionSpace_float64(mesh._cpp_object, element._cpp_object, cpp_dofmap)  # type: ignore
-    except TypeError:
-        cppV = _cpp.fem.FunctionSpace_float32(mesh._cpp_object, element._cpp_object, cpp_dofmap)  # type: ignore
+    # Initialize the cpp.FunctionSpace. Geometry type is fixed by the mesh.
+    cpp_type = FunctionSpace.cpp_types[dtype]
+    cppV = cpp_type(mesh._cpp_object, dolfinx_element._cpp_object, cpp_dofmap)
 
     return FunctionSpace(mesh, ufl_e, cppV)
 
@@ -711,6 +787,12 @@ def functionspace(
 class FunctionSpace(ufl.FunctionSpace, Generic[Real]):
     """A space on which Functions (fields) can be defined."""
 
+    # Built-in geometry types. Public: extend with additional geometry
+    # dtypes as needed.
+    cpp_types: typing.ClassVar[dict] = {
+        np.dtype(np.float32): _cpp.fem.FunctionSpace_float32,
+        np.dtype(np.float64): _cpp.fem.FunctionSpace_float64,
+    }
     _cpp_object: _cpp.fem.FunctionSpace_float32 | _cpp.fem.FunctionSpace_float64
     _mesh: Mesh[Real]
 
@@ -733,7 +815,7 @@ class FunctionSpace(ufl.FunctionSpace, Generic[Real]):
             cppV: Compiled C++ function space.
         """
         if mesh._cpp_object is not cppV.mesh:
-            raise RuntimeError("Meshes do not match in function space initialisation.")
+            raise ValueError("Meshes do not match in function space initialisation.")
         ufl_domain = mesh.ufl_domain()
         self._cpp_object = cppV
         self._mesh = mesh
@@ -759,14 +841,9 @@ class FunctionSpace(ufl.FunctionSpace, Generic[Real]):
         Returns:
             A new function space that shares data
         """  # noqa: D301
-        try:
-            Vcpp = _cpp.fem.FunctionSpace_float64(
-                self._cpp_object.mesh, self._cpp_object.element, self._cpp_object.dofmap
-            )  # type: ignore
-        except TypeError:
-            Vcpp = _cpp.fem.FunctionSpace_float32(
-                self._cpp_object.mesh, self._cpp_object.element, self._cpp_object.dofmap
-            )  # type: ignore
+        # Geometry type is fixed by the mesh.
+        cpp_type = FunctionSpace.cpp_types[self._mesh.geometry.x.dtype]
+        Vcpp = cpp_type(self._cpp_object.mesh, self._cpp_object.element, self._cpp_object.dofmap)
         return FunctionSpace(self._mesh, self.ufl_element(), Vcpp)
 
     @property
@@ -788,16 +865,17 @@ class FunctionSpace(ufl.FunctionSpace, Generic[Real]):
             returned subspace should be stored by the caller to avoid
             repeated re-computation of the subspace.
         """
-        assert self.ufl_element().num_sub_elements > i
+        if i >= self.ufl_element().num_sub_elements:
+            raise IndexError(f"Function space has no sub space {i}.")
         sub_element = self.ufl_element().sub_elements[i]
-        cppV_sub = self._cpp_object.sub([i])  # type: ignore
+        cppV_sub = self._cpp_object.sub([i])
         return FunctionSpace(self._mesh, sub_element, cppV_sub)
 
-    def component(self):
+    def component(self) -> list[int]:
         """Return the component relative to the parent space."""
-        return self._cpp_object.component()  # type: ignore
+        return self._cpp_object.component()
 
-    def contains(self, V) -> bool:
+    def contains(self, V: FunctionSpace) -> bool:
         """Check if a space is contained in, or is the same as, this space.
 
         Args:
@@ -807,17 +885,33 @@ class FunctionSpace(ufl.FunctionSpace, Generic[Real]):
            `` True`` if ``V`` is contained in, or is the same as, this
            space.
         """
-        return self._cpp_object.contains(V._cpp_object)  # type: ignore
+        return self._cpp_object.contains(V._cpp_object)  # type: ignore[arg-type]
 
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         """Comparison for equality."""
+        if not isinstance(other, FunctionSpace):
+            return NotImplemented
         return super().__eq__(other) and self._cpp_object == other._cpp_object
 
-    def __ne__(self, other):
+    def __ne__(self, other: object) -> bool:
         """Comparison for inequality."""
+        if not isinstance(other, FunctionSpace):
+            return NotImplemented
         return super().__ne__(other) or self._cpp_object != other._cpp_object
 
-    def ufl_function_space(self) -> ufl.FunctionSpace:
+    def __hash__(self) -> int:
+        """Hash of the function space.
+
+        Note:
+            Combines the UFL hash data with the identity of the wrapped
+            C++ space, matching :meth:`__eq__`. Declaring ``__eq__``
+            without ``__hash__`` would otherwise set ``__hash__`` to
+            ``None`` and make the space unhashable, unlike the UFL base
+            class.
+        """
+        return hash((super().__hash__(), self._cpp_object))
+
+    def ufl_function_space(self) -> Self:
         """UFL function space."""
         return self
 
@@ -826,15 +920,15 @@ class FunctionSpace(ufl.FunctionSpace, Generic[Real]):
         """Function space finite element."""
         return FiniteElement(self._cpp_object.element)
 
-    @property
+    @cached_property
     def dofmap(self) -> DofMap:
         """Degree-of-freedom map associated with the function space."""
         return DofMap(self._cpp_object.dofmap)
 
-    @property
-    def dofmaps(self) -> list[DofMap]:
-        """The geometry dofmaps, one per cell type."""
-        return [DofMap(_o) for _o in self._cpp_object.dofmaps]
+    @cached_property
+    def dofmaps(self) -> tuple[DofMap, ...]:
+        """The function space dofmaps, one per cell type."""
+        return tuple(DofMap(map) for map in self._cpp_object.dofmaps)
 
     @property
     def mesh(self) -> Mesh[Real]:
@@ -862,4 +956,4 @@ class FunctionSpace(ufl.FunctionSpace, Generic[Real]):
             This method is only for elements with point evaluation
             degrees-of-freedom.
         """
-        return self._cpp_object.tabulate_dof_coordinates()
+        return self._cpp_object.tabulate_dof_coordinates()  # type: ignore[return-value]

@@ -1,4 +1,5 @@
-# Copyright (C) 2024 Garth N. Wells and Paul T. Kühner
+# Copyright (C) 2024-2026 Garth N. Wells, Paul T. Kühner and
+# Jørgen S. Dokken
 #
 # This file is part of DOLFINx (https://www.fenicsproject.org)
 #
@@ -6,20 +7,97 @@
 """Finite elements."""
 
 from functools import singledispatch
-from typing import Generic
+from typing import ClassVar, Generic, cast
 
 import numpy as np
 import numpy.typing as npt
 
 import basix
+import basix._basixcpp
 import basix.ufl
 from dolfinx import cpp as _cpp
 from dolfinx.typing import Real
 
 
+class ElementDofLayout:
+    """Layout of the degrees-of-freedom on a cell.
+
+    Describes which degrees-of-freedom of a cell are associated with
+    each sub-entity (vertex, edge, face, cell) of the cell.
+    """
+
+    _cpp_object: _cpp.fem.ElementDofLayout
+
+    def __init__(self, dof_layout: _cpp.fem.ElementDofLayout):
+        """Initialize a dof layout from a C++ ElementDofLayout.
+
+        Note:
+            Dof layouts are obtained from
+            :attr:`DofMap.dof_layout <dolfinx.fem.DofMap.dof_layout>` or
+            :meth:`CoordinateElement.create_dof_layout`, and not created
+            using this initialiser.
+
+        Args:
+            dof_layout: The C++ dof layout object.
+        """
+        self._cpp_object = dof_layout
+
+    def __eq__(self, other: object) -> bool:
+        """Check that two wrappers hold the same dof layout."""
+        if not isinstance(other, ElementDofLayout):
+            return NotImplemented
+        return self._cpp_object == other._cpp_object
+
+    def __hash__(self) -> int:
+        """Hash of the wrapped dof layout."""
+        return hash(self._cpp_object)
+
+    @property
+    def num_dofs(self) -> int:
+        """Number of degrees-of-freedom on the cell."""
+        return self._cpp_object.num_dofs
+
+    @property
+    def block_size(self) -> int:
+        """Block size of the layout."""
+        return self._cpp_object.block_size
+
+    def entity_dofs(self, dim: int, entity_index: int) -> list[int]:
+        """Degrees-of-freedom associated with a sub-entity of the cell.
+
+        Args:
+            dim: Topological dimension of the sub-entity.
+            entity_index: Local index of the sub-entity.
+
+        Returns:
+            Cell-local degrees-of-freedom on the sub-entity, excluding
+            those on its boundary.
+        """
+        return self._cpp_object.entity_dofs(dim, entity_index)
+
+    def entity_closure_dofs(self, dim: int, entity_index: int) -> list[int]:
+        """Degrees-of-freedom on the closure of a sub-entity.
+
+        Args:
+            dim: Topological dimension of the sub-entity.
+            entity_index: Local index of the sub-entity.
+
+        Returns:
+            Cell-local degrees-of-freedom on the sub-entity and on its
+            boundary.
+        """
+        return self._cpp_object.entity_closure_dofs(dim, entity_index)
+
+
 class CoordinateElement(Generic[Real]):
     """Coordinate element describing the geometry map for mesh cells."""
 
+    # Built-in geometry types. Public: extend with additional geometry
+    # dtypes as needed.
+    cpp_types: ClassVar[dict] = {
+        np.dtype(np.float32): _cpp.fem.CoordinateElement_float32,
+        np.dtype(np.float64): _cpp.fem.CoordinateElement_float64,
+    }
     _cpp_object: _cpp.fem.CoordinateElement_float32 | _cpp.fem.CoordinateElement_float64
 
     def __init__(
@@ -58,9 +136,9 @@ class CoordinateElement(Generic[Real]):
         """Hash identifier of the coordinate element."""
         return self._cpp_object.hash()
 
-    def create_dof_layout(self) -> _cpp.fem.ElementDofLayout:
+    def create_dof_layout(self) -> ElementDofLayout:
         """Compute and return the dof layout."""
-        return self._cpp_object.create_dof_layout()
+        return ElementDofLayout(self._cpp_object.create_dof_layout())
 
     def push_forward(
         self, X: npt.NDArray[Real], cell_geometry: npt.NDArray[Real]
@@ -78,14 +156,16 @@ class CoordinateElement(Generic[Real]):
         Returns:
             Physical coordinates of the points reference points ``X``.
         """
-        return self._cpp_object.push_forward(X, cell_geometry)
+        return self._cpp_object.push_forward(X, cell_geometry)  # type: ignore[arg-type,return-value]
 
     def pull_back(
         self,
         x: npt.NDArray[Real],
         cell_geometry: npt.NDArray[Real],
-        tol: float = 1.0e-6,
+        *,
+        tol: float | None = None,
         maxit: int = 15,
+        working_array: npt.NDArray[Real] | None = None,
     ) -> npt.NDArray[Real]:
         """Pull points on the physical cell back to the reference cell.
 
@@ -99,14 +179,25 @@ class CoordinateElement(Generic[Real]):
                 geometrical_dimension)``. They can be created by accessing
                 ``geometry.x[geometry.dofmaps[0].cell_dofs(i)]``,
             tol: Tolerance for convergence in Newton method for
-                nonaffine pullbacks.
+                nonaffine pullbacks. If not provided, it is set from
+                the square root of the machine epsilon of ``x``'s
+                dtype, since a fixed value tuned for ``float64`` is
+                often unreachable in ``float32`` arithmetic.
             maxit: Maximum number of Newton iterations for
                 nonaffine pullbacks.
+            working_array: Working memory for the pull-back operation.
+                If not provided, a new array will be allocated. The size of
+                the working array can be computed using
+                :func:`pull_back_working_size`.
 
         Returns:
             Reference coordinates of the physical points ``x``.
         """
-        return self._cpp_object.pull_back(x, cell_geometry, tol, maxit)
+        if tol is None:
+            tol = float(np.sqrt(np.finfo(x.dtype).eps))
+        if working_array is None:
+            working_array = np.zeros(self.pull_back_working_size(x.shape[1]), dtype=x.dtype)
+        return self._cpp_object.pull_back(x, cell_geometry, tol, maxit, working_array)  # type: ignore[arg-type,return-value]
 
     @property
     def variant(self) -> int:
@@ -123,13 +214,36 @@ class CoordinateElement(Generic[Real]):
         """Polynomial degree of the coordinate element."""
         return self._cpp_object.degree
 
+    @property
+    def is_discontinuous(self) -> bool:
+        """Whether the element is the discontinuous version of the element.
+
+        A discontinuous coordinate element associates all of its
+        degrees-of-freedom with the cell, so coordinate nodes are not
+        shared between cells and the geometry may be discontinuous
+        across cell facets.
+        """
+        return self._cpp_object.is_discontinuous
+
+    def pull_back_working_size(self, gdim: int) -> int:
+        """Compute the working array size required for pull back.
+
+        Args:
+            gdim: Geometrical dimension of input points
+
+        Returns:
+            Number of elements required in the working array for pull back.
+        """
+        return self._cpp_object.pull_back_working_size(gdim)
+
 
 @singledispatch
 def coordinate_element(
-    celltype: _cpp.mesh.CellType,
+    celltype: _cpp.mesh.CellType | basix.finite_element.FiniteElement,
     degree: int,
-    variant=int(basix.LagrangeVariant.unset),
+    variant: int = int(basix.LagrangeVariant.unset),
     dtype: npt.DTypeLike = np.float64,
+    discontinuous: bool = False,
 ) -> CoordinateElement:
     """Create a Lagrange CoordinateElement from element metadata.
 
@@ -140,20 +254,17 @@ def coordinate_element(
         degree: Polynomial degree of the coordinate element map.
         variant: Basix Lagrange variant (affects node placement).
         dtype: Scalar type for the coordinate element.
+        discontinuous: Continuity of the coordinate element.
 
     Returns:
         A coordinate element.
     """
-    if np.issubdtype(dtype, np.float32):
-        return CoordinateElement(_cpp.fem.CoordinateElement_float32(celltype, degree, variant))
-    elif np.issubdtype(dtype, np.float64):
-        return CoordinateElement(_cpp.fem.CoordinateElement_float64(celltype, degree, variant))
-    else:
-        raise RuntimeError("Unsupported dtype.")
+    cpp_type = CoordinateElement.cpp_types[np.dtype(dtype)]
+    return CoordinateElement(cpp_type(celltype, degree, variant, discontinuous))
 
 
 @coordinate_element.register(basix.finite_element.FiniteElement)
-def _(e: basix.finite_element.FiniteElement) -> CoordinateElement:
+def _coordinate_element_from_basix(e: basix.finite_element.FiniteElement) -> CoordinateElement:
     """Create a Lagrange CoordinateElement from a Basix finite element.
 
     Coordinate elements are typically used when creating meshes.
@@ -164,15 +275,19 @@ def _(e: basix.finite_element.FiniteElement) -> CoordinateElement:
     Returns:
         A coordinate element.
     """
-    try:
-        return CoordinateElement(_cpp.fem.CoordinateElement_float32(e._e))
-    except TypeError:
-        return CoordinateElement(_cpp.fem.CoordinateElement_float64(e._e))
+    cpp_type = CoordinateElement.cpp_types[e.dtype]
+    return CoordinateElement(cpp_type(e._e))
 
 
 class FiniteElement(Generic[Real]):
     """A finite element."""
 
+    # Built-in geometry types. Public: extend with additional geometry
+    # dtypes as needed.
+    cpp_types: ClassVar[dict] = {
+        np.dtype(np.float32): _cpp.fem.FiniteElement_float32,
+        np.dtype(np.float64): _cpp.fem.FiniteElement_float64,
+    }
     _cpp_object: _cpp.fem.FiniteElement_float32 | _cpp.fem.FiniteElement_float64
 
     def __init__(
@@ -190,23 +305,30 @@ class FiniteElement(Generic[Real]):
         """
         self._cpp_object = cpp_object
 
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         """Check equality with another finite element."""
+        if not isinstance(other, FiniteElement):
+            return NotImplemented
         return self._cpp_object == other._cpp_object
 
     @property
     def dtype(self) -> np.dtype:
         """Geometry type of the mesh that the space is defined on."""
-        return self._cpp_object.dtype
+        return np.dtype(self._cpp_object.dtype)
 
     @property
-    def basix_element(self) -> basix.finite_element.FiniteElement:
+    def basix_element(
+        self,
+    ) -> basix._basixcpp.FiniteElement_float32 | basix._basixcpp.FiniteElement_float64:
         """Return underlying Basix C++ element (if it exists).
 
         Raises:
-            Runtime error if Basix element does not exist.
+            RuntimeError: If a Basix element does not exist.
         """
-        return self._cpp_object.basix_element
+        return cast(
+            "basix._basixcpp.FiniteElement_float32 | basix._basixcpp.FiniteElement_float64",
+            self._cpp_object.basix_element,
+        )
 
     @property
     def num_sub_elements(self) -> int:
@@ -214,14 +336,51 @@ class FiniteElement(Generic[Real]):
         return self._cpp_object.num_sub_elements
 
     @property
-    def value_shape(self) -> npt.NDArray[np.integer]:
-        """Value shape of the finite element field.
+    def physical_base_value_size(self) -> int:
+        """Number of physical components in one block of the field.
 
-        The value shape describes the shape of the finite element field,
-        e.g. ``{}`` for a scalar, ``{2}`` for a vector in 2D, ``{3, 3}``
-        for a rank-2 tensor in 3D, etc.
+        A blocked element repeats a scalar base element
+        {py:attr}<FiniteElement.block_size> times, so one block of
+        its field is a single scalar and this is 1. A non-blocked element
+        has a single block, so this is {py:attr}<FiniteElement.value_size>.
+
+        This is the size of the push-forward of one (non-blocked) basis
+        function, and hence the extent a buffer needs when it holds
+        physical values one block at a time. It is the physical
+        counterpart of {py:attr}<FiniteElement.reference_value_size>,
+        and equals it unless the element is Piola mapped on a manifold,
+        where it is `gdim` rather than `tdim`.
+        """
+        return self._cpp_object.physical_base_value_size
+
+    @property
+    def value_shape(self) -> npt.NDArray[np.integer]:
+        """Value shape of the finite element field in physical space.
+
+        The value shape describes the shape of the finite element field
+        after the basis has been pushed forward to a physical cell,
+        e.g. ``()`` for a scalar, ``(2,)`` for a vector in 2D,
+        ``(3, 3)`` for a rank-2 tensor in 3D. It always agrees with
+        ``FunctionSpace.value_shape``, which UFL derives from the
+        element's pullback and the geometric dimension.
+
+        It differs from :attr:`reference_value_shape` for blocked and
+        quadrature elements, and for a Piola-mapped element on a
+        manifold: Raviart-Thomas on a triangle embedded in 3D has value
+        shape ``(3,)`` and reference value shape ``(2,)``.
         """
         return self._cpp_object.value_shape
+
+    @property
+    def reference_value_shape(self) -> npt.NDArray[np.integer]:
+        """Value shape of the base element on the reference cell.
+
+        This is the shape Basix tabulates in, with any blocking
+        removed, so it is ``()`` for blocked and quadrature elements.
+        Use :attr:`value_shape` for anything user-facing; this is for
+        code that works with tabulated reference data.
+        """
+        return self._cpp_object.reference_value_shape
 
     @property
     def interpolation_points(self) -> npt.NDArray[Real]:
@@ -236,7 +395,7 @@ class FiniteElement(Generic[Real]):
             positions. For other elements the points will typically be the
             quadrature points used to evaluate moment degrees of freedom.
         """
-        return self._cpp_object.interpolation_points()
+        return self._cpp_object.interpolation_points()  # type: ignore[return-value]
 
     @property
     def interpolation_ident(self) -> bool:
@@ -254,7 +413,7 @@ class FiniteElement(Generic[Real]):
     def space_dimension(self) -> int:
         """Dimension of the finite element function space.
 
-        This is the the number of degrees-of-freedom for the element.
+        This is the number of degrees-of-freedom for the element.
         For 'blocked' elements, this function returns the dimension of
         the full element rather than the dimension of the base element.
         """
@@ -302,7 +461,7 @@ class FiniteElement(Generic[Real]):
             cells. Please see `basix.numba_helpers` for performant
             versions.
         """
-        self._cpp_object.T_apply(x, cell_permutations, dim)
+        self._cpp_object.T_apply(x, cell_permutations, dim)  # type: ignore[arg-type]
 
     def Tt_apply(
         self, x: npt.NDArray[Real], cell_permutations: npt.NDArray[np.uint32], dim: int
@@ -316,7 +475,7 @@ class FiniteElement(Generic[Real]):
             cell_permutations: Permutation data for the cells
             dim: Number of columns in ``data``.
         """
-        self._cpp_object.Tt_apply(x, cell_permutations, dim)
+        self._cpp_object.Tt_apply(x, cell_permutations, dim)  # type: ignore[arg-type]
 
     def Tt_inv_apply(
         self, x: npt.NDArray[Real], cell_permutations: npt.NDArray[np.uint32], dim: int
@@ -330,13 +489,14 @@ class FiniteElement(Generic[Real]):
             cell_permutations: Permutation data for the cells
             dim: Number of columns in ``data``.
         """
-        self._cpp_object.Tt_inv_apply(x, cell_permutations, dim)
+        self._cpp_object.Tt_inv_apply(x, cell_permutations, dim)  # type: ignore[arg-type]
 
 
 def finiteelement(
     cell_type: _cpp.mesh.CellType,
     ufl_e: basix.ufl._ElementBase,
     FiniteElement_dtype: npt.DTypeLike,
+    gdim: int,
 ) -> FiniteElement:
     """Create a DOLFINx element from a basix.ufl element.
 
@@ -345,21 +505,25 @@ def finiteelement(
         ufl_e: UFL element, holding quadrature rule and other properties of
             the selected element.
         FiniteElement_dtype: Geometry type of the element.
+        gdim: Geometric dimension of the mesh the element will be used
+            on. A Piola-mapped basis is pushed forward with a Jacobian
+            of shape ``(gdim, tdim)``, so on a manifold the element's
+            value shape in physical space is not its reference value
+            shape.
     """
-    if np.issubdtype(FiniteElement_dtype, np.float32):
-        CppElement = _cpp.fem.FiniteElement_float32
-    elif np.issubdtype(FiniteElement_dtype, np.float64):
-        CppElement = _cpp.fem.FiniteElement_float64
-    else:
-        raise ValueError(f"Unsupported dtype: {FiniteElement_dtype}")
+    CppElement = FiniteElement.cpp_types[np.dtype(FiniteElement_dtype)]
 
     if ufl_e.is_mixed:
         elements = [
-            finiteelement(cell_type, e, FiniteElement_dtype)._cpp_object  # type: ignore
+            finiteelement(
+                cell_type, cast(basix.ufl._ElementBase, e), FiniteElement_dtype, gdim
+            )._cpp_object
             for e in ufl_e.sub_elements
         ]
         return FiniteElement(CppElement(elements))
     elif ufl_e.is_quadrature:
+        # Quadrature elements are identity mapped, so the reference
+        # value shape is also the physical value shape.
         return FiniteElement(
             CppElement(
                 cell_type,
@@ -370,5 +534,5 @@ def finiteelement(
         )
     else:
         basix_e = ufl_e.basix_element._e
-        value_shape = ufl_e.reference_value_shape if ufl_e.block_size > 1 else None
-        return FiniteElement(CppElement(basix_e, value_shape, ufl_e.is_symmetric))
+        block_shape = ufl_e.reference_value_shape if ufl_e.block_size > 1 else None
+        return FiniteElement(CppElement(basix_e, gdim, block_shape, ufl_e.is_symmetric))

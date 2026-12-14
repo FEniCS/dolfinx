@@ -5,11 +5,18 @@
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 """Tools for file input/output (IO)."""
 
-from dolfinx.common import has_adios2
-from dolfinx.io import gmsh, vtkhdf
-from dolfinx.io.utils import VTKFile, XDMFFile, distribute_entity_data
+from dolfinx.common import has_adios2, has_hdf5
+from dolfinx.io import gmsh
+from dolfinx.io.utils import VTKFile, distribute_entity_data
 
-__all__ = ["VTKFile", "XDMFFile", "distribute_entity_data", "gmsh", "vtkhdf"]
+__all__ = ["VTKFile", "distribute_entity_data", "gmsh"]
+
+if has_hdf5:
+    # XDMFFile and VTKHDF support require HDF5
+    from dolfinx.io import vtkhdf
+    from dolfinx.io.utils import XDMFFile
+
+    __all__ += ["XDMFFile", "vtkhdf"]
 
 if has_adios2:
     # VTXWriter requires ADIOS2

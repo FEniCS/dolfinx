@@ -12,14 +12,16 @@ import pytest
 
 import basix
 import ufl
-from basix.ufl import quadrature_element
-from dolfinx import fem, la
+from basix.ufl import element, mixed_element, quadrature_element
+from dolfinx import default_real_type, fem, la
 from dolfinx.fem import Constant, Expression, Function, form, functionspace
 from dolfinx.mesh import (
     CellType,
     compute_midpoints,
     create_rectangle,
     create_submesh,
+    create_unit_cube,
+    create_unit_interval,
     create_unit_square,
     exterior_facet_indices,
     locate_entities,
@@ -31,11 +33,37 @@ from dolfinx.mesh import (
     [
         np.float32,
         np.float64,
+    ],
+)
+@pytest.mark.parametrize(
+    "operator",
+    [ufl.jump, ufl.avg, lambda u: u("+"), lambda u: u("-"), lambda u: ufl.grad(u("+"))],
+    ids=["jump", "average", "positive", "negative", "nested"],
+)
+@pytest.mark.parametrize("entity_dim", [1, 2])
+def test_restricted_expression(operator, entity_dim, dtype):
+    """Reject expressions requiring cell restrictions before kernel compilation."""
+    mesh = create_unit_square(MPI.COMM_WORLD, 2, 2, dtype=dtype)
+    el = basix.ufl.element("CR", mesh.basix_cell(), 1, dtype=dtype)
+    V = functionspace(mesh, el)
+    el_dg = basix.ufl.element("CR", mesh.basix_cell(), 1, discontinuous=True, dtype=dtype)
+    V_dg = functionspace(mesh, el_dg)
+    u = Function(V_dg, dtype=dtype)
+    points = V.element.interpolation_points if entity_dim == 2 else np.array([[0.5]])
+    with pytest.raises(ValueError, match="Expressions with restrictions are not supported"):
+        Expression(operator(u), points)
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        np.float32,
+        np.float64,
         pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
         pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
     ],
 )
-def test_rank0(dtype):
+def test_rank0(dtype) -> None:
     """Test evaluation of UFL expression.
 
     This test evaluates gradient of P2 function at interpolation points
@@ -88,7 +116,7 @@ def test_rank0(dtype):
         pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
     ],
 )
-def test_rank1_hdiv(dtype):
+def test_rank1_hdiv(dtype) -> None:
     """Test rank-1 Expression, i.e. Expression containing Argument
     (TrialFunction).
 
@@ -112,9 +140,9 @@ def test_rank1_hdiv(dtype):
             rows = dofmap0[i, :]
             cols = dofmap1[i, :]
             A_local = array_evaluated[i, :].reshape(len(rows), len(cols))
-            for i, row in enumerate(rows):
-                for j, col in enumerate(cols):
-                    A[row, col] = A_local[i, j]
+            for local_row, row in enumerate(rows):
+                for local_col, col in enumerate(cols):
+                    A[row, col] = A_local[local_row, local_col]
 
     dofmap_col = RT1.dofmap.list
     dofmap_row = vdP1.dofmap.list
@@ -156,7 +184,7 @@ def test_rank1_hdiv(dtype):
         pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
     ],
 )
-def test_simple_evaluation(dtype):
+def test_simple_evaluation(dtype) -> None:
     """Test evaluation of UFL Expression.
 
     This test evaluates a UFL Expression on cells of the mesh and
@@ -247,7 +275,7 @@ def test_simple_evaluation(dtype):
         pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
     ],
 )
-def test_assembly_into_quadrature_function(dtype):
+def test_assembly_into_quadrature_function(dtype) -> None:
     """Test assembly into a Quadrature function.
 
     This test evaluates a UFL Expression into a Quadrature function
@@ -390,7 +418,7 @@ def test_expression_eval_cells_subset(dtype):
         pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
     ],
 )
-def test_expression_comm(dtype):
+def test_expression_comm(dtype) -> None:
     xtype = dtype(0).real.dtype
     mesh = create_unit_square(MPI.COMM_WORLD, 4, 4, dtype=xtype)
     v = Constant(mesh, dtype(1))
@@ -427,7 +455,7 @@ def compute_exterior_facet_entities(mesh, facets):
         pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
     ],
 )
-def test_facet_expression(dtype):
+def test_facet_expression(dtype) -> None:
     xtype = dtype(0).real.dtype
     mesh = create_unit_square(MPI.COMM_WORLD, 4, 3, dtype=xtype)
     n = ufl.FacetNormal(mesh)
@@ -451,7 +479,7 @@ def test_facet_expression(dtype):
     # Check facet normal by using midpoint to determine what exterior cell we are at
     facet_midpoints = compute_midpoints(mesh, tdim - 1, facets)
     atol = 100 * np.finfo(dtype).resolution
-    for midpoint, normal in zip(facet_midpoints, facet_normals):
+    for midpoint, normal in zip(facet_midpoints, facet_normals, strict=True):
         if np.isclose(midpoint[0], 0, atol=atol):
             assert np.allclose(normal, [-1, 0])
         elif np.isclose(midpoint[0], 1, atol=atol):
@@ -464,9 +492,9 @@ def test_facet_expression(dtype):
             raise ValueError("Invalid midpoint")
 
     # Check expression with coefficients from mixed space
-    el_v = basix.ufl.element("Lagrange", "triangle", 2, shape=(2,), dtype=xtype)
-    el_p = basix.ufl.element("Lagrange", "triangle", 1, dtype=xtype)
-    mixed_el = basix.ufl.mixed_element([el_v, el_p])
+    el_v = element("Lagrange", "triangle", 2, shape=(2,), dtype=xtype)
+    el_p = element("Lagrange", "triangle", 1, dtype=xtype)
+    mixed_el = mixed_element([el_v, el_p])
     W = fem.functionspace(mesh, mixed_el)
     w = fem.Function(W, dtype=dtype)
     w.sub(0).interpolate(lambda x: (x[1] ** 2 + 3 * x[0] ** 2, -5 * x[1] ** 2 - 7 * x[0] ** 2))
@@ -478,7 +506,7 @@ def test_facet_expression(dtype):
         mixed_expr, np.array([[0.5]], dtype=np.real(dtype(0)).dtype), dtype=dtype
     )
     subset_values = facet_expression.eval(mesh, boundary_entities)
-    for values, midpoint in zip(subset_values, facet_midpoints):
+    for values, midpoint in zip(subset_values, facet_midpoints, strict=True):
         grad_u = np.array(
             [[6 * midpoint[0], 2 * midpoint[1]], [-14 * midpoint[0], -10 * midpoint[1]]],
             dtype=dtype,
@@ -496,7 +524,7 @@ def test_facet_expression(dtype):
         assert np.allclose(values, exact_expr, atol=atol)
 
 
-def test_rank1_blocked():
+def test_rank1_blocked() -> None:
     """Check that a test function with tensor shape is unrolled as
     (num_cells, num_points, num_dofs, bs) when evaluated as an
     expression.
@@ -544,7 +572,7 @@ def test_rank1_blocked():
         pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
     ],
 )
-def test_submesh_codim_zero(dtype, qdegree):
+def test_submesh_codim_zero(dtype, qdegree) -> None:
     xtype = dtype(0).real.dtype
     mesh = create_unit_square(MPI.COMM_WORLD, 4, 3, dtype=xtype)
 
@@ -596,13 +624,13 @@ def test_submesh_codim_zero(dtype, qdegree):
         pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
     ],
 )
-def test_submesh_codim_one(dtype, qdegree):
+def test_submesh_codim_one(dtype, qdegree) -> None:
     xtype = dtype(0).real.dtype
     L = 2.1
     mesh = create_rectangle(
         MPI.COMM_WORLD, np.array([[0, 0], [L, 2.0]], dtype=xtype), [5, 3], dtype=xtype
     )
-    el = basix.ufl.element("Lagrange", mesh.basix_cell(), 1, shape=(), dtype=xtype)
+    el = element("Lagrange", mesh.basix_cell(), 1, shape=(), dtype=xtype)
     V = fem.functionspace(mesh, el)
     u = fem.Function(V, dtype=dtype)
 
@@ -616,7 +644,7 @@ def test_submesh_codim_one(dtype, qdegree):
     mesh.topology.create_connectivity(mesh.topology.dim - 1, mesh.topology.dim)
     exterior_facets = exterior_facet_indices(mesh.topology)
     submesh, entity_map, _, _ = create_submesh(mesh, mesh.topology.dim - 1, exterior_facets)
-    sub_el = basix.ufl.element(
+    sub_el = element(
         "Lagrange", submesh.basix_cell(), 2, shape=(submesh.geometry.dim,), dtype=xtype
     )
     u_sub = fem.Function(fem.functionspace(submesh, sub_el), dtype=dtype)
@@ -653,13 +681,75 @@ def test_submesh_codim_one(dtype, qdegree):
     np.testing.assert_allclose(values, values_exact, atol=tol)
 
 
+@pytest.mark.parametrize("codim", [0, 1])
+@pytest.mark.parametrize("degree", [1, 2])
+@pytest.mark.parametrize("cell_type", [CellType.tetrahedron, CellType.hexahedron])
+def test_submesh_argument_dof_transformations(cell_type, degree, codim):
+    """An argument on a submesh gets the dof transformations of its own cells.
+
+    Contracting the tabulated argument with a function's dofs must give the function,
+    evaluated on the parent mesh's entities through the entity map.
+    """
+    # Create mesh and submesh of a subset of cells, or of all exterior facets
+    rtype = default_real_type
+    mesh = create_unit_cube(MPI.COMM_WORLD, 2, 2, 2, cell_type=cell_type, dtype=rtype)
+    tdim = mesh.topology.dim
+    mesh.topology.create_connectivity(tdim - 1, tdim)
+    if codim == 0:
+        parent_entities = locate_entities(mesh, tdim, lambda x: x[0] <= 0.5 + 1e-10)
+    else:
+        parent_entities = exterior_facet_indices(mesh.topology)
+    submesh, entity_map, _, _ = create_submesh(mesh, tdim - codim, parent_entities)
+
+    # Populate submesh function with random data
+    V = functionspace(submesh, ("N1curl", degree))
+    assert V.element.needs_dof_transformations
+    u = Function(V, dtype=rtype)
+    u.x.array[:] = np.random.default_rng(3).standard_normal(u.x.array.size)
+
+    if codim == 0:
+        # Integration entities are the cells, with points on the reference cell
+        entities = parent_entities
+        points, _ = basix.make_quadrature(mesh.basix_cell(), 2)
+        expr = u
+    else:
+        # Extract integration entities as (cell, local_facet_index) pairs, and
+        # get some integration points on the reference facet
+        entities = fem.compute_integration_domains(
+            fem.IntegralType.exterior_facet, mesh.topology, parent_entities
+        ).reshape(-1, 2)
+        facet_type = basix.cell.subentity_types(mesh.basix_cell())[tdim - 1][0]
+        points, _ = basix.make_quadrature(facet_type, 2)
+        expr = ufl.cross(ufl.FacetNormal(mesh), u)
+
+    # Evaluate expression on parent mesh with submesh coefficient
+    num_values = points.shape[0] * int(np.prod(expr.ufl_shape))
+    values = Expression(expr, points, entity_maps=[entity_map], dtype=rtype).eval(mesh, entities)
+
+    # Evaluate the same expression using a ufl.TestFunction,
+    # which means that dof transformations are applied
+    expr_arg = ufl.replace(expr, {u: ufl.TestFunction(V)})
+    basis = Expression(expr_arg, points, entity_maps=[entity_map], dtype=rtype)
+    basis_values = basis.eval(mesh, entities).reshape(
+        len(entities), num_values, V.dofmap.dof_layout.num_dofs
+    )
+
+    # The submesh cell of each parent entity; entities follow the order of parent_entities
+    cells = entity_map.sub_topology_to_topology(parent_entities, inverse=True)
+    dofs = u.x.array[V.dofmap.list[cells]]
+    contracted = np.einsum("evd,ed->ev", basis_values, dofs)
+    tol = float(5e2 * np.finfo(rtype).resolution)
+
+    np.testing.assert_allclose(contracted, values.reshape(len(entities), num_values), atol=tol)
+
+
 @pytest.mark.parametrize(
     "dtype",
     [
         np.float64,
     ],
 )
-def test_skewed_quadrature(dtype):
+def test_skewed_quadrature(dtype) -> None:
     xtype = dtype(0).real.dtype
     L = 2.1
     mesh = create_rectangle(
@@ -672,7 +762,7 @@ def test_skewed_quadrature(dtype):
     exterior_facets = exterior_facet_indices(mesh.topology)
 
     submesh, entity_map, _, _ = create_submesh(mesh, mesh.topology.dim - 1, exterior_facets)
-    sub_el = basix.ufl.element(
+    sub_el = element(
         "Lagrange", submesh.basix_cell(), 2, shape=(submesh.geometry.dim,), dtype=xtype
     )
     u_sub = fem.Function(fem.functionspace(submesh, sub_el), dtype=dtype)
@@ -702,3 +792,269 @@ def test_skewed_quadrature(dtype):
     values_parent = expr_parent.eval(mesh, entities.reshape(-1, 2))
 
     np.testing.assert_allclose(values_codim, values_parent, atol=tol)
+
+
+def compute_ridge_entities(mesh):
+    """(cell, local ridge index) pairs for every owned ridge of ``mesh``."""
+    tdim = mesh.topology.dim
+    mesh.topology.create_entities(tdim - 2)
+    mesh.topology.create_connectivity(tdim - 2, tdim)
+    mesh.topology.create_connectivity(tdim, tdim - 2)
+    ridges = np.arange(mesh.topology.index_map(tdim - 2).size_local, dtype=np.int32)
+    entities = fem.compute_integration_domains(fem.IntegralType.ridge, mesh.topology, ridges)
+    return ridges, entities.reshape(-1, 2)
+
+
+def compute_vertex_entities(mesh):
+    """(cell, local vertex index) pairs for every owned vertex of ``mesh``."""
+    tdim = mesh.topology.dim
+    mesh.topology.create_connectivity(0, tdim)
+    mesh.topology.create_connectivity(tdim, 0)
+    vertices = np.arange(mesh.topology.index_map(0).size_local, dtype=np.int32)
+    entities = fem.compute_integration_domains(fem.IntegralType.vertex, mesh.topology, vertices)
+    return vertices, entities.reshape(-1, 2)
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        np.float32,
+        np.float64,
+        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
+        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+    ],
+)
+@pytest.mark.parametrize("tdim", [2, 3])
+def test_ridge_expression(dtype, tdim):
+    """Evaluate an Expression on the ridges of a 2D or 3D mesh.
+
+    A ridge of a 3D mesh is an edge, so the evaluation points are given
+    on the reference interval. A ridge of a 2D mesh is a vertex, which
+    has no interior, so the points array has zero columns.
+    """
+    xtype = dtype(0).real.dtype
+    if tdim == 3:
+        mesh = create_unit_cube(MPI.COMM_WORLD, 3, 2, 2, dtype=xtype)
+        # The cells are affine, so the midpoint of a ridge is the image
+        # of the midpoint of the reference interval
+        points = np.array([[0.5]], dtype=xtype)
+    else:
+        mesh = create_unit_square(MPI.COMM_WORLD, 3, 2, dtype=xtype)
+        points = np.zeros((1, 0), dtype=xtype)
+
+    ridges, entities = compute_ridge_entities(mesh)
+
+    weights = np.array([1.0, 2.0, -3.0][:tdim], dtype=xtype)
+    x = ufl.SpatialCoordinate(mesh)
+    expr = Expression(ufl.dot(ufl.as_vector(weights), x), points, dtype=dtype)
+    assert expr.entity_dim == tdim - 2
+    values = expr.eval(mesh, entities)
+
+    midpoints = compute_midpoints(mesh, tdim - 2, ridges)
+    exact = midpoints[:, :tdim] @ weights
+    np.testing.assert_allclose(
+        values[:, 0], exact.astype(dtype), atol=50 * np.finfo(xtype).resolution
+    )
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        np.float32,
+        np.float64,
+        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
+        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+    ],
+)
+@pytest.mark.parametrize("tdim", [2, 3])
+def test_submesh_codim_two(dtype, tdim):
+    """Evaluate a ridge Expression with a coefficient on a ridge submesh.
+
+    The ridges of a 3D mesh are edges, so the submesh is a mesh of
+    intervals. The ridges of a 2D mesh are vertices, so the submesh is a
+    mesh of points, on which only degree 0 is defined.
+    """
+    xtype = dtype(0).real.dtype
+    if tdim == 3:
+        mesh = create_unit_cube(MPI.COMM_WORLD, 3, 2, 2, dtype=xtype)
+        quadrature_points = np.array([[0.31], [0.77]], dtype=xtype)
+        # A ridge is a straight line, so `expr1` restricted to it is
+        # quadratic in the arc length and is captured exactly by P2
+        sub_element = ("Lagrange", 2)
+    else:
+        mesh = create_unit_square(MPI.COMM_WORLD, 3, 2, dtype=xtype)
+        quadrature_points = np.zeros((1, 0), dtype=xtype)
+        sub_element = ("Lagrange", 0)
+
+    ridges, entities = compute_ridge_entities(mesh)
+
+    def expr0(x):
+        return x[0] + 2.0 * x[1]
+
+    def expr1(x):
+        return x[1] ** 2 - x[0]
+
+    u = Function(functionspace(mesh, ("Lagrange", 1)), dtype=dtype)
+    u.interpolate(expr0)
+
+    submesh, entity_map, _, _ = create_submesh(mesh, tdim - 2, ridges)
+    u_sub = Function(functionspace(submesh, sub_element), dtype=dtype)
+    u_sub.interpolate(expr1)
+
+    expr = Expression(u * u_sub, quadrature_points, dtype=dtype, entity_maps=[entity_map])
+    values = expr.eval(mesh, entities)
+
+    x = ufl.SpatialCoordinate(mesh)
+    expr_exact = Expression(expr0(x) * expr1(x), quadrature_points, dtype=dtype)
+    values_exact = expr_exact.eval(mesh, entities)
+    np.testing.assert_allclose(values, values_exact, atol=50 * np.finfo(xtype).resolution)
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        np.float32,
+        np.float64,
+        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
+        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+    ],
+)
+@pytest.mark.parametrize("tdim", [1, 2, 3])
+def test_vertex_expression(dtype, tdim):
+    """Evaluate an Expression at the vertices of a 1D, 2D or 3D mesh.
+
+    Zero-dimensional points give a facet Expression in 1D, a ridge
+    Expression in 2D and a peak Expression in 3D: a peak, of dimension
+    ``tdim - 3``, only exists on a 3D mesh.
+    """
+    xtype = dtype(0).real.dtype
+    if tdim == 1:
+        mesh = create_unit_interval(MPI.COMM_WORLD, 4, dtype=xtype)
+    elif tdim == 2:
+        mesh = create_unit_square(MPI.COMM_WORLD, 3, 2, dtype=xtype)
+    else:
+        mesh = create_unit_cube(MPI.COMM_WORLD, 2, 2, 2, dtype=xtype)
+
+    points = np.zeros((1, 0), dtype=xtype)
+    x = ufl.SpatialCoordinate(mesh)
+    expr = Expression(x[0], points, dtype=dtype)
+    assert expr.entity_dim == 0
+
+    vertices, entities = compute_vertex_entities(mesh)
+    values = expr.eval(mesh, entities)
+
+    exact = compute_midpoints(mesh, 0, vertices)[:, 0]
+    np.testing.assert_allclose(
+        values[:, 0], exact.astype(dtype), atol=50 * np.finfo(xtype).resolution
+    )
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        np.float32,
+        np.float64,
+        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
+        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+    ],
+)
+def test_submesh_codim_three(dtype):
+    """Evaluate a peak Expression with a coefficient on a peak submesh.
+
+    The peaks of a 3D mesh are its vertices, so the submesh is a mesh of
+    points, on which only degree 0 is defined.
+    """
+    xtype = dtype(0).real.dtype
+    mesh = create_unit_cube(MPI.COMM_WORLD, 2, 3, 2, dtype=xtype)
+    points = np.zeros((1, 0), dtype=xtype)
+    vertices, entities = compute_vertex_entities(mesh)
+
+    def expr0(x):
+        return x[0] + 2.0 * x[1]
+
+    def expr1(x):
+        return x[1] ** 2 - x[0] * x[2]
+
+    u = Function(functionspace(mesh, ("Lagrange", 1)), dtype=dtype)
+    u.interpolate(expr0)
+
+    submesh, entity_map, _, _ = create_submesh(mesh, 0, vertices)
+    u_sub = Function(functionspace(submesh, ("Lagrange", 0)), dtype=dtype)
+    u_sub.interpolate(expr1)
+
+    expr = Expression(u * u_sub, points, dtype=dtype, entity_maps=[entity_map])
+    assert expr.entity_dim == 0
+    values = expr.eval(mesh, entities)
+
+    x = ufl.SpatialCoordinate(mesh)
+    expr_exact = Expression(expr0(x) * expr1(x), points, dtype=dtype)
+    values_exact = expr_exact.eval(mesh, entities)
+    np.testing.assert_allclose(values, values_exact, atol=50 * np.finfo(xtype).resolution)
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        np.float32,
+        np.float64,
+        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
+        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+    ],
+)
+@pytest.mark.parametrize("tdim", [2, 3])
+def test_expression_invalid_entities(dtype, tdim):
+    """Evaluating an Expression on entities of the wrong layout raises.
+
+    Facets, ridges and peaks must be given as (cell, local entity index)
+    pairs: a list of cells does not say which of the cell's entities to
+    evaluate on.
+    """
+    xtype = dtype(0).real.dtype
+    if tdim == 3:
+        mesh = create_unit_cube(MPI.COMM_WORLD, 2, 2, 2, dtype=xtype)
+    else:
+        mesh = create_unit_square(MPI.COMM_WORLD, 2, 2, dtype=xtype)
+    x = ufl.SpatialCoordinate(mesh)
+    cells = np.arange(mesh.topology.index_map(tdim).size_local, dtype=np.int32)
+
+    # Ridges, and for a 3D mesh also peaks
+    for edim in range(tdim - 2, -1, -1):
+        expr = Expression(x[0], np.full((1, edim), 0.5, dtype=xtype), dtype=dtype)
+        with pytest.raises(ValueError, match="local entity index"):
+            expr.eval(mesh, cells)
+
+    # Pairs need exactly two columns
+    expr = Expression(x[0], np.full((1, tdim - 1), 0.5, dtype=xtype), dtype=dtype)
+    with pytest.raises(ValueError, match="entities must have shape"):
+        expr.eval(mesh, np.zeros((cells.size, 3), dtype=np.int32))
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        np.float32,
+        np.float64,
+        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
+        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+    ],
+)
+def test_interpolate(dtype) -> None:
+    xtype = dtype(0).real.dtype
+    mesh = create_unit_square(MPI.COMM_WORLD, 4, 4, dtype=xtype)
+
+    V = functionspace(mesh, ("P", 2))
+    f = Function(V, dtype=dtype)
+    f.interpolate(lambda x: x[0] ** 2 + 2.0 * x[1] ** 2)
+
+    W = functionspace(mesh, ("DG", 1, (mesh.geometry.dim,)))
+    points = W.element.interpolation_points
+
+    u_ref = Function(W, dtype=dtype)
+    u_ref.interpolate(Expression(ufl.grad(f), points, dtype=dtype))
+
+    expr = Expression(ufl.interpolate(ufl.grad(f), W), points, dtype=dtype)
+    assert expr.argument_space is None
+    u = Function(W, dtype=dtype)
+    u.interpolate(expr)
+
+    np.testing.assert_allclose(u.x.array, u_ref.x.array, atol=50 * np.finfo(dtype).eps)

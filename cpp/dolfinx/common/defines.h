@@ -6,7 +6,7 @@
 
 #pragma once
 
-#include <string>
+#include <string_view>
 
 namespace dolfinx
 {
@@ -76,6 +76,16 @@ consteval bool has_kahip()
 consteval bool has_adios2()
 {
 #ifdef HAS_ADIOS2
+  return true;
+#else
+  return false;
+#endif
+}
+
+/// Return true if DOLFINx is compiled with HDF5
+consteval bool has_hdf5()
+{
+#ifdef HAS_HDF5
   return true;
 #else
   return false;

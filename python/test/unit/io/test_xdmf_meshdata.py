@@ -11,9 +11,15 @@ from mpi4py import MPI
 import numpy as np
 import pytest
 
-from dolfinx import default_real_type
+from dolfinx import default_real_type, has_hdf5
+
+if not has_hdf5:
+    pytest.skip("DOLFINx built without HDF5 support", allow_module_level=True)
+
 from dolfinx.io import XDMFFile
 from dolfinx.mesh import CellType, create_unit_cube, create_unit_interval, create_unit_square
+
+pytestmark = pytest.mark.hdf5
 
 # Supported XDMF file encoding
 if MPI.COMM_WORLD.size > 1:
@@ -32,12 +38,14 @@ def mesh_factory(tdim, n):
         return create_unit_square(MPI.COMM_WORLD, n, n)
     elif tdim == 3:
         return create_unit_cube(MPI.COMM_WORLD, n, n, n)
+    else:
+        raise ValueError(f"Unsupported {tdim=}")
 
 
 @pytest.mark.skipif(default_real_type != np.float64, reason="float32 not supported yet")
 @pytest.mark.parametrize("tdim", [2, 3])
 @pytest.mark.parametrize("n", [6])
-def test_read_mesh_data(tempdir, tdim, n):
+def test_read_mesh_data(tempdir, tdim, n) -> None:
     filename = Path(tempdir, "mesh.xdmf")
     mesh = mesh_factory(tdim, n)
     encoding = XDMFFile.Encoding.HDF5

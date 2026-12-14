@@ -9,13 +9,20 @@
 #include "FiniteElement.h"
 #include <algorithm>
 #include <array>
+#include <cassert>
+#include <cstdint>
+#include <cstdlib>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/sort.h>
+#include <dolfinx/graph/AdjacencyList.h>
 #include <dolfinx/mesh/Mesh.h>
 #include <dolfinx/mesh/Topology.h>
 #include <dolfinx/mesh/cell_types.h>
+#include <format>
 #include <map>
 #include <numeric>
+#include <stdexcept>
+#include <tuple>
 #include <utility>
 
 using namespace dolfinx;
@@ -41,91 +48,78 @@ find_local_entity_index(const mesh::Topology& topology,
                         std::span<const std::int32_t> entities, int dim,
                         int entity_type_index)
 {
-  // Initialise entity-cell connectivity
   const int tdim = topology.dim();
-  std::vector<mesh::CellType> cell_types = topology.cell_types();
-  const int num_cell_types = cell_types.size();
+  const int num_cell_types = topology.entity_types(tdim).size();
+  const int num_entity_types = topology.entity_types(dim).size();
+  if (entity_type_index < 0 or entity_type_index >= num_entity_types)
+    throw std::out_of_range("Entity type index is out of range.");
 
-  // Get connectivities for each cell type.
-  std::int32_t num_entities_local = 0;
-  bool any_connectivity = false;
-  std::vector<std::shared_ptr<const dolfinx::graph::AdjacencyList<int32_t>>>
-      e_to_c_connectivities(num_cell_types);
-  std::vector<std::shared_ptr<const dolfinx::graph::AdjacencyList<int32_t>>>
-      c_to_e_connectivities(num_cell_types);
+  std::int32_t num_entities_local = -1;
+  using Connectivity
+      = std::shared_ptr<const graph::AdjacencyList<std::int32_t>>;
+  std::vector<std::pair<Connectivity, Connectivity>> connectivities(
+      num_cell_types);
   for (int i = 0; i < num_cell_types; ++i)
   {
-    // NOTE: e_to_c and c_to_e could be nullptr if cell doesn't have entities
-    // of that type e.g. if the cell type was a hexahedron and the entity type
-    // was a triangle
-    e_to_c_connectivities[i]
-        = topology.connectivity({dim, entity_type_index}, {tdim, i});
+    auto& [e_to_c, c_to_e] = connectivities[i];
+    e_to_c = topology.connectivity({dim, entity_type_index}, {tdim, i});
+    // A cell type may have no entities of the requested type.
+    if (!e_to_c)
+      continue;
 
-    if (e_to_c_connectivities[i])
+    c_to_e = topology.connectivity({tdim, i}, {dim, entity_type_index});
+    if (!c_to_e)
     {
-      c_to_e_connectivities[i]
-          = topology.connectivity({tdim, i}, {dim, entity_type_index});
-
-      // NOTE: If e_to_c exists, c_to_e should also exist.
-      if (!c_to_e_connectivities[i])
-      {
-        throw std::runtime_error("Cell-to-entity connectivity of dimension "
-                                 + std::to_string(tdim) + "->"
-                                 + std::to_string(dim) + " doesn't exist");
-      }
-
-      num_entities_local = e_to_c_connectivities[i]->num_nodes();
-      any_connectivity = true;
+      throw std::runtime_error(
+          std::format("Cell-to-entity connectivity has not "
+                      "been computed. Missing dims {}->{}",
+                      tdim, dim));
     }
+    assert(num_entities_local < 0 or num_entities_local == e_to_c->num_nodes());
+    num_entities_local = e_to_c->num_nodes();
   }
 
-  if (!any_connectivity)
+  if (num_entities_local < 0)
   {
-    throw std::runtime_error("No connectivity from entities of dimension "
-                             + std::to_string(dim)
-                             + " to cells in the topology");
+    throw std::runtime_error(std::format("Entity-to-cell connectivity has not "
+                                         "been computed. Missing dims {}->{}",
+                                         dim, tdim));
   }
 
   std::vector<std::tuple<std::int32_t, int, int>> entity_indices;
   entity_indices.reserve(entities.size());
   for (std::int32_t e : entities)
   {
+    if (e < 0)
+      throw std::out_of_range(std::format("Input entity {} is negative.", e));
     if (e >= num_entities_local)
     {
       throw std::out_of_range(
-          "Input entity " + std::to_string(e)
-          + " is larger than the number of entities on this process ("
-          + std::to_string(num_entities_local) + ").");
+          std::format("Input entity {} is larger than the number of entities "
+                      "on this process ({}).",
+                      e, num_entities_local));
     }
 
-    bool entity_found = false;
+    const std::size_t num_found = entity_indices.size();
     for (int i = 0; i < num_cell_types; ++i)
     {
-      auto e_to_c = e_to_c_connectivities[i];
+      const auto& [e_to_c, c_to_e] = connectivities[i];
+      if (!e_to_c or e_to_c->num_links(e) == 0)
+        continue;
 
-      if (e_to_c and e_to_c->num_links(e) > 0)
-      {
-        auto c_to_e = c_to_e_connectivities[i];
-
-        const int cell = e_to_c->links(e).front();
-
-        // Get local index of facet with respect to the cell
-        auto entities_d = c_to_e->links(cell);
-        auto it = std::ranges::find(entities_d.begin(), entities_d.end(), e);
-        assert(it != entities_d.end());
-        std::size_t entity_local_index = std::distance(entities_d.begin(), it);
-        entity_indices.emplace_back(cell, entity_local_index, i);
-
-        entity_found = true;
-        break;
-      }
+      const std::int32_t cell = e_to_c->links(e).front();
+      std::span<const std::int32_t> cell_entities = c_to_e->links(cell);
+      auto it = std::ranges::find(cell_entities, e);
+      assert(it != cell_entities.end());
+      const int entity_local_index
+          = std::ranges::distance(cell_entities.begin(), it);
+      entity_indices.emplace_back(cell, entity_local_index, i);
+      break;
     }
-
-    if (!entity_found)
+    if (entity_indices.size() == num_found)
     {
       throw std::runtime_error(
-          "Entity " + std::to_string(e)
-          + " is not connected to any cells or is out of bounds.");
+          std::format("Entity {} is not connected to any cells.", e));
     }
   }
 
@@ -212,7 +206,7 @@ get_remote_dofs(MPI_Comm comm, const common::IndexMap& map, int bs_map,
 
   // Build map from ghost global index to local position
   // NOTE: Should we use map here or just one vector with ghosts and
-  // std::distance?
+  // std::ranges::distance?
   std::vector<std::pair<std::int64_t, std::int32_t>> global_local_ghosts;
   global_local_ghosts.reserve(ghosts.size());
   const std::int32_t local_size = range[1] - range[0];
@@ -252,21 +246,22 @@ std::vector<std::int32_t> fem::locate_dofs_topological(
     const mesh::Topology& topology, const DofMap& dofmap, int dim,
     std::span<const std::int32_t> entities, bool remote)
 {
-  const std::size_t num_cell_types = topology.cell_types().size();
+  const std::size_t num_cell_types
+      = topology.entity_types(topology.dim()).size();
   if (num_cell_types != 1)
   {
-    throw std::runtime_error("Multiple cell types in topology. Call "
-                             "locate_dofs_topological with dofmaps"
-                             " for each cell type");
+    throw std::invalid_argument("Multiple cell types in topology. Call "
+                                "locate_dofs_topological with dofmaps"
+                                " for each cell type");
   }
 
   const std::size_t num_entity_types = topology.entity_types(dim).size();
   if (num_entity_types != 1)
   {
-    throw std::runtime_error("Multiple " + std::to_string(dim)
-                             + "-dimensional entity types in topology. Call "
-                               "locate_dofs_topological "
-                               "specifying which entity type.");
+    throw std::invalid_argument(
+        std::format("Multiple {}-dimensional entity types in topology. Call "
+                    "locate_dofs_topological specifying which entity type.",
+                    dim));
   }
 
   return locate_dofs_topological(topology, {std::cref(dofmap)}, dim, entities,
@@ -278,11 +273,10 @@ std::vector<std::int32_t> fem::locate_dofs_topological(
     const std::vector<std::reference_wrapper<const DofMap>>& dofmaps, int dim,
     std::span<const std::int32_t> entities, int entity_type_index, bool remote)
 {
-  std::vector<mesh::CellType> cell_types = topology.cell_types();
-  const int num_cell_types = cell_types.size();
-
-  if (dofmaps.empty())
-    throw std::runtime_error("Dofmaps empty.");
+  const std::vector<mesh::CellType>& cell_types
+      = topology.entity_types(topology.dim());
+  if (dofmaps.size() != cell_types.size() or dofmaps.empty())
+    throw std::invalid_argument("Expected one DOF map per cell type.");
 
   // Get cell index and local entity index
   std::vector<std::tuple<std::int32_t, int, int>> entity_indices
@@ -290,7 +284,7 @@ std::vector<std::int32_t> fem::locate_dofs_topological(
 
   // Find max number of closure dofs to reserve memory
   std::size_t max_closure_dofs = 0;
-  for (int i = 0; i < num_cell_types; ++i)
+  for (std::size_t i = 0; i < cell_types.size(); ++i)
   {
     const int num_cell_entities = mesh::cell_num_entities(cell_types[i], dim);
     for (int j = 0; j < num_cell_entities; ++j)
@@ -307,11 +301,21 @@ std::vector<std::int32_t> fem::locate_dofs_topological(
   std::vector<std::int32_t> dofs;
   dofs.reserve(entities.size() * max_closure_dofs);
 
-  // V is a sub space we need to take the block size of the dofmap and
-  // the index map into account as they can differ
-  const int bs = dofmaps.front().get().bs();
-  const int element_bs
-      = dofmaps.front().get().element_dof_layout().block_size();
+  // In a subspace, DOF map and index map block sizes can differ.
+  const DofMap& first_dofmap = dofmaps.front().get();
+  const int bs = first_dofmap.bs();
+  const int element_bs = first_dofmap.element_dof_layout().block_size();
+  for (const DofMap& dofmap : dofmaps)
+  {
+    if (dofmap.bs() != bs
+        or dofmap.index_map_bs() != first_dofmap.index_map_bs()
+        or dofmap.element_dof_layout().block_size() != element_bs
+        or dofmap.index_map != first_dofmap.index_map)
+    {
+      throw std::invalid_argument(
+          "DOF maps must share the same index map and block sizes.");
+    }
+  }
 
   // Iterate over marked facets
   if (element_bs == bs)
@@ -359,20 +363,19 @@ std::vector<std::int32_t> fem::locate_dofs_topological(
     }
   }
   else
-    throw std::runtime_error("Block size combination not supported");
+    throw std::invalid_argument("Block size combination not supported");
 
   // TODO: is removing duplicates at this point worth the effort?
   // Remove duplicates
   std::ranges::sort(dofs);
-  auto [unique_end, range_end] = std::ranges::unique(dofs);
-  dofs.erase(unique_end, range_end);
+  dofs.erase(std::ranges::unique(dofs).begin(), dofs.end());
 
   if (remote)
   {
     // Get bc dof indices (local) in V spaces on this process that were
     // found by other processes, e.g. a vertex dof on this process that
     // has no connected facets on the boundary.
-    auto map = dofmaps.front().get().index_map;
+    auto map = first_dofmap.index_map;
     assert(map);
 
     // Create 'symmetric' neighbourhood communicator
@@ -382,15 +385,14 @@ std::vector<std::int32_t> fem::locate_dofs_topological(
       std::span dest = map->dest();
       std::vector<int> ranks;
       std::ranges::set_union(src, dest, std::back_inserter(ranks));
-      auto [unique_end, range_end] = std::ranges::unique(ranks);
-      ranks.erase(unique_end, range_end);
+      ranks.erase(std::ranges::unique(ranks).begin(), ranks.end());
       MPI_Dist_graph_create_adjacent(
           map->comm(), ranks.size(), ranks.data(), MPI_UNWEIGHTED, ranks.size(),
           ranks.data(), MPI_UNWEIGHTED, MPI_INFO_NULL, false, &comm);
     }
 
     std::vector<std::int32_t> dofs_remote;
-    if (int map_bs = dofmaps.front().get().index_map_bs(); map_bs == bs)
+    if (int map_bs = first_dofmap.index_map_bs(); map_bs == bs)
       dofs_remote = get_remote_dofs(comm, *map, 1, dofs);
     else
       dofs_remote = get_remote_dofs(comm, *map, map_bs, dofs);
@@ -401,8 +403,7 @@ std::vector<std::int32_t> fem::locate_dofs_topological(
     // duplicates
     dofs.insert(dofs.end(), dofs_remote.begin(), dofs_remote.end());
     std::ranges::sort(dofs);
-    auto [unique_end, range_end] = std::ranges::unique(dofs);
-    dofs.erase(unique_end, range_end);
+    dofs.erase(std::ranges::unique(dofs).begin(), dofs.end());
   }
 
   return dofs;
@@ -413,7 +414,8 @@ std::array<std::vector<std::int32_t>, 2> fem::locate_dofs_topological(
     std::array<std::reference_wrapper<const DofMap>, 2> dofmaps, const int dim,
     std::span<const std::int32_t> entities, bool remote)
 {
-  const std::size_t num_cell_types = topology.cell_types().size();
+  const std::size_t num_cell_types
+      = topology.entity_types(topology.dim()).size();
   if (num_cell_types != 1)
   {
     throw std::runtime_error(
@@ -467,6 +469,7 @@ std::array<std::vector<std::int32_t>, 2> fem::locate_dofs_topological(
       * element_bs);
   for (auto [cell, entity_local_index, cell_type_idx] : entity_indices)
   {
+    assert(cell_type_idx == 0);
     // Get cell dofmap
     std::span<const std::int32_t> cell_dofs0 = dofmap0.cell_dofs(cell);
     std::span<const std::int32_t> cell_dofs1 = dofmap1.cell_dofs(cell);
