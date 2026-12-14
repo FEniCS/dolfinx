@@ -476,6 +476,7 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
 
     // Find nearest point x_k in the simplex and the subset of the simplex
     // that supports it
+    const std::array<U, 3> x_prev = x_k;
     switch (simplex_size)
     {
     case 2:
@@ -519,6 +520,9 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
     const U x_next_norm2 = impl_gjk::dot3(x_k, x_k);
     if (x_norm2 <= x_next_norm2)
     {
+      // No progress: the previous iterate is optimal to rounding, so
+      // return it rather than the (not smaller) new one
+      x_k = x_prev;
       converged = true;
       break;
     }

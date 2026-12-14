@@ -2,6 +2,37 @@
 
 ## v0.13.0 (draft)
 
+### Faster and more robust GJK distance computations
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+The GJK distance algorithm, used for point location and in
+`determine_point_ownership`, no longer uses extended precision. A new
+simplex solver gives distances accurate to the rounding level of the
+mesh coordinates, including for high-aspect-ratio cells such as those
+in boundary-layer meshes, without the cost of software extended
+precision ([#3836](https://github.com/FEniCS/dolfinx/issues/3836)).
+`float32` input is computed internally in `float64`.
+
+**Breaking changes:**
+
+- `dolfinx.geometry.compute_distance_gjk` returns `(d, converged)` and
+  `compute_distances_gjk` returns `(distances, converged)`, where
+  `converged` reports whether GJK converged within the new
+  `max_iterations` argument. If it did not, the vector is an upper
+  bound on the distance. Neither raises when the iteration limit is
+  reached.
+- In C++, `compute_distance_gjk` and `compute_distances_gjk` return
+  pairs and take no explicit template arguments.
+- `determine_point_ownership` treats a point as inside a cell if its
+  distance is within the rounding level of the mesh coordinates,
+  relative to the largest coordinate magnitude. Previously the
+  tolerance was absolute, about 5e-8 on a unit-size `float64` mesh and
+  1e-3 on a `float32` mesh. With `find_closest_cell=False`, points
+  further outside every cell are now left unowned.
+
+[#4771](https://github.com/FEniCS/dolfinx/pull/4771).
+
 ## v0.12.0
 
 Since v0.11.0 we have merged 371 pull requests into DOLFINx, with contributions from 17 people.

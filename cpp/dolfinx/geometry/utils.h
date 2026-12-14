@@ -14,6 +14,7 @@
 #include <cmath>
 #include <concepts>
 #include <cstdint>
+#include <dolfinx/common/MPI.h>
 #include <dolfinx/common/log.h>
 #include <dolfinx/fem/CoordinateElement.h>
 #include <dolfinx/fem/ElementDofLayout.h>
@@ -21,6 +22,7 @@
 #include <dolfinx/mesh/Mesh.h>
 #include <limits>
 #include <map>
+#include <mpi.h>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -853,7 +855,8 @@ graph::AdjacencyList<std::int32_t> compute_colliding_cells(
 /// @note `dest_owner` is sorted
 /// @note A point collides with a cell if its distance from the cell is
 /// at most `100 * epsilon<T>` times the largest coordinate magnitude of
-/// the local mesh geometry, i.e. at the rounding level of the mesh.
+/// the mesh geometry (over all ranks), i.e. at the rounding level of the
+/// mesh.
 /// @note An entry of `src_owner` is `-1` if the corresponding point
 /// was not contained in any candidate cell and, if `find_closest_cell`
 /// is `true`, had no candidate cell to fall back on either (e.g. because
@@ -983,11 +986,13 @@ determine_point_ownership(const mesh::Mesh<T>& mesh,
   // for the closest-cell fallback.
   std::vector<T> coordinate_dofs(3 * x_dofmap.extent(1));
 
-  // Collision tolerance on the squared distance: a distance at the
-  // rounding level of the (local) mesh coordinates
+  // Collision tolerance: a distance at the rounding level of the mesh
+  // coordinates. Reduced over ranks so that it does not depend on the
+  // partition.
   T x_max = 0;
   for (T x : geom_dofs)
     x_max = std::max(x_max, std::abs(x));
+  MPI_Allreduce(MPI_IN_PLACE, &x_max, 1, dolfinx::MPI::mpi_t<T>, MPI_MAX, comm);
   const T collision_tol = 100 * std::numeric_limits<T>::epsilon() * x_max;
 
   // Each process checks which points collide with a cell on the process

@@ -76,3 +76,37 @@ def test_determine_point_ownership_scale(dtype, scale) -> None:
     midpoints = x[msh.geometry.dofmaps[0]].mean(axis=1).astype(dtype)
     data = dolfinx.geometry.determine_point_ownership(msh, midpoints, 0.0)
     np.testing.assert_array_equal(data.dest_cells, np.arange(num_cells))
+
+
+@pytest.mark.parametrize("aspect", [1.0, 1e-2, 1e-4])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize(
+    "cell_type", [dolfinx.mesh.CellType.quadrilateral, dolfinx.mesh.CellType.hexahedron]
+)
+def test_determine_point_ownership_thin_cells(cell_type, dtype, aspect) -> None:
+    """Facet midpoints of thin cells are owned without the closest-cell fallback.
+
+    The mesh of [0, 1]^(d-1) x [0, aspect] has axis-aligned cells of
+    aspect ratio 1/aspect, as in a boundary layer. Every facet midpoint
+    lies on one or two cells, so must be found inside one of them.
+    """
+    comm = MPI.COMM_WORLD
+    if cell_type == dolfinx.mesh.CellType.quadrilateral:
+        n = 16
+        msh = dolfinx.mesh.create_rectangle(
+            comm, [[0, 0], [1, aspect]], [n, n], cell_type, dtype=dtype
+        )
+    else:
+        n = 6
+        msh = dolfinx.mesh.create_box(
+            comm, [[0, 0, 0], [1, 1, aspect]], [n, n, n], cell_type, dtype=dtype
+        )
+    tdim = msh.topology.dim
+    msh.topology.create_connectivity(tdim - 1, tdim)
+    num_facets = msh.topology.index_map(tdim - 1).size_local
+    facets = np.arange(num_facets, dtype=np.int32)
+    midpoints = dolfinx.mesh.compute_midpoints(msh, tdim - 1, facets).astype(dtype)
+    data = dolfinx.geometry.determine_point_ownership(
+        msh, midpoints, 0.1 * aspect / n, find_closest_cell=False
+    )
+    assert np.all(data.src_owner >= 0)

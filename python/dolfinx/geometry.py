@@ -394,6 +394,12 @@ def determine_point_ownership(
     Note:
         ``dest_owner`` is sorted
 
+        A point is contained in a cell if its distance from the cell is
+        at most ``100 * eps`` times the largest coordinate magnitude of
+        the mesh geometry, where ``eps`` is the machine epsilon of the
+        mesh's floating-point type, i.e. at the rounding level of the
+        mesh.
+
         An entry of ``src_owner`` is ``-1`` if the corresponding point
         was not contained in any candidate cell and, if
         ``find_closest_cell`` is ``True``, had no candidate cell to
