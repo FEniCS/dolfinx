@@ -285,9 +285,8 @@ std::array<T, 3> nearest_tetrahedron(const std::array<T, 12>& s,
 ///
 /// Signed-volume distance sub-algorithm of Montanari, Petrinic and
 /// Barbieri, ACM Trans. Graph. 36(3), 2017,
-/// https://doi.org/10.1145/3083724. Unlike Johnson's sub-algorithm it
-/// does not use Gram determinants, which lose all accuracy for
-/// high-aspect-ratio simplices.
+/// https://doi.org/10.1145/3083724. It avoids Gram determinants, which
+/// lose all accuracy for high-aspect-ratio simplices.
 ///
 /// @tparam T Scalar type of the coordinates.
 /// @tparam simplex_size Number of points in the simplex (2, 3 or 4).
@@ -375,11 +374,11 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
   assert(std::ranges::size(q0) % 3 == 0);
   assert(max_iterations > 0);
 
-  // Relative tolerance at the rounding level of the input type T. A
-  // more precise U cannot resolve geometry below the rounding of the
-  // input coordinates, and iterating into it creates degenerate
-  // simplices. Tolerances are relative to |x_k| or to the coordinate
-  // magnitude s_max.
+  // Relative tolerance at the rounding level of the input type T, also
+  // when U is more precise (double for float input): iterating below
+  // the rounding of the input coordinates creates degenerate simplices.
+  // Tolerances are relative to |x_k| or to the coordinate magnitude
+  // s_max.
   const U eps = 10 * static_cast<U>(std::numeric_limits<T>::epsilon());
 
   // Initialize distance vector x_k
@@ -390,11 +389,8 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
   // Largest coordinate magnitude of the support points (Minkowski
   // difference) found so far
   U s_max = std::max({std::abs(x_k[0]), std::abs(x_k[1]), std::abs(x_k[2])});
-  // Initialize simplex
-  std::array<U, 12> s = {0}; // Max simplex is a tetrahedron
-  s[0] = x_k[0];
-  s[1] = x_k[1];
-  s[2] = x_k[2];
+  // Initialize simplex (max simplex is a tetrahedron)
+  std::array<U, 12> s = {x_k[0], x_k[1], x_k[2]};
   std::array<U, 4> lmn = {0}; // Scratch memory for barycentric
                               // coordinates of closest point in simplex
   std::size_t simplex_size = 1;

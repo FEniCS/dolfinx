@@ -83,6 +83,24 @@ std::vector<T> shortest_vector(const mesh::Mesh<T>& mesh, int dim,
   // Entity node coordinates, sized for a cell; an entity has no more
   // nodes than a cell
   std::vector<T> nodes(3 * x_dofmap.extent(1));
+
+  // Append the shortest vector from point e to the entity with node
+  // coordinates nodes[0, 3 * num_nodes)
+  auto append_shortest_vector
+      = [&points, &nodes, &entities, &shortest_vectors,
+         &num_not_converged](std::size_t e, std::size_t num_nodes)
+  {
+    auto [d, converged]
+        = compute_distance_gjk(points.subspan(3 * e, 3),
+                               std::span<const T>(nodes).first(3 * num_nodes));
+    if (!converged)
+    {
+      ++num_not_converged;
+      logger().debug("GJK did not converge for entity {}.", entities[e]);
+    }
+    shortest_vectors.insert(shortest_vectors.end(), d.begin(), d.end());
+  };
+
   if (dim == tdim)
   {
     for (std::size_t e = 0; e < entities.size(); e++)
@@ -98,15 +116,7 @@ std::vector<T> shortest_vector(const mesh::Mesh<T>& mesh, int dim,
           nodes[3 * i + j] = geom_dofs[pos + j];
       }
 
-      auto [d, converged] = compute_distance_gjk(
-          points.subspan(3 * e, 3),
-          std::span<const T>(nodes).first(3 * dofs.size()));
-      if (!converged)
-      {
-        ++num_not_converged;
-        logger().debug("GJK did not converge for entity {}.", entities[e]);
-      }
-      shortest_vectors.insert(shortest_vectors.end(), d.begin(), d.end());
+      append_shortest_vector(e, dofs.size());
     }
   }
   else
@@ -143,15 +153,7 @@ std::vector<T> shortest_vector(const mesh::Mesh<T>& mesh, int dim,
           nodes[3 * i + j] = geom_dofs[pos + j];
       }
 
-      auto [d, converged] = compute_distance_gjk(
-          points.subspan(3 * e, 3),
-          std::span<const T>(nodes).first(3 * entity_dofs.size()));
-      if (!converged)
-      {
-        ++num_not_converged;
-        logger().debug("GJK did not converge for entity {}.", entities[e]);
-      }
-      shortest_vectors.insert(shortest_vectors.end(), d.begin(), d.end());
+      append_shortest_vector(e, entity_dofs.size());
     }
   }
 
@@ -688,8 +690,9 @@ compute_first_colliding_cell(const mesh::Mesh<T>& mesh,
     }
 
     auto [shortest_vector, converged] = compute_distance_gjk(point, cell_dofs);
-    T d2 = std::reduce(shortest_vector.begin(), shortest_vector.end(), T(0),
-                       [](auto d, auto e) { return d + e * e; });
+    T d2 = shortest_vector[0] * shortest_vector[0]
+           + shortest_vector[1] * shortest_vector[1]
+           + shortest_vector[2] * shortest_vector[2];
     // A non-converged estimate is an upper bound on the distance, so
     // d2 < tol still proves a collision
     if (d2 < tol)
