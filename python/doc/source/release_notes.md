@@ -33,6 +33,11 @@ precision ([#3836](https://github.com/FEniCS/dolfinx/issues/3836)).
   tolerance was absolute, about 5e-8 on a unit-size `float64` mesh and
   1e-3 on a `float32` mesh. With `find_closest_cell=False`, points
   further outside every cell are now left unowned.
+- `compute_colliding_cells` treats a point as inside a cell if its
+  distance is within the rounding level of the point and cell
+  coordinates. Previously the tolerance was an absolute distance of
+  1e-6, so points within 1e-6 outside a cell are no longer reported as
+  colliding.
 
 [#4771](https://github.com/FEniCS/dolfinx/pull/4771).
 

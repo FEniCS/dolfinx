@@ -786,6 +786,10 @@ std::vector<std::int32_t> compute_closest_entity(
 
 /// @brief Compute which cells collide with a point.
 ///
+/// A cell collides with a point if their GJK distance is less than
+/// `100 * epsilon<T>` times the largest coordinate magnitude of the point
+/// and the cell nodes, i.e. at the rounding level of the coordinates.
+///
 /// @note Uses the GJK algorithm, see geometry::compute_distance_gjk for
 /// details.
 ///
@@ -805,25 +809,52 @@ graph::AdjacencyList<std::int32_t> compute_colliding_cells(
     const graph::AdjacencyList<std::int32_t>& candidate_cells,
     std::type_identity_t<std::span<const T>> points)
 {
+  const mesh::Geometry<T>& geometry = mesh.geometry();
+  std::span<const T> geom_dofs = geometry.x();
+  auto x_dofmap = geometry.dofmaps().front();
+  std::vector<T> cell_dofs(3 * x_dofmap.extent(1));
+
   std::vector<std::int32_t> offsets = {0};
   offsets.reserve(candidate_cells.num_nodes() + 1);
   std::vector<std::int32_t> colliding_cells;
-  constexpr T eps2 = 1e-12;
-  const int tdim = mesh.topology()->dim();
+  std::int32_t num_not_converged = 0;
   for (std::int32_t i = 0; i < candidate_cells.num_nodes(); i++)
   {
-    auto cells = candidate_cells.links(i);
-    std::vector<T> _point(3 * cells.size());
-    for (std::size_t j = 0; j < cells.size(); ++j)
-      for (std::size_t k = 0; k < 3; ++k)
-        _point[3 * j + k] = points[3 * i + k];
+    std::span<const T, 3> point(points.data() + 3 * i, 3);
+    const T p_max = std::max(
+        {std::abs(point[0]), std::abs(point[1]), std::abs(point[2])});
+    for (std::int32_t cell : candidate_cells.links(i))
+    {
+      auto dofs = md::submdspan(x_dofmap, cell, md::full_extent);
+      T x_max = p_max;
+      for (std::size_t j = 0; j < dofs.size(); ++j)
+      {
+        for (std::size_t k = 0; k < 3; ++k)
+        {
+          cell_dofs[3 * j + k] = geom_dofs[3 * dofs[j] + k];
+          x_max = std::max(x_max, std::abs(cell_dofs[3 * j + k]));
+        }
+      }
 
-    std::vector distances_sq = squared_distance<T>(mesh, tdim, cells, _point);
-    for (std::size_t j = 0; j < cells.size(); j++)
-      if (distances_sq[j] < eps2)
-        colliding_cells.push_back(cells[j]);
+      auto [d, converged] = compute_distance_gjk(point, cell_dofs);
+      if (!converged)
+        ++num_not_converged;
+
+      // A non-converged estimate is an upper bound on the distance, so
+      // a collision is still proven
+      const T tol = 100 * std::numeric_limits<T>::epsilon() * x_max;
+      if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < tol * tol)
+        colliding_cells.push_back(cell);
+    }
 
     offsets.push_back(colliding_cells.size());
+  }
+
+  if (num_not_converged > 0)
+  {
+    logger().warn("GJK did not converge for {} point-cell distance "
+                  "computations. Using estimates.",
+                  num_not_converged);
   }
 
   return graph::AdjacencyList(std::move(colliding_cells), std::move(offsets));

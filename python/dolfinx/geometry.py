@@ -244,6 +244,11 @@ def compute_colliding_cells(
 ) -> AdjacencyList:
     """From a mesh, find which cells collide with a set of points.
 
+    A cell collides with a point if their GJK distance is less than
+    ``100 * eps`` times the largest coordinate magnitude of the point and
+    the cell nodes, where ``eps`` is the machine epsilon of the mesh
+    coordinate type.
+
     Args:
         msh: The mesh.
         candidates: Adjacency list of candidate colliding cells for

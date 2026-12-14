@@ -93,6 +93,15 @@ std::array<T, 3> normal(const std::array<T, 3>& v0, const std::array<T, 3>& v1,
     return math::cross(e[0], e[1]);
 }
 
+/// @brief a * b - c * d, accurate to rounding (Kahan's algorithm).
+template <typename T>
+T diff_of_products(T a, T b, T c, T d)
+{
+  using std::fma;
+  const T w = c * d;
+  return fma(a, b, -w) + fma(-c, d, w);
+}
+
 /// @brief True if `a` and `b` are non-zero and of equal sign.
 template <typename T>
 bool same_sign(T a, T b)
@@ -135,7 +144,15 @@ std::array<T, 3> nearest_segment(const std::array<T, 12>& s, int i0, int i1,
     const T u = -at / tt;
     lm[i0] = 1 - u;
     lm[i1] = u;
-    return {a[0] + u * t[0], a[1] + u * t[1], a[2] + u * t[2]};
+
+    // x = t x (a x t) / t.t. Computing a + u t, or a x t by plain
+    // products, cancels when |x| << |a|, and the inaccurate direction
+    // of x can stall GJK on thin cells.
+    const std::array<T, 3> c = {diff_of_products(a[1], t[2], a[2], t[1]),
+                                diff_of_products(a[2], t[0], a[0], t[2]),
+                                diff_of_products(a[0], t[1], a[1], t[0])};
+    return {(t[1] * c[2] - t[2] * c[1]) / tt, (t[2] * c[0] - t[0] * c[2]) / tt,
+            (t[0] * c[1] - t[1] * c[0]) / tt};
   }
 }
 

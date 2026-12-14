@@ -240,7 +240,7 @@ def test_cube_distance(delta, scale, dtype) -> None:
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-@pytest.mark.parametrize("aspect_ratio", [1e2, 1e4, 1e6])
+@pytest.mark.parametrize("aspect_ratio", [1e2, 1e4, 1e6, 1e8])
 @pytest.mark.parametrize("shape", ["needle", "sliver"])
 def test_high_aspect_ratio_tetrahedron(shape, aspect_ratio, dtype) -> None:
     """Check point-tetrahedron distances for thin tetrahedra.
@@ -272,6 +272,24 @@ def test_high_aspect_ratio_tetrahedron(shape, aspect_ratio, dtype) -> None:
         assert np.linalg.norm(gjk(p, nodes)) <= tol
 
     assert np.isclose(np.linalg.norm(gjk(outside, nodes)), delta, rtol=0, atol=tol)
+
+
+def test_thin_triangle_far_from_origin() -> None:
+    """Check a point inside a very thin triangle far from the origin.
+
+    The triangle height (~2.5e-9) is a few hundred ulps of the
+    coordinates, and the point is ~1.2e-9 from each edge.
+    """
+    tri = np.array(
+        [
+            [35009.53004922004, 35009.836437186816, 0],
+            [35009.732270136185, 35009.097190257715, 0],
+            [35009.631159492688, 35009.466814409599, 0],
+        ]
+    )
+    p = np.array([35009.628584434126, 35009.476227892577, 0])
+    tol = 100 * np.finfo(np.float64).eps * np.abs(tri).max()
+    assert np.linalg.norm(gjk(p, tri)) <= tol
 
 
 @pytest.mark.skip_in_parallel
