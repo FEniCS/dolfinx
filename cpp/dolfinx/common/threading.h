@@ -19,6 +19,16 @@
 
 namespace dolfinx::common
 {
+/// @brief Number of sub-ranges common::for_each_range splits `[0, n)`
+/// into: `min(num_threads, n)`, and at least one.
+/// @param[in] n Size of the range.
+/// @param[in] num_threads Maximum number of threads. Must be >= 1.
+/// @return Number of sub-ranges.
+inline int num_sub_ranges(std::int64_t n, int num_threads)
+{
+  return std::max<std::int64_t>(1, std::min<std::int64_t>(num_threads, n));
+}
+
 /// @brief Apply a function to non-overlapping sub-ranges of `[0, n)`
 /// using multiple threads.
 ///
@@ -57,8 +67,7 @@ void for_each_range(std::int64_t n, int num_threads, const F& f)
   if (n < 0)
     throw std::invalid_argument("Range size must be non-negative.");
 
-  num_threads
-      = std::max<std::int64_t>(1, std::min<std::int64_t>(num_threads, n));
+  num_threads = num_sub_ranges(n, num_threads);
   if (num_threads == 1)
   {
     call(0, 0, n);

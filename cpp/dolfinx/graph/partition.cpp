@@ -21,6 +21,7 @@
 #include <iterator>
 #include <memory>
 #include <numeric>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -43,6 +44,9 @@ struct DistributionPlan
   /// (destination rank, local index, owning rank) triples for each
   /// entry of `destinations`, one per outgoing edge, stably sorted by
   /// destination rank.
+  /// @note Views `dest_to_index_storage`, so it stays valid when the
+  /// plan is moved (the heap buffer does not move), until the storage
+  /// is reset.
   std::span<std::array<int, 3>> dest_to_index;
   /// Unique destination ranks, i.e. the neighbourhood communicator's
   /// out-edges.
@@ -584,13 +588,10 @@ graph::build::distribute(MPI_Comm comm, std::span<const std::int64_t> list,
                          [&rows, buffer_shape1, rank,
                           &owned_offsets](int i, std::size_t q0, std::size_t q1)
                          {
-                           std::int32_t count = 0;
-                           for (std::size_t q = q0; q < q1; ++q)
-                           {
-                             if (rows(q)[buffer_shape1 - 2] == rank)
-                               ++count;
-                           }
-                           owned_offsets[i + 1] = count;
+                           owned_offsets[i + 1] = std::ranges::count_if(
+                               std::views::iota(q0, q1),
+                               [&rows, buffer_shape1, rank](std::size_t q)
+                               { return rows(q)[buffer_shape1 - 2] == rank; });
                          });
 
   std::partial_sum(std::next(owned_offsets.begin()), owned_offsets.end(),

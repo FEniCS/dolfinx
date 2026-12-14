@@ -325,26 +325,29 @@ sorted_unique(const std::vector<std::span<const std::int64_t>>& lists,
   if (size == 0)
     return {};
 
-  // Range of the values
-  std::int64_t vmin = std::numeric_limits<std::int64_t>::max();
-  std::int64_t vmax = std::numeric_limits<std::int64_t>::min();
+  // Range of the values, accumulated per sub-range then reduced
+  std::vector<std::array<std::int64_t, 2>> range_t(
+      num_threads, {std::numeric_limits<std::int64_t>::max(),
+                    std::numeric_limits<std::int64_t>::min()});
   for (std::span<const std::int64_t> l : lists)
   {
-    if (l.empty())
-      continue;
-    std::vector<std::array<std::int64_t, 2>> range_t(num_threads, {vmin, vmax});
-    common::for_each_range(l.size(), num_threads,
-                           [l, &range_t](int t, std::size_t i0, std::size_t i1)
-                           {
-                             auto [it0, it1] = std::ranges::minmax_element(
-                                 l.subspan(i0, i1 - i0));
-                             range_t[t] = {*it0, *it1};
-                           });
-    for (std::array<std::int64_t, 2> r : range_t)
-    {
-      vmin = std::min(vmin, r[0]);
-      vmax = std::max(vmax, r[1]);
-    }
+    common::for_each_range(
+        l.size(), num_threads,
+        [l, &range_t](int t, std::size_t i0, std::size_t i1)
+        {
+          if (i0 == i1)
+            return;
+          auto [it0, it1] = std::ranges::minmax_element(l.subspan(i0, i1 - i0));
+          range_t[t]
+              = {std::min(range_t[t][0], *it0), std::max(range_t[t][1], *it1)};
+        });
+  }
+  std::int64_t vmin = std::numeric_limits<std::int64_t>::max();
+  std::int64_t vmax = std::numeric_limits<std::int64_t>::min();
+  for (std::array<std::int64_t, 2> r : range_t)
+  {
+    vmin = std::min(vmin, r[0]);
+    vmax = std::max(vmax, r[1]);
   }
 
   // Unsigned, so a wide range cannot overflow

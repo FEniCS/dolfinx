@@ -592,6 +592,7 @@ match_facets(std::span<const std::int32_t> perm, std::size_t p0, std::size_t p1,
   std::vector<std::int64_t> unmatched_facets;
   std::vector<std::int32_t> local_cells;
   std::vector<std::array<std::int32_t, 2>> edges;
+  edges.reserve((p1 - p0) / 2); // One per two facets, typically
 
   auto facets_equal = [facets](std::int32_t idx0, std::int32_t idx1)
   {
@@ -827,7 +828,7 @@ mesh::build_local_dual_graph(
         num_cells_j, num_threads,
         [&build_facets_fn, max_vertices_per_facet, num_cell_vertices, j,
          &cell_offsets, facet_offset, &cell_facets, _cells, &facets,
-         facet_cells](int, std::size_t c0, std::size_t c1)
+         facet_cells](std::size_t c0, std::size_t c1)
         {
           build_facets_fn(
               max_vertices_per_facet, num_cell_vertices, cell_offsets[j] + c0,
@@ -895,13 +896,12 @@ mesh::build_local_dual_graph(
 
   common::Timer timer5("Compute local part of mesh dual graph: 5");
 
-  // Split cells into ranges as common::for_each_range does. Bucket the
-  // edges of each chunk by the ranges of their cells, then let each
-  // range read its buckets in chunk order, so each row keeps the order
-  // a serial pass over the edges gives. A single range reads the edges
-  // directly.
+  // Bucket the edges of each chunk by the cell ranges of
+  // common::for_each_range, then let each range read its buckets in
+  // chunk order, so each row keeps the order a serial pass over the
+  // edges gives. A single range reads the edges directly.
   const std::int32_t num_cells = cell_offsets.back();
-  const int num_ranges = std::clamp(num_threads, 1, std::max(num_cells, 1));
+  const int num_ranges = common::num_sub_ranges(num_cells, num_threads);
   std::vector<std::vector<std::vector<std::int32_t>>> buckets;
   if (num_ranges > 1)
   {
