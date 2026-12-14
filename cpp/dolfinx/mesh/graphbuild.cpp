@@ -999,6 +999,17 @@ mesh::build_dual_graph(MPI_Comm comm, std::span<const CellType> celltypes,
                        std::optional<std::int32_t> max_facet_to_cell_links,
                        int num_threads)
 {
+  return impl::build_dual_graph_with_local(comm, celltypes, cells,
+                                           max_facet_to_cell_links, num_threads)
+      .first;
+}
+//-----------------------------------------------------------------------------
+std::pair<graph::AdjacencyList<std::int64_t>, mesh::impl::LocalDualGraph>
+mesh::impl::build_dual_graph_with_local(
+    MPI_Comm comm, std::span<const CellType> celltypes,
+    const std::vector<std::span<const std::int64_t>>& cells,
+    std::optional<std::int32_t> max_facet_to_cell_links, int num_threads)
+{
   logger().info("Building mesh dual graph");
 
   // Compute local part of dual graph (cells are graph nodes, and edges
@@ -1014,6 +1025,7 @@ mesh::build_dual_graph(MPI_Comm comm, std::span<const CellType> celltypes,
                 local_graph.offsets().back(),
                 graph.offsets().back() - local_graph.offsets().back());
 
-  return graph;
+  return {std::move(graph),
+          LocalDualGraph{std::move(local_graph), std::move(facets), shape1}};
 }
 //-----------------------------------------------------------------------------

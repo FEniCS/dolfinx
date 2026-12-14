@@ -10,6 +10,7 @@
 #include "cell_types.h"
 #include "graphbuild.h"
 #include <algorithm>
+#include <cassert>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/log.h>
@@ -40,7 +41,8 @@ std::vector<std::int64_t> mesh::impl::reorder_cells(
     const std::vector<std::vector<int>>& ghost_owners,
     std::vector<std::vector<std::int64_t>>& cells,
     std::vector<std::span<std::int64_t>>& cells_v,
-    std::vector<std::vector<std::int64_t>>& original_idx, int num_threads)
+    std::vector<std::vector<std::int64_t>>& original_idx,
+    std::optional<LocalDualGraph> local_dual_graph, int num_threads)
 {
   // Build local dual graph for owned cells to (i) get list of vertices
   // on the process boundary and (ii) apply re-ordering to cells for
@@ -65,10 +67,22 @@ std::vector<std::int64_t> mesh::impl::reorder_cells(
 
     // Build local dual graph for cell type, from the owned (non-ghost)
     // cells only
-    auto [graph, unmatched_facets, max_v, _facet_attached_cells]
-        = build_local_dual_graph(std::vector{celltypes[i]},
-                                 std::vector{cells_v_owned},
-                                 max_facet_to_cell_links, num_threads);
+    auto [graph, unmatched_facets, max_v]
+        = [&local_dual_graph, &celltypes, i, cells_v_owned,
+           max_facet_to_cell_links, num_threads]()
+    {
+      if (local_dual_graph)
+      {
+        assert(celltypes.size() == 1);
+        return std::move(*local_dual_graph);
+      }
+      auto [local, unmatched, facet_width, attached_cells]
+          = build_local_dual_graph(std::span(celltypes).subspan(i, 1),
+                                   {cells_v_owned}, max_facet_to_cell_links,
+                                   num_threads);
+      return LocalDualGraph{std::move(local), std::move(unmatched),
+                            facet_width};
+    }();
 
     // Store unmatched_facets for current cell type
     facets.emplace_back(std::move(unmatched_facets), max_v);

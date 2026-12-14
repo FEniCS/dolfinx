@@ -26,6 +26,7 @@
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/fem/CoordinateElement.h>
 #include <dolfinx/graph/AdjacencyList.h>
+#include <dolfinx/graph/ordering.h>
 #include <dolfinx/graph/partition.h>
 #include <dolfinx/graph/partitioners.h>
 #include <dolfinx/mesh/Geometry.h>
@@ -36,11 +37,13 @@
 #include <dolfinx/mesh/utils.h>
 #include <memory>
 #include <mpi.h>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <span>
 #include <stdexcept>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 using namespace dolfinx;
@@ -176,6 +179,55 @@ TEST_CASE("Mesh creation rejects num_threads < 1", "[mesh][threading]")
   auto [cells, x] = test::cube(comm, n);
   std::array<std::size_t, 2> xshape = {x.size() / 3, 3};
   CHECK_THROWS_AS(build(comm, cells, x, xshape, 0), std::invalid_argument);
+}
+
+TEST_CASE("Cell reordering uses the graph of retained cells",
+          "[mesh][threading]")
+{
+  auto [cells, x] = test::cube(MPI_COMM_SELF, 2);
+  constexpr mesh::CellType cell_type = mesh::CellType::tetrahedron;
+  const std::array types{cell_type};
+  const std::vector elements{fem::CoordinateElement<double>(cell_type, 1)};
+  const std::vector<std::span<const std::int64_t>> input{cells};
+  const std::array<std::size_t, 2> xshape{x.size() / 3, 3};
+
+  for (int num_dropped : {0, 1})
+  {
+    INFO("Dropped cells: " << num_dropped);
+    const graph::partition_fn partitioner
+        = [num_dropped](MPI_Comm, int,
+                        const graph::AdjacencyList<std::int64_t>& g,
+                        std::optional<std::span<const std::int32_t>>,
+                        std::optional<std::span<const std::int32_t>>, bool)
+    {
+      std::vector<std::int32_t> offsets(g.num_nodes() + 1, 0);
+      std::iota(offsets.begin() + num_dropped, offsets.end(), 0);
+      std::vector<std::int32_t> destinations(offsets.back(), 0);
+      return graph::AdjacencyList(std::move(destinations), std::move(offsets));
+    };
+
+    const std::span<const std::int64_t> retained = std::span(cells).subspan(
+        num_dropped * mesh::num_cell_vertices(cell_type));
+    const auto [graph, facets, facet_width, attached_cells]
+        = mesh::build_local_dual_graph(types, {retained}, 2, 1);
+    const std::vector<std::int32_t> remap = graph::reorder_rcm(graph);
+    const graph::reorder_graph_fn reorder
+        = [&graph, &remap](const graph::AdjacencyList<std::int32_t>& actual)
+    {
+      CHECK(actual == graph);
+      return remap;
+    };
+
+    const mesh::Mesh<double> m
+        = mesh::create_mesh(MPI_COMM_SELF, MPI_COMM_SELF, input, elements,
+                            MPI_COMM_SELF, std::span<const double>(x), xshape,
+                            graph::Partitioner{.fn = partitioner},
+                            mesh::GhostMode::none, 2, 3, reorder);
+    std::vector<std::int64_t> original(remap.size());
+    for (std::size_t i = 0; i < remap.size(); ++i)
+      original[remap[i]] = i + num_dropped;
+    CHECK(m.topology()->original_cell_index.front() == original);
+  }
 }
 
 TEST_CASE("Local dual graph preserves equal-facet order", "[mesh][threading]")

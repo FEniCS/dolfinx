@@ -255,18 +255,22 @@ namespace impl
 /// `cells[i]` ('P1 geometry'), in which case it is reordered once only.
 /// @param[in,out] original_idx Contains the permutation applied to the
 /// cells per celltype.
+/// @param[in] local_dual_graph Previously built graph and unmatched facets
+/// for a single cell type with unchanged owned cell order, if available.
 /// @param[in] num_threads Number of threads to use when building the
 /// local dual graph. Must be >= 1.
 /// @return Boundary vertices (for all cell types).
-std::vector<std::int64_t> reorder_cells(
-    const graph::Reorder& reorder_fn, std::span<const double> cell_centroids,
-    int gdim, std::optional<std::int32_t> max_facet_to_cell_links,
-    const std::vector<CellType>& celltypes,
-    const std::vector<fem::ElementDofLayout>& doflayouts,
-    const std::vector<std::vector<int>>& ghost_owners,
-    std::vector<std::vector<std::int64_t>>& cells,
-    std::vector<std::span<std::int64_t>>& cells_v,
-    std::vector<std::vector<std::int64_t>>& original_idx, int num_threads);
+std::vector<std::int64_t>
+reorder_cells(const graph::Reorder& reorder_fn,
+              std::span<const double> cell_centroids, int gdim,
+              std::optional<std::int32_t> max_facet_to_cell_links,
+              const std::vector<CellType>& celltypes,
+              const std::vector<fem::ElementDofLayout>& doflayouts,
+              const std::vector<std::vector<int>>& ghost_owners,
+              std::vector<std::vector<std::int64_t>>& cells,
+              std::vector<std::span<std::int64_t>>& cells_v,
+              std::vector<std::vector<std::int64_t>>& original_idx,
+              std::optional<LocalDualGraph> local_dual_graph, int num_threads);
 } // namespace impl
 
 /// @brief Extract topology from cell data, i.e. extract cell vertices.
@@ -1191,10 +1195,12 @@ compute_cell_centroids(MPI_Comm comm,
 ///    just vertices) and, if ghosted, any ghost cells appended.
 /// 2. The original global index of each cell in (1).
 /// 3. The owning rank of the ghost cells (the trailing entries) in (1).
+/// 4. Local dual graph and unmatched facets, when reusable after
+///    redistribution.
 template <std::floating_point T>
 std::tuple<std::vector<std::vector<std::int64_t>>,
            std::vector<std::vector<std::int64_t>>,
-           std::vector<std::vector<int>>>
+           std::vector<std::vector<int>>, std::optional<LocalDualGraph>>
 partition_cells(MPI_Comm comm, MPI_Comm commt,
                 const std::vector<std::span<const std::int64_t>>& cells,
                 const std::vector<CellType>& celltypes,
@@ -1209,6 +1215,7 @@ partition_cells(MPI_Comm comm, MPI_Comm commt,
   std::vector<std::vector<std::int64_t>> cells1(num_cell_types);
   std::vector<std::vector<std::int64_t>> original_idx1(num_cell_types);
   std::vector<std::vector<int>> ghost_owners(num_cell_types);
+  std::optional<LocalDualGraph> local_dual_graph;
   if (graph::has_partitioner(partitioner.fn))
   {
     logger().info("Using partitioner with cell data ({} cell types)",
@@ -1277,7 +1284,7 @@ partition_cells(MPI_Comm comm, MPI_Comm commt,
       try_locally(
           [&dest, &comm, &commt, &celltypes, &topology_view,
            &max_facet_to_cell_links, &num_threads, &partitioner, &centroid,
-           &ghosting]
+           &ghosting, &local_dual_graph]
           {
             int size = dolfinx::MPI::size(comm);
             // Shared by the graph::partition_fn and
@@ -1285,8 +1292,17 @@ partition_cells(MPI_Comm comm, MPI_Comm commt,
             // other way to obtain the mesh dual graph.
             auto dual_graph
                 = [&commt, &celltypes, &topology_view, &max_facet_to_cell_links,
-                   &num_threads]() -> graph::AdjacencyList<std::int64_t>
+                   &num_threads, size,
+                   &local_dual_graph]() -> graph::AdjacencyList<std::int64_t>
             {
+              if (size == 1 and celltypes.size() == 1)
+              {
+                auto [distributed, local] = build_dual_graph_with_local(
+                    commt, celltypes, topology_view, max_facet_to_cell_links,
+                    num_threads);
+                local_dual_graph.emplace(std::move(local));
+                return std::move(distributed);
+              }
               return build_dual_graph(commt, celltypes, topology_view,
                                       max_facet_to_cell_links, num_threads);
             };
@@ -1369,6 +1385,19 @@ partition_cells(MPI_Comm comm, MPI_Comm commt,
               comm, cells[i], {num_cells, num_cell_nodes}, dest_i, num_threads);
       logger().debug("Got {} cells from distribution", cells1[i].size());
     }
+
+    // A partitioner can drop or duplicate cells. Reuse the graph only
+    // when redistribution left the original cell sequence intact.
+    if (local_dual_graph)
+    {
+      const std::int64_t num_cells = local_dual_graph->graph.num_nodes();
+      if (!ghost_owners.front().empty()
+          or !std::ranges::equal(original_idx1.front(),
+                                 std::views::iota(std::int64_t(0), num_cells)))
+      {
+        local_dual_graph.reset();
+      }
+    }
   }
   else // No partitioning: keep cells on their current rank
   {
@@ -1401,7 +1430,8 @@ partition_cells(MPI_Comm comm, MPI_Comm commt,
     }
   }
 
-  return {std::move(cells1), std::move(original_idx1), std::move(ghost_owners)};
+  return {std::move(cells1), std::move(original_idx1), std::move(ghost_owners),
+          std::move(local_dual_graph)};
 }
 } // namespace impl
 
@@ -1512,10 +1542,11 @@ Mesh<typename std::remove_reference_t<typename U::value_type>> create_mesh(
   // callable, keep them on their current rank and just assign each a
   // globally unique index)
   const bool ghosting = (ghost_mode != GhostMode::none);
-  auto [cells1, original_idx1, ghost_owners] = impl::partition_cells(
-      comm, commt, cells, celltypes, doflayouts, p1_geometry, partitioner,
-      ghosting, max_facet_to_cell_links, num_threads, commg,
-      std::span<const T>(x), xshape);
+  auto [cells1, original_idx1, ghost_owners, local_dual_graph]
+      = impl::partition_cells(comm, commt, cells, celltypes, doflayouts,
+                              p1_geometry, partitioner, ghosting,
+                              max_facet_to_cell_links, num_threads, commg,
+                              std::span<const T>(x), xshape);
 
   // Extract cell 'topology', i.e. extract the vertices for each cell
   // and discard any 'higher-order' nodes. `cells1_v_storage` is empty
@@ -1577,12 +1608,12 @@ Mesh<typename std::remove_reference_t<typename U::value_type>> create_mesh(
   impl::try_locally(
       [&boundary_v, &reorder_fn, &cell_centroids, &xshape,
        &max_facet_to_cell_links, &celltypes, &doflayouts, &ghost_owners,
-       &cells1, &cells1_v, &original_idx1, &num_threads]
+       &cells1, &cells1_v, &original_idx1, &local_dual_graph, &num_threads]
       {
-        boundary_v = impl::reorder_cells(reorder_fn, cell_centroids, xshape[1],
-                                         max_facet_to_cell_links, celltypes,
-                                         doflayouts, ghost_owners, cells1,
-                                         cells1_v, original_idx1, num_threads);
+        boundary_v = impl::reorder_cells(
+            reorder_fn, cell_centroids, xshape[1], max_facet_to_cell_links,
+            celltypes, doflayouts, ghost_owners, cells1, cells1_v,
+            original_idx1, std::move(local_dual_graph), num_threads);
       },
       error);
   impl::mpi_check(comm, "Cell reordering", error);
