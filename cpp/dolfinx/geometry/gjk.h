@@ -560,27 +560,38 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
 ///
 /// @tparam U Scalar type for internal geometric computations, see
 /// compute_distance_gjk.
-/// @tparam T Floating point type
-/// @tparam Q Contiguous range with value type `T`.
+/// @tparam B Random access range of bodies, each a contiguous range of
+/// floating point values, e.g. `std::vector<std::span<const T>>` or
+/// `std::vector<std::vector<T>>`.
+/// @tparam Q Contiguous range with the same value type as the bodies.
 /// @return For each body in `p_j`, the shortest distance vector to body
 /// 2 (`shape=(num_bodies, 3)`, row-major), and a flag per body that is
 /// 1 if GJK converged and 0 otherwise (see compute_distance_gjk).
-template <typename U, std::floating_point T, std::ranges::contiguous_range Q>
-  requires std::ranges::sized_range<Q>
-           and std::same_as<std::ranges::range_value_t<Q>, T>
-std::pair<std::vector<T>, std::vector<std::uint8_t>>
-compute_distances_gjk(const std::vector<std::span<const T>>& bodies, const Q& q,
-                      int num_threads, int max_iterations = 15)
+template <typename U, std::ranges::random_access_range B,
+          std::ranges::contiguous_range Q>
+  requires std::ranges::sized_range<B>
+           and std::ranges::contiguous_range<std::ranges::range_value_t<B>>
+           and std::ranges::sized_range<std::ranges::range_value_t<B>>
+           and std::ranges::sized_range<Q>
+           and std::floating_point<std::ranges::range_value_t<Q>>
+           and std::same_as<
+               std::ranges::range_value_t<std::ranges::range_value_t<B>>,
+               std::ranges::range_value_t<Q>>
+std::pair<std::vector<std::ranges::range_value_t<Q>>, std::vector<std::uint8_t>>
+compute_distances_gjk(const B& bodies, const Q& q, int num_threads,
+                      int max_iterations = 15)
 {
+  using T = std::ranges::range_value_t<Q>;
+  const std::size_t num_bodies = std::ranges::size(bodies);
   if (num_threads <= 0)
     throw std::invalid_argument("num_threads must be >= 1.");
   if (max_iterations <= 0)
     throw std::invalid_argument("max_iterations must be >= 1.");
 
-  std::vector<T> results(bodies.size() * 3);
-  std::vector<std::uint8_t> converged(bodies.size());
+  std::vector<T> results(num_bodies * 3);
+  std::vector<std::uint8_t> converged(num_bodies);
   common::for_each_range(
-      bodies.size(), num_threads,
+      num_bodies, num_threads,
       [&results, &converged, &bodies, &q, max_iterations](std::int64_t c0,
                                                           std::int64_t c1)
       {

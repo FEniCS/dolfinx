@@ -25,6 +25,7 @@
 #include <span>
 #include <spdlog/spdlog.h>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -59,7 +60,7 @@ struct PointOwnershipData
 template <std::floating_point T>
 std::vector<T> shortest_vector(const mesh::Mesh<T>& mesh, int dim,
                                std::span<const std::int32_t> entities,
-                               std::span<const T> points)
+                               std::type_identity_t<std::span<const T>> points)
 {
   const int tdim = mesh.topology()->dim();
   const mesh::Geometry<T>& geometry = mesh.geometry();
@@ -190,7 +191,7 @@ T compute_squared_distance_bbox(std::span<const T, 6> b,
 template <std::floating_point T>
 std::vector<T> squared_distance(const mesh::Mesh<T>& mesh, int dim,
                                 std::span<const std::int32_t> entities,
-                                std::span<const T> points)
+                                std::type_identity_t<std::span<const T>> points)
 {
   std::vector<T> v = shortest_vector(mesh, dim, entities, points);
   std::vector<T> d(v.size() / 3, 0);
@@ -640,10 +641,12 @@ compute_collisions(const BoundingBoxTree<T>& tree, std::span<const T> points)
 /// per-call allocation. Its contents on return are unspecified.
 /// @return Local cell index, -1 if not found.
 template <std::floating_point T>
-std::int32_t compute_first_colliding_cell(const mesh::Mesh<T>& mesh,
-                                          std::span<const std::int32_t> cells,
-                                          std::array<T, 3> point, T tol,
-                                          std::span<T> coordinate_dofs)
+std::int32_t
+compute_first_colliding_cell(const mesh::Mesh<T>& mesh,
+                             std::span<const std::int32_t> cells,
+                             std::type_identity_t<std::span<const T, 3>> point,
+                             std::type_identity_t<T> tol,
+                             std::type_identity_t<std::span<T>> coordinate_dofs)
 {
   if (cells.empty())
     return -1;
@@ -695,10 +698,9 @@ std::int32_t compute_first_colliding_cell(const mesh::Mesh<T>& mesh,
 /// Storage is row-major.
 /// @return For each point, the index of the closest mesh entity.
 template <std::floating_point T>
-std::vector<std::int32_t>
-compute_closest_entity(const BoundingBoxTree<T>& tree,
-                       const BoundingBoxTree<T>& midpoint_tree,
-                       const mesh::Mesh<T>& mesh, std::span<const T> points)
+std::vector<std::int32_t> compute_closest_entity(
+    const BoundingBoxTree<T>& tree, const BoundingBoxTree<T>& midpoint_tree,
+    const mesh::Mesh<T>& mesh, std::type_identity_t<std::span<const T>> points)
 {
   if (tree.num_bboxes() == 0)
     return std::vector<std::int32_t>(points.size() / 3, -1);
@@ -771,7 +773,7 @@ template <std::floating_point T>
 graph::AdjacencyList<std::int32_t> compute_colliding_cells(
     const mesh::Mesh<T>& mesh,
     const graph::AdjacencyList<std::int32_t>& candidate_cells,
-    std::span<const T> points)
+    std::type_identity_t<std::span<const T>> points)
 {
   std::vector<std::int32_t> offsets = {0};
   offsets.reserve(candidate_cells.num_nodes() + 1);
@@ -840,8 +842,9 @@ graph::AdjacencyList<std::int32_t> compute_colliding_cells(
 /// its value will deadlock.
 template <std::floating_point T>
 PointOwnershipData<T>
-determine_point_ownership(const mesh::Mesh<T>& mesh, std::span<const T> points,
-                          T padding,
+determine_point_ownership(const mesh::Mesh<T>& mesh,
+                          std::type_identity_t<std::span<const T>> points,
+                          std::type_identity_t<T> padding,
                           std::optional<std::span<const std::int32_t>> cells,
                           bool find_closest_cell = true)
 {
@@ -958,12 +961,11 @@ determine_point_ownership(const mesh::Mesh<T>& mesh, std::span<const T> points,
   std::vector<std::int32_t> closest_cells(received_points.size() / 3);
   for (std::size_t p = 0; p < received_points.size(); p += 3)
   {
-    std::array<T, 3> point;
-    std::copy_n(std::next(received_points.begin(), p), 3, point.begin());
     // Find first colliding cell among the cells with colliding bounding boxes
     const std::int32_t colliding_cell = geometry::compute_first_colliding_cell(
-        mesh, candidate_collisions.links(p / 3), point,
-        10 * std::numeric_limits<T>::epsilon(), std::span<T>(coordinate_dofs));
+        mesh, candidate_collisions.links(p / 3),
+        std::span<const T, 3>(std::next(received_points.begin(), p), 3),
+        10 * std::numeric_limits<T>::epsilon(), coordinate_dofs);
     // If a collding cell is found, store the rank of the current process
     // which will be sent back to the owner of the point
     cell_indicator[p / 3] = (colliding_cell >= 0) ? rank : -1;
@@ -1036,9 +1038,8 @@ determine_point_ownership(const mesh::Mesh<T>& mesh, std::span<const T> points,
       if (dest_needs_closest_cell[i] == 1)
       {
         assert(closest_cells[i] == -1);
-        std::array<T, 3> point;
-        std::copy_n(std::next(received_points.begin(), 3 * i), 3,
-                    point.begin());
+        std::span<const T, 3> point(std::next(received_points.begin(), 3 * i),
+                                    3);
 
         // Find shortest distance among cells with colliding bounding box
         T shortest_distance = std::numeric_limits<T>::max();
@@ -1053,7 +1054,7 @@ determine_point_ownership(const mesh::Mesh<T>& mesh, std::span<const T> points,
               coordinate_dofs[3 * j + k] = geom_dofs[pos + k];
           }
           const auto [d, converged] = compute_distance_gjk<T>(
-              std::span<const T>(point.data(), point.size()),
+              point,
               std::span<const T>(coordinate_dofs.data(), 3 * dofs.size()));
           if (!converged)
           {
