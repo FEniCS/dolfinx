@@ -17,6 +17,7 @@
 #include <limits>
 #include <numeric>
 #include <random>
+#include <span>
 #include <type_traits>
 #include <vector>
 
@@ -130,5 +131,61 @@ TEST_CASE("Test argsort bitset")
     REQUIRE(std::equal(arr.data() + shape1 * perm[i],
                        arr.data() + shape1 * perm[i] + shape1,
                        arr.data() + shape1 * index[i]));
+  }
+}
+
+TEMPLATE_TEST_CASE("Test column-major argsort", "[sort]", std::int16_t,
+                   std::int32_t, std::int64_t)
+{
+  using T = TestType;
+
+  // (first-column range, other-column range, number of rows). A
+  // first-column range no larger than the number of rows uses the
+  // counting sort; the others use the radix sort (serial) or a
+  // comparison sort (threaded). A range of 2 gives buckets larger than
+  // the insertion sort limit, and a range of 20000 gives the threaded
+  // counting sort bands of several buckets.
+  auto [range0, range1, shape0]
+      = GENERATE(table<T, T, std::size_t>({{2, 5, 1000},
+                                           {50, 4, 1000},
+                                           {1000, 1000, 1000},
+                                           {5000, 3, 1000},
+                                           {20000, 3, 50000},
+                                           {1, 1, 1},
+                                           {7, 7, 0}}));
+  const std::size_t shape1 = GENERATE(1, 2, 3);
+
+  // Include negative values, e.g. -1 padding
+  std::mt19937 engine;
+  std::vector<std::vector<T>> cols(shape1, std::vector<T>(shape0));
+  for (std::size_t c = 0; c < shape1; ++c)
+  {
+    T range = c == 0 ? range0 : range1;
+    std::uniform_int_distribution<T> dist(-1, range - 2);
+    std::ranges::generate(cols[c], [&dist, &engine]() { return dist(engine); });
+  }
+  std::vector<std::span<const T>> x(cols.begin(), cols.end());
+
+  std::vector<std::int32_t> ref(shape0);
+  std::iota(ref.begin(), ref.end(), 0);
+  std::ranges::stable_sort(ref,
+                           [&cols](std::int32_t a, std::int32_t b)
+                           {
+                             for (const std::vector<T>& c : cols)
+                             {
+                               if (c[a] != c[b])
+                                 return c[a] < c[b];
+                             }
+                             return false;
+                           });
+
+  CHECK(dolfinx::sort_by_perm(cols) == ref);
+  CHECK(dolfinx::sort_by_perm(x) == ref);
+
+  std::vector<std::span<T>> xm(cols.begin(), cols.end());
+  for (int num_threads : {1, 2, 3, 7, 64})
+  {
+    CHECK(dolfinx::sort_by_perm(xm, num_threads) == ref);
+    CHECK(dolfinx::sort_by_perm(x, num_threads) == ref);
   }
 }

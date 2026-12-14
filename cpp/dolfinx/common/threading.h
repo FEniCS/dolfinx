@@ -9,14 +9,30 @@
 #include "local_range.h"
 #include <algorithm>
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <limits>
+#include <numeric>
+#include <span>
 #include <stdexcept>
 #include <thread>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace dolfinx::common
 {
+/// @brief Number of sub-ranges common::for_each_range splits `[0, n)`
+/// into: `min(num_threads, n)`, and at least one.
+/// @param[in] n Size of the range.
+/// @param[in] num_threads Maximum number of threads. Must be >= 1.
+/// @return Number of sub-ranges.
+inline int num_sub_ranges(std::int64_t n, int num_threads)
+{
+  return std::max<std::int64_t>(1, std::min<std::int64_t>(num_threads, n));
+}
+
 /// @brief Apply a function to non-overlapping sub-ranges of `[0, n)`
 /// using multiple threads.
 ///
@@ -24,6 +40,10 @@ namespace dolfinx::common
 /// (at least one) contiguous sub-ranges, and `f(i0, i1)` is called once
 /// for each sub-range `[i0, i1)`. The first sub-range is processed by
 /// the calling thread. Returns when all calls have completed.
+///
+/// If `f` is invocable as `f(t, i0, i1)`, it is also passed the
+/// sub-range index `t`, which increases with `i0`. Use it to index
+/// per-sub-range output buffers sized for `num_threads`.
 ///
 /// If any call throws, the exception from the lowest-indexed sub-range
 /// that threw is rethrown after all threads have been joined.
@@ -33,31 +53,40 @@ namespace dolfinx::common
 /// >= 1.
 /// @param[in] f Function to call. Must be safe to call concurrently on
 /// non-overlapping sub-ranges.
-template <std::invocable<std::int64_t, std::int64_t> F>
+template <typename F>
+  requires std::invocable<const F&, std::int64_t, std::int64_t>
+           or std::invocable<const F&, int, std::int64_t, std::int64_t>
 void for_each_range(std::int64_t n, int num_threads, const F& f)
 {
+  auto call = [&f](int t, std::int64_t i0, std::int64_t i1)
+  {
+    if constexpr (std::invocable<const F&, int, std::int64_t, std::int64_t>)
+      f(t, i0, i1);
+    else
+      f(i0, i1);
+  };
+
   if (num_threads < 1)
     throw std::invalid_argument("num_threads must be >= 1.");
   if (n < 0)
     throw std::invalid_argument("Range size must be non-negative.");
 
-  num_threads
-      = std::max<std::int64_t>(1, std::min<std::int64_t>(num_threads, n));
+  num_threads = num_sub_ranges(n, num_threads);
   if (num_threads == 1)
   {
-    f(0, n);
+    call(0, 0, n);
     return;
   }
 
   // Declared before the threads, so it outlives them if thread creation
   // throws
   std::vector<std::exception_ptr> errors(num_threads);
-  auto f_t = [&f, &errors, n, num_threads](int t)
+  auto f_t = [&call, &errors, n, num_threads](int t)
   {
     try
     {
       auto [i0, i1] = local_range(t, n, num_threads);
-      f(i0, i1);
+      call(t, i0, i1);
     }
     catch (...)
     {
@@ -79,5 +108,179 @@ void for_each_range(std::int64_t n, int num_threads, const F& f)
   {
     std::rethrow_exception(*it);
   }
+}
+
+/// @brief Apply a counting function to sub-ranges of `[0, n)`, as
+/// common::for_each_range, and return the offsets of the counts.
+///
+/// Use it to size outputs that each sub-range then writes from its own
+/// offset, in sub-range order.
+///
+/// @param[in] n Size of the range.
+/// @param[in] num_threads Maximum number of threads to use. Must be
+/// >= 1.
+/// @param[in] f Function returning the count for a sub-range, called as
+/// `f(i0, i1)` or `f(t, i0, i1)` as for common::for_each_range. Counts
+/// must be non-negative and their total must fit in `I`.
+/// @return Exclusive prefix sums of the counts: entry `t` is the total
+/// count of the sub-ranges before sub-range `t`, and the last entry is
+/// the total. Size common::num_sub_ranges + 1.
+template <std::integral I = std::int32_t, typename F>
+  requires std::invocable<const F&, std::int64_t, std::int64_t>
+           or std::invocable<const F&, int, std::int64_t, std::int64_t>
+std::vector<I> for_each_range_offsets(std::int64_t n, int num_threads,
+                                      const F& f)
+{
+  std::vector<I> offsets(num_sub_ranges(n, num_threads) + 1, 0);
+  for_each_range(
+      n, num_threads,
+      [&f, &offsets](int t, std::int64_t i0, std::int64_t i1)
+      {
+        if constexpr (std::invocable<const F&, int, std::int64_t, std::int64_t>)
+        {
+          offsets[t + 1] = static_cast<I>(f(t, i0, i1));
+        }
+        else
+          offsets[t + 1] = static_cast<I>(f(i0, i1));
+      });
+  std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
+  return offsets;
+}
+
+/// @brief Stable counting sort by key of the items of `[0, n)`, using
+/// multiple threads.
+///
+/// `[0, n)` is split into sub-ranges as by common::for_each_range, each
+/// of which may hold any number of items. Positions are assigned key by
+/// key and, within a key, in sub-range order, so items with equal keys
+/// keep their order and the result does not depend on `num_threads`.
+///
+/// @param[in] n Size of the range.
+/// @param[in] num_keys Number of keys. Keys are in `[0, num_keys)`.
+/// @param[in] num_threads Maximum number of threads to use. Must be
+/// >= 1.
+/// @param[in] count Called as `count(i0, i1, c)` to add to `c[k]` the
+/// number of items with key `k` in `[i0, i1)`.
+/// @param[in] scatter Called as `scatter(i0, i1, pos)` to place each
+/// item of `[i0, i1)` with key `k`, in order, at position `pos[k]++`.
+/// @return Number of items with each key.
+/// @note Uses `num_keys` counts per sub-range.
+template <typename C, typename S>
+  requires std::invocable<const C&, std::int64_t, std::int64_t,
+                          std::span<std::int32_t>>
+           and std::invocable<const S&, std::int64_t, std::int64_t,
+                              std::span<std::int32_t>>
+std::vector<std::int32_t> counting_scatter(std::int64_t n, std::size_t num_keys,
+                                           int num_threads, const C& count,
+                                           const S& scatter)
+{
+  const int num_ranges = num_sub_ranges(n, num_threads);
+  std::vector<std::int32_t> pos(num_ranges * num_keys, 0);
+  auto range_pos = [&pos, num_keys](int t)
+  { return std::span<std::int32_t>(pos.data() + t * num_keys, num_keys); };
+
+  for_each_range(n, num_threads,
+                 [&count, &range_pos](int t, std::int64_t i0, std::int64_t i1)
+                 { count(i0, i1, range_pos(t)); });
+
+  // Turn the counts into key-major, then sub-range, positions
+  std::vector<std::int32_t> key_count(num_keys);
+  std::int32_t offset = 0;
+  for (std::size_t k = 0; k < num_keys; ++k)
+  {
+    const std::int32_t start = offset;
+    for (int t = 0; t < num_ranges; ++t)
+      offset += std::exchange(pos[t * num_keys + k], offset);
+    key_count[k] = offset - start;
+  }
+
+  for_each_range(n, num_threads,
+                 [&scatter, &range_pos](int t, std::int64_t i0, std::int64_t i1)
+                 { scatter(i0, i1, range_pos(t)); });
+
+  return key_count;
+}
+
+/// @brief Minimum and maximum of values, using multiple threads.
+/// @param[in] x Values.
+/// @param[in] num_threads Maximum number of threads to use. Must be
+/// >= 1.
+/// @return Minimum and maximum of `x`. If `x` is empty,
+/// `std::numeric_limits<T>::max()` and
+/// `std::numeric_limits<T>::lowest()`.
+template <typename T>
+  requires std::is_arithmetic_v<T>
+std::pair<T, T> minmax(std::span<const T> x, int num_threads)
+{
+  std::vector<std::pair<T, T>> range_t(
+      num_sub_ranges(x.size(), num_threads),
+      {std::numeric_limits<T>::max(), std::numeric_limits<T>::lowest()});
+  for_each_range(x.size(), num_threads,
+                 [x, &range_t](int t, std::int64_t i0, std::int64_t i1)
+                 {
+                   if (i0 < i1)
+                   {
+                     auto [it0, it1]
+                         = std::ranges::minmax_element(x.subspan(i0, i1 - i0));
+                     range_t[t] = {*it0, *it1};
+                   }
+                 });
+
+  std::pair<T, T> r = range_t.front();
+  for (std::pair<T, T> r_t : range_t)
+    r = {std::min(r.first, r_t.first), std::max(r.second, r_t.second)};
+  return r;
+}
+
+/// @brief Concatenate per-sub-range buffers, in order.
+///
+/// @param[in] chunks Buffers to join, e.g. one per sub-range of
+/// common::for_each_range. A single buffer is moved into the result;
+/// otherwise each buffer is released once joined.
+/// @return The buffers, joined end to end.
+template <typename T>
+std::vector<T> concatenate(std::vector<std::vector<T>>&& chunks)
+{
+  if (chunks.size() == 1)
+    return std::move(chunks.front());
+
+  std::size_t size = 0;
+  for (const std::vector<T>& c : chunks)
+    size += c.size();
+
+  std::vector<T> joined;
+  joined.reserve(size);
+  for (std::vector<T>& c : chunks)
+  {
+    joined.insert(joined.end(), c.begin(), c.end());
+    c = std::vector<T>();
+  }
+  return joined;
+}
+
+/// @brief View buffers as one contiguous array, copying only if there
+/// is more than one.
+///
+/// @param[in] chunks Buffers to view, in order.
+/// @param[out] storage Receives the joined buffers if `chunks` has more
+/// than one; otherwise left unchanged.
+/// @return `chunks.front()` if `chunks` has one buffer, otherwise
+/// `storage`.
+template <typename T>
+std::span<const T>
+view_or_concatenate(const std::vector<std::vector<T>>& chunks,
+                    std::vector<T>& storage)
+{
+  if (chunks.size() == 1)
+    return chunks.front();
+
+  std::size_t size = 0;
+  for (const std::vector<T>& c : chunks)
+    size += c.size();
+  storage.clear();
+  storage.reserve(size);
+  for (const std::vector<T>& c : chunks)
+    storage.insert(storage.end(), c.begin(), c.end());
+  return storage;
 }
 } // namespace dolfinx::common
