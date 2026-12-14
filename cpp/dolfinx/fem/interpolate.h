@@ -12,7 +12,7 @@
 #include "FiniteElement.h"
 #include "FunctionSpace.h"
 #include <algorithm>
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <concepts>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/log.h>

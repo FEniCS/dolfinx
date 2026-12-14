@@ -14,7 +14,7 @@
 #include <array>
 #include <basix/cell.h>
 #include <basix/finite-element.h>
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <basix/polyset.h>
 #include <cassert>
 #include <concepts>

@@ -6,7 +6,7 @@
 
 #pragma once
 
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <complex>
 #include <concepts>
 #include <cstddef>

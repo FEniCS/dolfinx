@@ -124,7 +124,7 @@
 #include <algorithm>
 #include <array>
 #include <basix/finite-element.h>
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <basix/quadrature.h>
 #include <cassert>
 #include <cmath>
