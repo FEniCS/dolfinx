@@ -22,9 +22,9 @@ def atol(dtype, tol=1e-8):
     return max(tol, 10 * np.finfo(dtype).eps)
 
 
-def gjk(p, q, extended_precision=False):
+def gjk(p, q):
     """GJK shortest vector, checking that GJK converged."""
-    d, converged = compute_distance_gjk(p, q, extended_precision)
+    d, converged = compute_distance_gjk(p, q)
     assert converged
     return d
 
@@ -125,11 +125,8 @@ def test_tetra_collision_3d(delta) -> None:
         assert np.isclose(distance, actual_distance, atol=1e-15)
 
 
-@pytest.mark.parametrize(
-    "dtype,extended_precision",
-    [(np.float32, True), (np.float64, False), (np.float64, True)],
-)
-def test_point_enclosed_by_tetrahedron_simplex(dtype, extended_precision) -> None:
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_point_enclosed_by_tetrahedron_simplex(dtype) -> None:
     """Check that GJK returns a zero distance when its simplex encloses the origin.
 
     The point lies just inside the hull of the nodes of a P2 tetrahedron.
@@ -138,7 +135,7 @@ def test_point_enclosed_by_tetrahedron_simplex(dtype, extended_precision) -> Non
     a fifth vertex past its simplex array.
 
     The point is ~1.9e-6 inside the hull, which float32 arithmetic
-    cannot resolve, so float32 is tested with extended precision only.
+    cannot resolve; float32 input is computed internally in float64.
     """
     nodes = np.array(
         [
@@ -156,7 +153,7 @@ def test_point_enclosed_by_tetrahedron_simplex(dtype, extended_precision) -> Non
         dtype=dtype,
     )
     point = np.array([[-1.492347, 0.107545, 1.069778]], dtype=dtype)
-    d = gjk(point, nodes, extended_precision)
+    d = gjk(point, nodes)
     assert d.dtype == dtype
     eps = np.finfo(dtype).eps
     assert np.linalg.norm(d) < 10 * eps * np.abs(nodes).max()
@@ -191,8 +188,7 @@ def test_hex_collision_3d(delta) -> None:
 @pytest.mark.parametrize("delta", [1e8, 1.0, 1e-6, 1e-12])
 @pytest.mark.parametrize("scale", [1000.0, 1.0, 1e-4])
 @pytest.mark.parametrize("dtype", [np.float64])
-@pytest.mark.parametrize("extended_precision", [False, True])
-def test_cube_distance(delta, scale, dtype, extended_precision) -> None:
+def test_cube_distance(delta, scale, dtype) -> None:
     cubes = [
         scale
         * np.array(
@@ -237,10 +233,45 @@ def test_cube_distance(delta, scale, dtype, extended_precision) -> None:
             c1rot = r.apply(cube1)
             assert c0rot.dtype == dtype
             assert c1rot.dtype == dtype
-            d = gjk(c0rot, c1rot, extended_precision)
+            d = gjk(c0rot, c1rot)
             assert d.dtype == dtype
             distance = np.linalg.norm(d)
             assert np.isclose(distance, delta)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("aspect_ratio", [1e2, 1e4, 1e6])
+@pytest.mark.parametrize("shape", ["needle", "sliver"])
+def test_high_aspect_ratio_tetrahedron(shape, aspect_ratio, dtype) -> None:
+    """Check point-tetrahedron distances for thin tetrahedra.
+
+    Points inside the tetrahedron must have zero distance to the rounding
+    level of the coordinates, and a point outside its exact distance.
+    """
+    h = 1.0 / aspect_ratio
+    if shape == "needle":
+        nodes = np.array([[0, 0, 0], [1, 0, 0], [0, h, 0], [0, 0, h]])
+        # Opposite the face x = 0, projecting into its interior
+        outside, delta = np.array([-0.1, h / 4, h / 4]), 0.1
+    else:
+        nodes = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0.3, 0.3, h]])
+        # Below the face z = 0, projecting into its interior
+        outside, delta = np.array([0.25, 0.25, -0.1]), 0.1
+
+    r = Rotation.from_euler("xyz", [22, 13, -47], degrees=True)
+    nodes = r.apply(nodes).astype(dtype)
+    outside = r.apply(outside).astype(dtype)
+    tol = 100 * np.finfo(dtype).eps * np.abs(nodes).max()
+
+    rng = np.random.default_rng(0)
+    lm = rng.random((200, 4))
+    lm[1::2, 0] = 0  # Half of the points on a face
+    lm /= lm.sum(axis=1)[:, None]
+    points = (lm @ nodes.astype(np.float64)).astype(dtype)
+    for p in points:
+        assert np.linalg.norm(gjk(p, nodes)) <= tol
+
+    assert np.isclose(np.linalg.norm(gjk(outside, nodes)), delta, rtol=0, atol=tol)
 
 
 @pytest.mark.skip_in_parallel

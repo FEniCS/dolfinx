@@ -285,29 +285,24 @@ def squared_distance(
 def compute_distance_gjk(
     p: npt.NDArray[Real],
     q: npt.NDArray[Real],
-    extended_precision: bool = False,
     max_iterations: int = 15,
 ) -> tuple[npt.NDArray[Real], bool]:
     """Compute the distance between two convex bodies.
 
     Each body is defined by a set of points. Uses the
-    Gilbert-Johnson-Keerthi (GJK) distance algorithm.
+    Gilbert-Johnson-Keerthi (GJK) distance algorithm. ``float32`` input
+    is computed internally in ``float64``.
 
     Args:
         p: Body 1 list of points (``shape=(num_points, gdim)``).
         q: Body 2 list of points (``shape=(num_points, gdim)``).
-        extended_precision: If ``True``, compute internally in higher
-            precision than the input type (``float64`` for ``float32``
-            input, 80-bit extended for ``float64`` input). More robust
-            for nearly touching or badly scaled bodies, but slower.
         max_iterations: Maximum number of GJK iterations.
 
     Returns:
         Shortest vector between the two bodies, and ``True`` if GJK
         converged within ``max_iterations``. If not converged, the
         vector is the last iterate, whose norm is an upper bound on the
-        distance; retrying with ``extended_precision=True`` or more
-        iterations may converge.
+        distance; retrying with more iterations may converge.
     """
     if p.dtype != q.dtype:
         raise ValueError("p and q must have the same dtype.")
@@ -317,7 +312,7 @@ def compute_distance_gjk(
         gjk = _cpp.geometry.compute_distance_gjk_float64  # type: ignore[assignment]
     else:
         raise TypeError("Invalid dtype in compute_distance_gjk")
-    d, converged = gjk(p, q, extended_precision, max_iterations)  # type: ignore[arg-type]
+    d, converged = gjk(p, q, max_iterations)  # type: ignore[arg-type]
     return d, converged  # type: ignore[return-value]
 
 
@@ -325,7 +320,6 @@ def compute_distances_gjk(
     bodies: list[npt.NDArray[Real]],
     q: npt.NDArray[Real],
     num_threads: int,
-    extended_precision: bool = False,
     max_iterations: int = 15,
 ) -> tuple[npt.NDArray[Real], npt.NDArray[np.bool_]]:
     """Compute the distance between a set of convex bodies.
@@ -341,9 +335,6 @@ def compute_distances_gjk(
             (``shape=(num_points_i, 3, gdim)``).
         q: Body 2 list of points (``shape=(num_points_2, 3)``).
         num_threads: Number of threads to use for GJK computation.
-        extended_precision: If ``True``, compute internally in higher
-            precision than the input type. See
-            :func:`compute_distance_gjk`.
         max_iterations: Maximum number of GJK iterations per body.
 
     Returns:
@@ -360,7 +351,7 @@ def compute_distances_gjk(
         gjk = _cpp.geometry.compute_distances_gjk_float64  # type: ignore[assignment]
     else:
         raise TypeError("Invalid dtype in compute_distances_gjk")
-    d, converged = gjk(bodies, q, num_threads, extended_precision, max_iterations)  # type: ignore[arg-type]
+    d, converged = gjk(bodies, q, num_threads, max_iterations)  # type: ignore[arg-type]
     return d, converged.view(np.bool_)  # type: ignore[return-value]
 
 

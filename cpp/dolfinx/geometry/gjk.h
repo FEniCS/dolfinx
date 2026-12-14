@@ -21,6 +21,7 @@
 #include <span>
 #include <spdlog/spdlog.h>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -30,35 +31,12 @@ namespace dolfinx::geometry
 namespace impl_gjk
 {
 
-/// @brief Compute the four determinants, of 3x3 matrices given by all the
-/// combinations of four vectors (0, 1, 2), (0, 1, 3), (0, 2, 3) and (1, 2, 3).
-/// Equivalent to the determinant cofactors of an augmented 4x4 matrix of the
-/// same vertices.
-/// @param s Flattened array of four 3D vertices (row-major) 4x3.
-/// @returns Cofactors/determinants for each set of three vertices
-template <typename T>
-std::array<T, 4> det4(const std::array<T, 12>& s)
-{
-  std::span<const T, 3> s0(s.begin(), 3);
-  std::span<const T, 3> s1(s.begin() + 3, 3);
-  std::span<const T, 3> s2(s.begin() + 6, 3);
-  std::span<const T, 3> s3(s.begin() + 9, 3);
-
-  std::array<T, 4> w;
-  T c0 = s2[1] * s3[2] - s2[2] * s3[1];
-  T c1 = s2[0] * s3[2] - s2[2] * s3[0];
-  T c2 = s2[0] * s3[1] - s2[1] * s3[0];
-  w[2] = -s0[0] * c0 + s0[1] * c1 - s0[2] * c2;
-  w[3] = s1[0] * c0 - s1[1] * c1 + s1[2] * c2;
-
-  c0 = s0[1] * s1[2] - s0[2] * s1[1];
-  c1 = s0[0] * s1[2] - s0[2] * s1[0];
-  c2 = s0[0] * s1[1] - s0[1] * s1[0];
-  w[0] = -s2[0] * c0 + s2[1] * c1 - s2[2] * c2;
-  w[1] = s3[0] * c0 - s3[1] * c1 + s3[2] * c2;
-
-  return w;
-}
+/// @brief Scalar type for internal GJK computations: `T`, or `double`
+/// if `T` is less precise.
+template <std::floating_point T>
+using scalar_t = std::conditional_t<(std::numeric_limits<T>::digits
+                                     < std::numeric_limits<double>::digits),
+                                    double, T>;
 
 /// @brief Dot product of vectors a and b, both size 3.
 /// @param a Vector of size 3
@@ -70,284 +48,271 @@ Vec::value_type dot3(const Vec& a, const Vec& b)
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
-/// @brief Find the barycentric coordinates in the simplex `s`, of the point in
-/// `s` which is closest to the origin.
-/// @tparam T The scalar type of the coordinates.
-/// @tparam simplex_size The number of points in the simplex (2,3 or 4)
-/// @param s Simplex described by a set of points in 3D, row-major, flattened.
-/// @param[in,out] coordinates Barycentric coordinates of the point in s
-/// closest to the origin.
-/// @note `s` may be an interval, a triangle or a tetrahedron.
-template <typename T, std::size_t simplex_size>
-void nearest_simplex(const std::array<T, 12>& s, std::array<T, 4>& coordinates)
+/// @brief Vertex `i` of a simplex.
+template <typename T>
+std::array<T, 3> vertex(const std::array<T, 12>& s, int i)
 {
+  return {s[3 * i], s[3 * i + 1], s[3 * i + 2]};
+}
 
-  SPDLOG_DEBUG("GJK: nearest_simplex({})", simplex_size);
+/// @brief a - b.
+template <typename T>
+std::array<T, 3> sub3(const std::array<T, 3>& a, const std::array<T, 3>& b)
+{
+  return {a[0] - b[0], a[1] - b[1], a[2] - b[2]};
+}
 
-  if constexpr (simplex_size == 2)
+/// @brief a x b.
+template <typename T>
+std::array<T, 3> cross3(const std::array<T, 3>& a, const std::array<T, 3>& b)
+{
+  return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
+          a[0] * b[1] - a[1] * b[0]};
+}
+
+/// @brief Twice the signed area of triangle (a, b, c) projected onto
+/// the coordinate plane (j, k).
+template <typename T>
+T area2(const std::array<T, 3>& a, const std::array<T, 3>& b,
+        const std::array<T, 3>& c, int j, int k)
+{
+  return (b[j] - a[j]) * (c[k] - a[k]) - (b[k] - a[k]) * (c[j] - a[j]);
+}
+
+/// @brief Normal (v1 - v0) x (v2 - v0) of triangle (v0, v1, v2).
+///
+/// Computed from the two shortest edges. Using a long edge would make
+/// the direction of the normal of a thin triangle inaccurate.
+template <typename T>
+std::array<T, 3> normal(const std::array<T, 3>& v0, const std::array<T, 3>& v1,
+                        const std::array<T, 3>& v2)
+{
+  // Edges e[m] = v[m + 1] - v[m]. Cyclic products e0 x e1 = e1 x e2 =
+  // e2 x e0 all equal the normal.
+  const std::array<std::array<T, 3>, 3> e
+      = {sub3(v1, v0), sub3(v2, v1), sub3(v0, v2)};
+  const std::array<T, 3> l
+      = {dot3(e[0], e[0]), dot3(e[1], e[1]), dot3(e[2], e[2])};
+  if (l[0] >= l[1] and l[0] >= l[2])
+    return cross3(e[1], e[2]);
+  else if (l[1] >= l[2])
+    return cross3(e[2], e[0]);
+  else
+    return cross3(e[0], e[1]);
+}
+
+/// @brief True if `a` and `b` are non-zero and of equal sign.
+template <typename T>
+bool same_sign(T a, T b)
+{
+  return (a > 0 and b > 0) or (a < 0 and b < 0);
+}
+
+/// @brief Point closest to the origin on the segment (s_i0, s_i1).
+/// @param[in] s Simplex vertices, row-major.
+/// @param[in] i0, i1 Segment vertex indices.
+/// @param[in,out] lm Barycentric coordinates; entries `i0` and `i1`
+/// are set.
+/// @return Closest point.
+template <typename T>
+std::array<T, 3> nearest_segment(const std::array<T, 12>& s, int i0, int i1,
+                                 std::array<T, 4>& lm)
+{
+  const std::array<T, 3> a = vertex(s, i0);
+  const std::array<T, 3> b = vertex(s, i1);
+  const std::array<T, 3> t = sub3(b, a);
+
+  // Origin projects to a + u t, u = -a.t / t.t. a.t is computed
+  // directly, not as a.a - a.b, to avoid cancellation.
+  const T at = dot3(a, t);
+  const T tt = dot3(t, t);
+  if (at >= 0 or tt == 0)
   {
-    // Simplex is an interval. Point may lie on the interval, or on either end.
-    // Compute lm = dot(s0, ds / |ds|)
-    std::span<const T, 3> s0(s.data(), 3);
-    std::span<const T, 3> s1(s.data() + 3, 3);
-
-    T lm = dot3(s0, s0) - dot3(s0, s1);
-    if (lm < 0.0)
-    {
-      SPDLOG_DEBUG("GJK: line point A");
-
-      coordinates[0] = 1.0;
-      coordinates[1] = 0.0;
-      return;
-    }
-    T mu = dot3(s1, s1) - dot3(s1, s0);
-    if (mu < 0.0)
-    {
-      SPDLOG_DEBUG("GJK: line point B");
-      coordinates[0] = 0.0;
-      coordinates[1] = 1.0;
-      return;
-    }
-
-    SPDLOG_DEBUG("GJK line: AB");
-    T f1 = 1.0 / (lm + mu);
-    coordinates[0] = mu * f1;
-    coordinates[1] = lm * f1;
-    return;
+    lm[i0] = 1;
+    lm[i1] = 0;
+    return a;
   }
-  else if constexpr (simplex_size == 3)
+  else if (-at >= tt)
   {
-    // Simplex is a triangle. Point may lie in one of 7 regions (outside near a
-    // vertex, outside near an edge, or on the interior)
-    std::span<const T, 3> a(s.data(), 3);
-    std::span<const T, 3> b(s.data() + 3, 3);
-    std::span<const T, 3> c(s.data() + 6, 3);
-
-    T aa = dot3(a, a);
-    T ab = dot3(a, b);
-    T ac = dot3(a, c);
-    T d1 = aa - ab;
-    T d2 = aa - ac;
-    if (d1 < 0.0 and d2 < 0.0)
-    {
-      SPDLOG_DEBUG("GJK: Point A");
-      coordinates[0] = 1.0;
-      coordinates[1] = 0.0;
-      coordinates[2] = 0.0;
-      return;
-    }
-
-    T bb = dot3(b, b);
-    T bc = dot3(b, c);
-    T d3 = bb - ab;
-    T d4 = bb - bc;
-    if (d3 < 0.0 and d4 < 0.0)
-    {
-      SPDLOG_DEBUG("GJK: Point B");
-      coordinates[0] = 0.0;
-      coordinates[1] = 1.0;
-      coordinates[2] = 0.0;
-      return;
-    }
-
-    T cc = dot3(c, c);
-    T d5 = cc - ac;
-    T d6 = cc - bc;
-    if (d5 < 0.0 and d6 < 0.0)
-    {
-      SPDLOG_DEBUG("GJK: Point C");
-      coordinates[0] = 0.0;
-      coordinates[1] = 0.0;
-      coordinates[2] = 1.0;
-      return;
-    }
-
-    T vc = d4 * d1 - d1 * d3 + d3 * d2;
-    if (vc < 0.0 and d1 > 0.0 and d3 > 0.0)
-    {
-      SPDLOG_DEBUG("GJK: edge AB");
-      T f1 = 1.0 / (d1 + d3);
-      T lm = d1 * f1;
-      T mu = d3 * f1;
-      coordinates[0] = mu;
-      coordinates[1] = lm;
-      coordinates[2] = 0.0;
-      return;
-    }
-    T vb = d1 * d5 - d5 * d2 + d2 * d6;
-    if (vb < 0.0 and d2 > 0.0 and d5 > 0.0)
-    {
-      SPDLOG_DEBUG("GJK: edge AC");
-      T f1 = 1.0 / (d2 + d5);
-      T lm = d2 * f1;
-      T mu = d5 * f1;
-      coordinates[0] = mu;
-      coordinates[1] = 0.0;
-      coordinates[2] = lm;
-      return;
-    }
-    T va = d3 * d6 - d6 * d4 + d4 * d5;
-    if (va < 0.0 and d4 > 0.0 and d6 > 0.0)
-    {
-      SPDLOG_DEBUG("GJK: edge BC");
-      T f1 = 1.0 / (d4 + d6);
-      T lm = d4 * f1;
-      T mu = d6 * f1;
-      coordinates[0] = 0.0;
-      coordinates[1] = mu;
-      coordinates[2] = lm;
-      return;
-    }
-
-    SPDLOG_DEBUG("GJK: triangle ABC");
-    T f1 = 1.0 / (va + vb + vc);
-    coordinates[0] = va * f1;
-    coordinates[1] = vb * f1;
-    coordinates[2] = vc * f1;
-    return;
-  }
-  else if constexpr (simplex_size == 4)
-  {
-    // Most complex case, where simplex is a tetrahedron, with 15 possible
-    // outcomes (4 vertices, 6 edges, 4 facets and the interior).
-    std::ranges::fill(coordinates, 0.0);
-
-    // d[i][j] = s_i.(s_i - s_j), i != j. d[i][j] > 0 means the origin
-    // lies towards s_j as seen from s_i; vertex i is closest iff
-    // d[i][j] <= 0 for all j.
-    //
-    // Each s_i.s_j, j > i, is computed once and gives both d[i][j] and
-    // d[j][i]. Row i of d is complete at the end of iteration i.
-    std::array<T, 4> sii;
-    for (int i = 0; i < 4; ++i)
-    {
-      std::span<const T, 3> si(s.begin() + i * 3, 3);
-      sii[i] = dot3(si, si);
-    }
-
-    T d[4][4];
-    std::array<bool, 4> out = {true, true, true, true};
-    for (int i = 0; i < 4; ++i)
-    {
-      std::span<const T, 3> si(s.begin() + i * 3, 3);
-      for (int j = i + 1; j < 4; ++j)
-      {
-        std::span<const T, 3> sj(s.begin() + j * 3, 3);
-        T sij = dot3(si, sj);
-        d[i][j] = sii[i] - sij;
-        d[j][i] = sii[j] - sij;
-        SPDLOG_DEBUG("d[{}][{}] = {}, d[{}][{}] = {}", i, j,
-                     static_cast<double>(d[i][j]), j, i,
-                     static_cast<double>(d[j][i]));
-        if (d[i][j] > 0.0)
-          out[i] = false;
-        if (d[j][i] > 0.0)
-          out[j] = false;
-      }
-
-      if (out[i])
-      {
-        // Return if a vertex is closest
-        coordinates[i] = 1.0;
-        return;
-      }
-    }
-
-    SPDLOG_DEBUG("Check for edges");
-
-    // Check if an edge is closest
-    T v[6][2] = {{0.0}};
-    int edges[6][2] = {{2, 3}, {1, 3}, {1, 2}, {0, 3}, {0, 2}, {0, 1}};
-    for (int i = 0; i < 6; ++i)
-    {
-      // Four vertices of the tetrahedron, j0 and j1 at the ends of the current
-      // edge and j2  and j3 on the opposing edge.
-      int j0 = edges[i][0];
-      int j1 = edges[i][1];
-      int j2 = edges[5 - i][0];
-      int j3 = edges[5 - i][1];
-      v[i][0] = d[j1][j2] * d[j0][j1] - d[j0][j1] * d[j1][j0]
-                + d[j1][j0] * d[j0][j2];
-      v[i][1] = d[j1][j3] * d[j0][j1] - d[j0][j1] * d[j1][j0]
-                + d[j1][j0] * d[j0][j3];
-
-      SPDLOG_DEBUG("v[{}] = {},{}", i, (double)v[i][0], (double)v[i][1]);
-      if (v[i][0] <= 0.0 and v[i][1] <= 0.0 and d[j0][j1] >= 0.0
-          and d[j1][j0] >= 0.0)
-      {
-        // On an edge
-        T f1 = 1.0 / (d[j0][j1] + d[j1][j0]);
-        coordinates[j0] = f1 * d[j1][j0];
-        coordinates[j1] = f1 * d[j0][j1];
-        return;
-      }
-    }
-
-    // Now check the facets of a tetrahedron
-    std::array<T, 4> w = det4(s);
-    T wsum = w[0] + w[1] + w[2] + w[3];
-    if (wsum < 0.0)
-    {
-      w[0] = -w[0];
-      w[1] = -w[1];
-      w[2] = -w[2];
-      w[3] = -w[3];
-      wsum = -wsum;
-    }
-
-    if (w[0] < 0.0 and v[2][0] > 0.0 and v[4][0] > 0.0 and v[5][0] > 0.0)
-    {
-      T f1 = 1.0 / (v[2][0] + v[4][0] + v[5][0]);
-      coordinates[0] = v[2][0] * f1;
-      coordinates[1] = v[4][0] * f1;
-      coordinates[2] = v[5][0] * f1;
-      coordinates[3] = 0.0;
-      return;
-    }
-
-    if (w[1] < 0.0 and v[1][0] > 0.0 and v[3][0] > 0.0 and v[5][1] > 0.0)
-    {
-      T f1 = 1.0 / (v[1][0] + v[3][0] + v[5][1]);
-      coordinates[0] = v[1][0] * f1;
-      coordinates[1] = v[3][0] * f1;
-      coordinates[2] = 0.0;
-      coordinates[3] = v[5][1] * f1;
-      return;
-    }
-
-    if (w[2] < 0.0 and v[0][0] > 0.0 and v[3][1] > 0 and v[4][1] > 0.0)
-    {
-      T f1 = 1.0 / (v[0][0] + v[3][1] + v[4][1]);
-      coordinates[0] = v[0][0] * f1;
-      coordinates[1] = 0.0;
-      coordinates[2] = v[3][1] * f1;
-      coordinates[3] = v[4][1] * f1;
-      return;
-    }
-
-    if (w[3] < 0.0 and v[0][1] > 0.0 and v[1][1] > 0.0 and v[2][1] > 0.0)
-    {
-      T f1 = 1.0 / (v[0][1] + v[1][1] + v[2][1]);
-      coordinates[0] = 0.0;
-      coordinates[1] = v[0][1] * f1;
-      coordinates[2] = v[1][1] * f1;
-      coordinates[3] = v[2][1] * f1;
-      return;
-    }
-
-    // Point lies in interior of tetrahedron with these barycentric coordinates
-    coordinates[0] = w[3] / wsum;
-    coordinates[1] = w[2] / wsum;
-    coordinates[2] = w[1] / wsum;
-    coordinates[3] = w[0] / wsum;
-    return;
+    lm[i0] = 0;
+    lm[i1] = 1;
+    return b;
   }
   else
   {
-    // Evaluated at compile-time instead of runtime!
-    static_assert(simplex_size >= 2 && simplex_size <= 4,
-                  "Number of rows defining simplex not supported.");
+    const T u = -at / tt;
+    lm[i0] = 1 - u;
+    lm[i1] = u;
+    return {a[0] + u * t[0], a[1] + u * t[1], a[2] + u * t[2]};
   }
+}
+
+/// @brief Point closest to the origin on the triangle (s_i0, s_i1,
+/// s_i2).
+///
+/// Signed-area test on the projection of the origin onto the triangle
+/// plane, in the coordinate plane where the triangle's projected area is
+/// largest.
+///
+/// @param[in] s Simplex vertices, row-major.
+/// @param[in] i0, i1, i2 Triangle vertex indices.
+/// @param[in,out] lm Barycentric coordinates; entries `i0`, `i1` and
+/// `i2` are set.
+/// @return Closest point.
+template <typename T>
+std::array<T, 3> nearest_triangle(const std::array<T, 12>& s, int i0, int i1,
+                                  int i2, std::array<T, 4>& lm)
+{
+  const std::array<int, 3> id = {i0, i1, i2};
+  const std::array<std::array<T, 3>, 3> v
+      = {vertex(s, i0), vertex(s, i1), vertex(s, i2)};
+  const std::array<T, 3> n = normal(v[0], v[1], v[2]);
+  const T nn = dot3(n, n);
+
+  // Edges to test if the origin does not project into the interior.
+  // Only an edge opposite a vertex whose signed area disagrees with the
+  // triangle's can be closest.
+  std::array<bool, 3> test_edge = {true, true, true};
+  if (nn > 0)
+  {
+    // Projection of the origin onto the triangle plane. Computed along
+    // n rather than as sum_i lm_i v_i: its direction is then accurate
+    // when |p| is small compared to |v_i|.
+    const T f = dot3(v[0], n) / nn;
+    const std::array<T, 3> p = {f * n[0], f * n[1], f * n[2]};
+
+    // Drop the axis i of largest |n|. (j, k) is cyclic, so the
+    // projected area has the sign of n[i].
+    int i = 0;
+    if (std::abs(n[1]) > std::abs(n[i]))
+      i = 1;
+    if (std::abs(n[2]) > std::abs(n[i]))
+      i = 2;
+    const int j = (i + 1) % 3;
+    const int k = (i + 2) % 3;
+
+    const T mu = area2(v[0], v[1], v[2], j, k);
+    const std::array<T, 3> c
+        = {area2(p, v[1], v[2], j, k), area2(v[0], p, v[2], j, k),
+           area2(v[0], v[1], p, j, k)};
+    if (same_sign(mu, c[0]) and same_sign(mu, c[1]) and same_sign(mu, c[2]))
+    {
+      for (int m = 0; m < 3; ++m)
+        lm[id[m]] = c[m] / mu;
+      return p;
+    }
+
+    for (int m = 0; m < 3; ++m)
+      test_edge[m] = !same_sign(mu, c[m]);
+  }
+
+  T d2 = std::numeric_limits<T>::max();
+  std::array<T, 3> x;
+  for (int m = 0; m < 3; ++m)
+  {
+    if (test_edge[m])
+    {
+      std::array<T, 4> l = lm;
+      l[id[m]] = 0;
+      const std::array<T, 3> x_edge
+          = nearest_segment(s, id[(m + 1) % 3], id[(m + 2) % 3], l);
+      if (T d2_edge = dot3(x_edge, x_edge); d2_edge < d2)
+      {
+        d2 = d2_edge;
+        x = x_edge;
+        for (int r : id)
+          lm[r] = l[r];
+      }
+    }
+  }
+
+  return x;
+}
+
+/// @brief Point closest to the origin in the tetrahedron `s`.
+///
+/// Signed-volume test with volumes computed from edge vectors. If the
+/// origin is outside, only faces opposite a vertex whose signed volume
+/// disagrees with the tetrahedron's can be closest.
+///
+/// @param[in] s Tetrahedron vertices, row-major.
+/// @param[out] lm Barycentric coordinates.
+/// @return Closest point.
+template <typename T>
+std::array<T, 3> nearest_tetrahedron(const std::array<T, 12>& s,
+                                     std::array<T, 4>& lm)
+{
+  const std::array<T, 3> a = vertex(s, 0);
+  const std::array<T, 3> b = vertex(s, 1);
+  const std::array<T, 3> ba = sub3(b, a);
+  const std::array<T, 3> ca = sub3(vertex(s, 2), a);
+  const std::array<T, 3> da = sub3(vertex(s, 3), a);
+  const std::array<T, 3> ma = {-a[0], -a[1], -a[2]};
+
+  // c[m]: signed volume with vertex m replaced by the origin. The c[m]
+  // sum to mu.
+  const T mu = dot3(ba, cross3(ca, da));
+  const std::array<T, 4> c
+      = {dot3(b, cross3(vertex(s, 2), vertex(s, 3))), dot3(ma, cross3(ca, da)),
+         dot3(ba, cross3(ma, da)), dot3(ba, cross3(ca, ma))};
+  if (same_sign(mu, c[0]) and same_sign(mu, c[1]) and same_sign(mu, c[2])
+      and same_sign(mu, c[3]))
+  {
+    for (int m = 0; m < 4; ++m)
+      lm[m] = c[m] / mu;
+    return {0, 0, 0};
+  }
+
+  // Test faces; a degenerate tetrahedron (mu = 0) tests all four
+  constexpr int faces[4][3] = {{1, 2, 3}, {0, 2, 3}, {0, 1, 3}, {0, 1, 2}};
+  T d2 = std::numeric_limits<T>::max();
+  std::array<T, 3> x;
+  for (int m = 0; m < 4; ++m)
+  {
+    if (mu == 0 or !same_sign(mu, c[m]))
+    {
+      std::array<T, 4> l = {0, 0, 0, 0};
+      const std::array<T, 3> x_face
+          = nearest_triangle(s, faces[m][0], faces[m][1], faces[m][2], l);
+      if (T d2_face = dot3(x_face, x_face); d2_face < d2)
+      {
+        d2 = d2_face;
+        x = x_face;
+        lm = l;
+      }
+    }
+  }
+
+  return x;
+}
+
+/// @brief Point in simplex `s` closest to the origin.
+///
+/// Signed-volume distance sub-algorithm of Montanari, Petrinic and
+/// Barbieri, ACM Trans. Graph. 36(3), 2017,
+/// https://doi.org/10.1145/3083724. Unlike Johnson's sub-algorithm it
+/// does not use Gram determinants, which lose all accuracy for
+/// high-aspect-ratio simplices.
+///
+/// @tparam T Scalar type of the coordinates.
+/// @tparam simplex_size Number of points in the simplex (2, 3 or 4).
+/// @param[in] s Simplex vertices in 3D, row-major.
+/// @param[out] coordinates Barycentric coordinates of the closest point.
+/// Vertices not needed to express it have coordinate exactly zero.
+/// @return Closest point.
+template <typename T, std::size_t simplex_size>
+std::array<T, 3> nearest_simplex(const std::array<T, 12>& s,
+                                 std::array<T, 4>& coordinates)
+{
+  static_assert(simplex_size >= 2 and simplex_size <= 4,
+                "Simplex must have 2, 3 or 4 points.");
+  std::ranges::fill(coordinates, T(0));
+  if constexpr (simplex_size == 2)
+    return nearest_segment(s, 0, 1, coordinates);
+  else if constexpr (simplex_size == 3)
+    return nearest_triangle(s, 0, 1, 2, coordinates);
+  else
+    return nearest_tetrahedron(s, coordinates);
 }
 
 /// @brief 'support' function, finds point p in bd which maximises p.v
@@ -393,41 +358,34 @@ concept FloatingPointRange
 /// updates). The iterate of the last update is also checked for
 /// convergence. Must be >= 1. Not checked in release builds, since this
 /// function is called in hot loops.
-/// @tparam U Scalar type for internal geometric computations. `U = T`
-/// computes in the input precision. A higher-precision type (e.g.
-/// `long double` or
-/// `boost::multiprecision::cpp_bin_float_double_extended`) improves
-/// robustness for nearly touching or badly scaled bodies at extra cost.
 /// @return Shortest vector between the bodies, and `true` if GJK
 /// converged within `max_iterations`. If not converged, the vector is
 /// the last iterate, whose norm is an upper bound on the distance; a
-/// retry with a higher-precision `U` or more iterations may converge.
+/// retry with more iterations may converge.
 /// @tparam P Contiguous range of floating point values, e.g.
 /// `std::vector<T>`, `std::array<T, N>` or `std::span<const T, N>`.
 /// @tparam Q Contiguous range with the same value type as `P`.
-template <typename U, FloatingPointRange P, FloatingPointRange Q>
+/// @note Computes in the input precision, or in `double` if the input
+/// is less precise. Results are accurate to the rounding level of the
+/// input coordinates, including for high-aspect-ratio bodies.
+template <FloatingPointRange P, FloatingPointRange Q>
   requires std::same_as<std::ranges::range_value_t<P>,
                         std::ranges::range_value_t<Q>>
 std::pair<std::array<std::ranges::range_value_t<P>, 3>, bool>
 compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
 {
   using T = std::ranges::range_value_t<P>;
+  using U = impl_gjk::scalar_t<T>;
   assert(std::ranges::size(p0) % 3 == 0);
   assert(std::ranges::size(q0) % 3 == 0);
   assert(max_iterations > 0);
 
-  // std::abs/std::sqrt for built-in types, otherwise found by ADL
-  using std::abs;
-  using std::sqrt;
-
-  // Relative tolerance at the rounding level of the input type T, or of
-  // U if coarser: a more precise U cannot resolve geometry below the
-  // rounding of the input coordinates, and iterating into it creates
-  // degenerate simplices. Tolerances are relative to |x_k| or to the
-  // coordinate magnitude s_max.
-  const U eps = 10
-                * std::max(static_cast<U>(std::numeric_limits<T>::epsilon()),
-                           std::numeric_limits<U>::epsilon());
+  // Relative tolerance at the rounding level of the input type T. A
+  // more precise U cannot resolve geometry below the rounding of the
+  // input coordinates, and iterating into it creates degenerate
+  // simplices. Tolerances are relative to |x_k| or to the coordinate
+  // magnitude s_max.
+  const U eps = 10 * static_cast<U>(std::numeric_limits<T>::epsilon());
 
   // Initialize distance vector x_k
   std::array<U, 3> x_k = {static_cast<U>(p0[0]) - static_cast<U>(q0[0]),
@@ -436,7 +394,7 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
 
   // Largest coordinate magnitude of the support points (Minkowski
   // difference) found so far
-  U s_max = std::max({abs(x_k[0]), abs(x_k[1]), abs(x_k[2])});
+  U s_max = std::max({std::abs(x_k[0]), std::abs(x_k[1]), std::abs(x_k[2])});
   // Initialize simplex
   std::array<U, 12> s = {0}; // Max simplex is a tetrahedron
   s[0] = x_k[0];
@@ -454,7 +412,7 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
     // Compute the norm of current iterate to normalize support search
     // in original precision
     const U x_norm2 = impl_gjk::dot3(x_k, x_k);
-    const U x_norm = sqrt(x_norm2);
+    const U x_norm = std::sqrt(x_norm2);
     std::array<U, 3> x_k_normalized = x_k;
     if (x_norm > 0)
     {
@@ -492,7 +450,8 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
       break;
     }
 
-    s_max = std::max({s_max, abs(s_k[0]), abs(s_k[1]), abs(s_k[2])});
+    s_max = std::max(
+        {s_max, std::abs(s_k[0]), std::abs(s_k[1]), std::abs(s_k[2])});
 
     // 1st exit condition: (x_k - s_k).x_k = 0, to the rounding level of
     // (x_k - s_k).x_k
@@ -515,47 +474,43 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
     std::ranges::copy(s_k, s.begin() + 3 * simplex_size);
     ++simplex_size;
 
-    // Find nearest subset of simplex
+    // Find nearest point x_k in the simplex and the subset of the simplex
+    // that supports it
     switch (simplex_size)
     {
     case 2:
-      impl_gjk::nearest_simplex<U, 2>(s, lmn);
+      x_k = impl_gjk::nearest_simplex<U, 2>(s, lmn);
       break;
     case 3:
-      impl_gjk::nearest_simplex<U, 3>(s, lmn);
+      x_k = impl_gjk::nearest_simplex<U, 3>(s, lmn);
       break;
     case 4:
-      impl_gjk::nearest_simplex<U, 4>(s, lmn);
+      x_k = impl_gjk::nearest_simplex<U, 4>(s, lmn);
       break;
     default:
       throw std::runtime_error("Invalid simplex size");
     }
 
-    // Recompute x_k and keep points with non-zero values in lmn
+    // Keep points with non-zero values in lmn
     std::size_t j = 0;
-    x_k = {0.0, 0.0, 0.0};
     for (std::size_t i = 0; i < simplex_size; ++i)
     {
-      std::span<const U> sc(std::next(s.begin(), 3 * i), 3);
       if (lmn[i] > 0.0)
       {
-        x_k[0] += lmn[i] * sc[0];
-        x_k[1] += lmn[i] * sc[1];
-        x_k[2] += lmn[i] * sc[2];
         if (i > j)
-          std::ranges::copy(sc, std::next(s.begin(), 3 * j));
+        {
+          std::copy_n(std::next(s.begin(), 3 * i), 3,
+                      std::next(s.begin(), 3 * j));
+        }
         ++j;
       }
     }
     simplex_size = j;
 
     // Origin is in the interior of a tetrahedron: bodies intersect and
-    // the distance is exactly zero. Exit here, since rounding can leave
-    // |x_k| above the tolerance of the 3rd exit condition and the
-    // simplex cannot grow further.
+    // x_k = 0. The simplex cannot grow further.
     if (simplex_size == 4)
     {
-      x_k = {0.0, 0.0, 0.0};
       converged = true;
       break;
     }
@@ -596,8 +551,6 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
 /// @param[in] max_iterations Maximum number of GJK iterations per body.
 /// Must be >= 1.
 ///
-/// @tparam U Scalar type for internal geometric computations, see
-/// compute_distance_gjk.
 /// @tparam B Random access range of bodies, each a contiguous range of
 /// floating point values, e.g. `std::vector<std::span<const T>>` or
 /// `std::vector<std::vector<T>>`.
@@ -605,7 +558,7 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
 /// @return For each body in `p_j`, the shortest distance vector to body
 /// 2 (`shape=(num_bodies, 3)`, row-major), and a flag per body that is
 /// 1 if GJK converged and 0 otherwise (see compute_distance_gjk).
-template <typename U, std::ranges::random_access_range B, FloatingPointRange Q>
+template <std::ranges::random_access_range B, FloatingPointRange Q>
   requires std::ranges::sized_range<B>
            and FloatingPointRange<std::ranges::range_value_t<B>>
            and std::same_as<
@@ -632,7 +585,7 @@ compute_distances_gjk(const B& bodies, const Q& q, int num_threads,
         for (std::int64_t i = c0; i < c1; ++i)
         {
           auto [dist, conv]
-              = compute_distance_gjk<U>(bodies[i], q, max_iterations);
+              = compute_distance_gjk(bodies[i], q, max_iterations);
           std::ranges::copy(dist, std::next(results.begin(), 3 * i));
           converged[i] = conv;
         }

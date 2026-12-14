@@ -96,7 +96,7 @@ std::vector<T> shortest_vector(const mesh::Mesh<T>& mesh, int dim,
           nodes[3 * i + j] = geom_dofs[pos + j];
       }
 
-      auto [d, converged] = compute_distance_gjk<T>(
+      auto [d, converged] = compute_distance_gjk(
           points.subspan(3 * e, 3),
           std::span<const T>(nodes).first(3 * dofs.size()));
       if (!converged)
@@ -141,7 +141,7 @@ std::vector<T> shortest_vector(const mesh::Mesh<T>& mesh, int dim,
           nodes[3 * i + j] = geom_dofs[pos + j];
       }
 
-      auto [d, converged] = compute_distance_gjk<T>(
+      auto [d, converged] = compute_distance_gjk(
           points.subspan(3 * e, 3),
           std::span<const T>(nodes).first(3 * entity_dofs.size()));
       if (!converged)
@@ -353,7 +353,7 @@ T squared_distance_entity(const mesh::Mesh<T>& mesh, int dim,
     num_nodes = entity_dofs.size();
   }
 
-  auto [d, converged] = compute_distance_gjk<T>(
+  auto [d, converged] = compute_distance_gjk(
       point, std::span<const T>(scratch.nodes).first(3 * num_nodes));
   if (!converged)
   {
@@ -658,11 +658,8 @@ compute_collisions(const BoundingBoxTree<T>& tree, std::span<const T> points)
 /// used. Callers invoking this function once per point in a loop should
 /// hoist a single buffer outside the loop and pass it here to avoid a
 /// per-call allocation. Its contents on return are unspecified.
-/// @tparam U Scalar type for internal GJK computations, see
-/// compute_distance_gjk. `U = T` computes in the mesh precision.
-/// @tparam T Mesh geometry floating point type.
 /// @return Local cell index, -1 if not found.
-template <typename U, std::floating_point T>
+template <std::floating_point T>
 std::int32_t
 compute_first_colliding_cell(const mesh::Mesh<T>& mesh,
                              std::span<const std::int32_t> cells,
@@ -688,8 +685,7 @@ compute_first_colliding_cell(const mesh::Mesh<T>& mesh,
                   std::next(cell_dofs.begin(), 3 * i));
     }
 
-    auto [shortest_vector, converged]
-        = compute_distance_gjk<U>(point, cell_dofs);
+    auto [shortest_vector, converged] = compute_distance_gjk(point, cell_dofs);
     T d2 = std::reduce(shortest_vector.begin(), shortest_vector.end(), T(0),
                        [](auto d, auto e) { return d + e * e; });
     // A non-converged estimate is an upper bound on the distance, so
@@ -1001,11 +997,10 @@ determine_point_ownership(const mesh::Mesh<T>& mesh,
   for (std::size_t p = 0; p < received_points.size(); p += 3)
   {
     // Find first colliding cell among the cells with colliding bounding boxes
-    const std::int32_t colliding_cell
-        = geometry::compute_first_colliding_cell<T>(
-            mesh, candidate_collisions.links(p / 3),
-            std::span<const T, 3>(std::next(received_points.begin(), p), 3),
-            collision_tol * collision_tol, coordinate_dofs);
+    const std::int32_t colliding_cell = geometry::compute_first_colliding_cell(
+        mesh, candidate_collisions.links(p / 3),
+        std::span<const T, 3>(std::next(received_points.begin(), p), 3),
+        collision_tol * collision_tol, coordinate_dofs);
     // If a collding cell is found, store the rank of the current process
     // which will be sent back to the owner of the point
     cell_indicator[p / 3] = (colliding_cell >= 0) ? rank : -1;
@@ -1094,7 +1089,7 @@ determine_point_ownership(const mesh::Mesh<T>& mesh,
             for (std::size_t k = 0; k < 3; ++k)
               coordinate_dofs[3 * j + k] = geom_dofs[pos + k];
           }
-          const auto [d, converged] = compute_distance_gjk<T>(
+          const auto [d, converged] = compute_distance_gjk(
               point,
               std::span<const T>(coordinate_dofs.data(), 3 * dofs.size()));
           if (!converged)
