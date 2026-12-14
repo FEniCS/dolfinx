@@ -77,6 +77,8 @@ Time-dependent and nonlinear problems
 
 * :doc:`demos/demo_cahn-hilliard` -- solve the time-dependent, nonlinear
   Cahn-Hilliard equation with a Newton solver.
+* :doc:`demos/demo_cahn-hilliard-block` -- solve the same equation with
+  a Schur complement block preconditioner, driving PETSc's ``SNES`` directly.
 * :doc:`demos/demo_snap-through` -- trace the snap-through buckling of a
   hyperelastic arch past a limit point, using PETSc's ``SNESNEWTONAL``
   arc-length continuation solver.
@@ -99,6 +101,10 @@ Linear solvers, preconditioners and matrix-free methods
 * :doc:`demos/demo_mixed-poisson` -- see *Mixed and hybridised
   formulations*: a block-preconditioned solver, including a Hypre AMS
   preconditioner for :math:`H(\mathrm{div})`.
+* :doc:`demos/demo_cahn-hilliard-block` -- see *Time-dependent and
+  nonlinear problems*: a Schur complement block preconditioner for the
+  Cahn-Hilliard equation, with a user-supplied PETSc Python
+  preconditioner.
 * :doc:`demos/demo_dd-solvers` -- solve the Poisson, linearised
   elasticity and curl-curl equations with BDDC and PCHPDDM domain
   decomposition preconditioners, using PETSc's unassembled ``MATIS``
@@ -110,6 +116,11 @@ Linear solvers, preconditioners and matrix-free methods
 * :doc:`demos/demo_types` -- solve the Poisson equation using different
   scalar types (single/double precision, real/complex) and SciPy sparse
   solvers.
+* :doc:`demos/demo_helmholtz_schwarz` -- see *Acoustics and wave
+  scattering*: precondition the Helmholtz equation with a two-level
+  overlapping Schwarz method that runs in parallel, using impedance
+  transmission between subdomains and a Dirichlet-to-Neumann coarse
+  space (with real PETSc scalars it runs on one process only).
 
 
 Custom and advanced finite elements
@@ -149,6 +160,9 @@ Acoustics and wave scattering
   sound scattered by rigid obstacles, with a complex-valued formulation
   and an approximate radiation condition on the truncated domain, and
   verify it against a series solution (requires Gmsh).
+* :doc:`demos/demo_helmholtz_schwarz` -- solve the same scattering
+  problem with GMRES and a two-level overlapping Schwarz preconditioner,
+  in parallel (requires Gmsh and a graph partitioner).
 
 
 Structural mechanics
@@ -227,6 +241,7 @@ PETSc scalars.
    :caption: Time-dependent and nonlinear problems
 
    demos/demo_cahn-hilliard.md
+   demos/demo_cahn-hilliard-block.md
    demos/demo_snap-through.md
 
 .. toctree::
@@ -266,6 +281,7 @@ PETSc scalars.
    :caption: Acoustics and wave scattering
 
    demos/demo_helmholtz.md
+   demos/demo_helmholtz_schwarz.md
 
 .. toctree::
    :hidden:

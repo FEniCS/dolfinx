@@ -15,9 +15,9 @@
 #include <boost/unordered/unordered_flat_map.hpp>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
-#include <dolfinx/common/local_range.h>
 #include <dolfinx/common/log.h>
 #include <dolfinx/common/sort.h>
+#include <dolfinx/common/threading.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <dolfinx/graph/partition.h>
 #include <format>
@@ -28,7 +28,6 @@
 #include <set>
 #include <span>
 #include <stdexcept>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -791,17 +790,13 @@ std::vector<std::int32_t> convert_to_local_indexing(
   };
 
   std::vector<std::int32_t> data(g.size());
-  assert(num_threads > 0);
-  std::vector<std::jthread> threads;
-  for (int i = 1; i < num_threads; ++i)
-  {
-    auto [c0, c1] = common::local_range(i, g.size(), num_threads);
-    threads.emplace_back(transform, std::span(data.data() + c0, c1 - c0),
-                         g.subspan(c0, c1 - c0), global_to_local);
-  }
-  auto [c0, c1] = common::local_range(0, g.size(), num_threads);
-  transform(std::span(data.data() + c0, c1 - c0), g.subspan(c0, c1 - c0),
-            global_to_local);
+  common::for_each_range(
+      g.size(), num_threads,
+      [&transform, &data, &global_to_local, g](std::int64_t c0, std::int64_t c1)
+      {
+        transform(std::span(data.data() + c0, c1 - c0), g.subspan(c0, c1 - c0),
+                  global_to_local);
+      });
 
   return data;
 }
