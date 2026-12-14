@@ -101,6 +101,7 @@ add_executable(
   common/move_semantics.cpp
   common/mpi.cpp
   common/sort.cpp
+  common/threading.cpp
   fem/assembly_kernels.cpp
   fem/form.cpp
   fem/functionspace.cpp

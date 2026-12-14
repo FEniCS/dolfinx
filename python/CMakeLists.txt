@@ -61,7 +61,7 @@ if("HAS_SUPERLU_DIST" IN_LIST _dolfinx_defs)
   # SuperLU_DIST Python interface requires the superlu_defs.h header for int_t.
   dolfinx_prepend_pkgconfig_path(PETSC_DIR)
   list(APPEND CMAKE_MODULE_PATH "${DOLFINX_DIR}")
-  find_package(SuperLU_DIST 9.3.2 REQUIRED MODULE)
+  find_package(SuperLU_DIST 9.4.0 REQUIRED MODULE)
   list(POP_BACK CMAKE_MODULE_PATH)
 endif()
 

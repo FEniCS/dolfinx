@@ -11,7 +11,7 @@
 #include "FunctionSpace.h"
 #include "interpolate.h"
 #include <algorithm>
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <concepts>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/types.h>
