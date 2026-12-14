@@ -384,15 +384,16 @@ int support(std::span<const T> bd, const std::array<T, 3>& v)
 /// @param[in] max_iterations Maximum number of GJK iterations. Must be
 /// >= 1.
 /// @tparam T Floating point type
-/// @tparam U Scalar type for internal geometric computations. Defaults
-/// to `T`. A higher-precision type (e.g. `long double` or
+/// @tparam U Scalar type for internal geometric computations. `U = T`
+/// computes in the input precision. A higher-precision type (e.g.
+/// `long double` or
 /// `boost::multiprecision::cpp_bin_float_double_extended`) improves
 /// robustness for nearly touching or badly scaled bodies at extra cost.
 /// @return Shortest vector between the bodies, and `true` if GJK
 /// converged within `max_iterations`. If not converged, the vector is
 /// the last iterate, whose norm is an upper bound on the distance; a
 /// retry with a higher-precision `U` or more iterations may converge.
-template <std::floating_point T, typename U = T>
+template <std::floating_point T, typename U>
 std::pair<std::array<T, 3>, bool> compute_distance_gjk(std::span<const T> p0,
                                                        std::span<const T> q0,
                                                        int max_iterations = 15)
@@ -554,7 +555,7 @@ std::pair<std::array<T, 3>, bool> compute_distance_gjk(std::span<const T> p0,
 /// @return For each body in `p_j`, the shortest distance vector to body
 /// 2 (`shape=(num_bodies, 3)`, row-major), and a flag per body that is
 /// 1 if GJK converged and 0 otherwise (see compute_distance_gjk).
-template <std::floating_point T, typename U = T>
+template <std::floating_point T, typename U>
 std::pair<std::vector<T>, std::vector<std::uint8_t>>
 compute_distances_gjk(const std::vector<std::span<const T>>& bodies,
                       std::span<const T> q, int num_threads,

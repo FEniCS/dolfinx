@@ -227,8 +227,8 @@ void declare_bbtree(nb::module_& m, std::string_view type)
             = extended_precision
                   ? dolfinx::geometry::compute_distance_gjk<
                         T, extended_precision_t<T>>(_p, _q, max_iterations)
-                  : dolfinx::geometry::compute_distance_gjk<T>(_p, _q,
-                                                               max_iterations);
+                  : dolfinx::geometry::compute_distance_gjk<T, T>(
+                        _p, _q, max_iterations);
         return nb::make_tuple(
             nb::ndarray<T, nb::numpy>(d.data(), {d.size()}).cast(), converged);
       },
@@ -261,7 +261,7 @@ void declare_bbtree(nb::module_& m, std::string_view type)
                   ? dolfinx::geometry::compute_distances_gjk<
                         T, extended_precision_t<T>>(_bodies, _q, num_threads,
                                                     max_iterations)
-                  : dolfinx::geometry::compute_distances_gjk<T>(
+                  : dolfinx::geometry::compute_distances_gjk<T, T>(
                         _bodies, _q, num_threads, max_iterations);
         std::size_t num_bodies = converged.size();
         return nb::make_tuple(
