@@ -214,6 +214,8 @@ void declare_bbtree(nb::module_& m, std::string_view type)
           throw std::invalid_argument("max_iterations must be >= 1.");
         std::size_t p_s0 = num_points_3d(p, "p");
         std::size_t q_s0 = num_points_3d(q, "q");
+        if (p_s0 == 0 or q_s0 == 0)
+          throw std::invalid_argument("p and q must each have a point.");
         std::span<const T> _p(p.data(), 3 * p_s0), _q(q.data(), 3 * q_s0);
         auto [d, converged]
             = dolfinx::geometry::compute_distance_gjk(_p, _q, max_iterations);
@@ -230,6 +232,8 @@ void declare_bbtree(nb::module_& m, std::string_view type)
          int max_iterations)
       {
         std::size_t q_s0 = num_points_3d(q, "q");
+        if (q_s0 == 0)
+          throw std::invalid_argument("q must have a point.");
         std::span<const T> _q(q.data(), 3 * q_s0);
 
         std::vector<std::span<const T>> _bodies;
@@ -240,6 +244,8 @@ void declare_bbtree(nb::module_& m, std::string_view type)
             [](auto& body)
             {
               std::size_t body_s0 = num_points_3d(body, "body");
+              if (body_s0 == 0)
+                throw std::invalid_argument("Each body must have a point.");
               return std::span<const T>(body.data(), 3 * body_s0);
             });
 

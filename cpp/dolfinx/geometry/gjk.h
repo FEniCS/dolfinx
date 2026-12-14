@@ -93,15 +93,6 @@ std::array<T, 3> normal(const std::array<T, 3>& v0, const std::array<T, 3>& v1,
     return math::cross(e[0], e[1]);
 }
 
-/// @brief a * b - c * d, accurate to rounding (Kahan's algorithm).
-template <typename T>
-T diff_of_products(T a, T b, T c, T d)
-{
-  using std::fma;
-  const T w = c * d;
-  return fma(a, b, -w) + fma(-c, d, w);
-}
-
 /// @brief True if `a` and `b` are non-zero and of equal sign.
 template <typename T>
 bool same_sign(T a, T b)
@@ -148,9 +139,10 @@ std::array<T, 3> nearest_segment(const std::array<T, 12>& s, int i0, int i1,
     // x = t x (a x t) / t.t. Computing a + u t, or a x t by plain
     // products, cancels when |x| << |a|, and the inaccurate direction
     // of x can stall GJK on thin cells.
-    const std::array<T, 3> c = {diff_of_products(a[1], t[2], a[2], t[1]),
-                                diff_of_products(a[2], t[0], a[0], t[2]),
-                                diff_of_products(a[0], t[1], a[1], t[0])};
+    const std::array<T, 3> c
+        = {math::difference_of_products(a[1], a[2], t[1], t[2]),
+           math::difference_of_products(a[2], a[0], t[2], t[0]),
+           math::difference_of_products(a[0], a[1], t[0], t[1])};
     return {(t[1] * c[2] - t[2] * c[1]) / tt, (t[2] * c[0] - t[0] * c[2]) / tt,
             (t[0] * c[1] - t[1] * c[0]) / tt};
   }
@@ -349,7 +341,12 @@ int support(const R& bd, const std::array<std::ranges::range_value_t<R>, 3>& v)
 }
 } // namespace impl_gjk
 
-/// Sized contiguous range of floating point values.
+/// @brief Sized contiguous range of floating point values.
+///
+/// GJK functions take these rather than `std::span` so that the value
+/// type is deduced from the arguments: a `std::span<const T>` parameter
+/// does not accept a `std::vector` or `std::array` without an explicit
+/// `<T>`.
 template <typename R>
 concept FloatingPointRange
     = std::ranges::contiguous_range<R> and std::ranges::sized_range<R>
@@ -386,8 +383,8 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
 {
   using T = std::ranges::range_value_t<P>;
   using U = impl_gjk::scalar_t<T>;
-  assert(std::ranges::size(p0) % 3 == 0);
-  assert(std::ranges::size(q0) % 3 == 0);
+  assert(std::ranges::size(p0) > 0 and std::ranges::size(p0) % 3 == 0);
+  assert(std::ranges::size(q0) > 0 and std::ranges::size(q0) % 3 == 0);
   assert(max_iterations > 0);
 
   // Relative tolerance at the rounding level of the input type T, also
@@ -508,8 +505,8 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
       {
         if (i > j)
         {
-          std::copy_n(std::next(s.begin(), 3 * i), 3,
-                      std::next(s.begin(), 3 * j));
+          std::ranges::copy_n(std::next(s.begin(), 3 * i), 3,
+                              std::next(s.begin(), 3 * j));
         }
         ++j;
       }
@@ -582,8 +579,6 @@ compute_distances_gjk(const B& bodies, const Q& q, int num_threads,
 {
   using T = std::ranges::range_value_t<Q>;
   const std::size_t num_bodies = std::ranges::size(bodies);
-  if (num_threads <= 0)
-    throw std::invalid_argument("num_threads must be >= 1.");
   if (max_iterations <= 0)
     throw std::invalid_argument("max_iterations must be >= 1.");
 
