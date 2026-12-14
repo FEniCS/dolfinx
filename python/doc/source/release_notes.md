@@ -16,7 +16,8 @@ Wells](https://github.com/garth-wells)
 [Test PyPI](https://test.pypi.org) now carries development binary wheels of
 `fenics-dolfinx` for CPython 3.12 and later on Linux, macOS and Windows. The
 wheels include SuperLU_DIST for sparse direct solves and are built without
-PETSc. Follow the platform-specific instructions to install a compatible MPI
+PETSc. The macOS wheel for the 0.12.0 release targets Apple silicon.
+Follow the platform-specific instructions to install a compatible MPI
 runtime alongside the wheel. [Per-platform pip
 commands](https://github.com/FEniCS/dolfinx/blob/f867adaac6/README.md#pip-beta),
 [wheels on Test PyPI](https://test.pypi.org/project/fenics-dolfinx/),
