@@ -136,10 +136,9 @@ struct IdentityPartitionerPlaceholder
 /// relationships can be used to create MeshTags on the refined mesh
 /// from MeshTags on the parent mesh.
 ///
-/// @warning Passing a null graph::partition_fn for `partitioner`,
-/// refined cells will be on the same process as the parent cell, but the
-/// refined mesh will **not** include ghost cells (cells connected by
-/// facet to an owned cell) even if the parent mesh is ghosted.
+/// @warning If `partitioner` is a null graph::partition_fn, refined cells
+/// stay on the same process as their parent cell and the refined mesh
+/// has no ghost cells, even if the parent mesh is ghosted.
 ///
 /// @param[in] mesh Input mesh to be refined.
 /// @param[in] edges Indices of the edges that should be split in the
