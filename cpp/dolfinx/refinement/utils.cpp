@@ -7,6 +7,9 @@
 
 #include "utils.h"
 #include <algorithm>
+#include <array>
+#include <cassert>
+#include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/common/sort.h>
@@ -14,13 +17,18 @@
 #include <dolfinx/mesh/Mesh.h>
 #include <dolfinx/mesh/MeshTags.h>
 #include <dolfinx/mesh/Topology.h>
+#include <dolfinx/mesh/cell_types.h>
 #include <dolfinx/mesh/graphbuild.h>
 #include <dolfinx/mesh/topologycomputation.h>
 #include <dolfinx/mesh/utils.h>
 #include <map>
 #include <memory>
 #include <mpi.h>
+#include <numeric>
+#include <optional>
+#include <span>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 using namespace dolfinx;
@@ -151,219 +159,239 @@ refinement::adjust_indices(const common::IndexMap& map, std::int32_t n)
   return global_indices;
 }
 //-----------------------------------------------------------------------------
-std::array<std::vector<std::int32_t>, 2> refinement::transfer_facet_meshtag(
-    const mesh::MeshTags<std::int32_t>& tags0, const mesh::Topology& topology1,
-    std::span<const std::int32_t> cell, std::span<const std::int8_t> facet)
+std::pair<std::optional<std::vector<std::int64_t>>,
+          std::optional<std::vector<std::int8_t>>>
+refinement::distribute_parent_data(
+    const common::IndexMap& parent_map, const mesh::Topology& topology1,
+    std::optional<std::span<const std::int32_t>> parent_cell,
+    std::optional<std::span<const std::int8_t>> parent_facet)
 {
-  auto topology = tags0.topology();
-  assert(topology);
-  auto values = tags0.values();
-  auto indices = tags0.indices();
+  if (!parent_cell and !parent_facet)
+    return {std::nullopt, std::nullopt};
 
-  int tdim = topology->dim();
-  if (topology->index_map(tdim)->num_ghosts() > 0)
-    throw std::invalid_argument("Ghosted meshes are not supported");
+  if (topology1.original_cell_index.size() != 1)
+  {
+    throw std::invalid_argument(
+        "Refined topology must have a single cell type.");
+  }
+  std::span<const std::int64_t> original_index
+      = topology1.original_cell_index.front();
 
-  auto c_to_f = topology->connectivity(tdim, tdim - 1);
-  if (!c_to_f)
+  const int tdim = topology1.dim();
+  const int num_cell_facets
+      = mesh::cell_num_entities(topology1.cell_type(), tdim - 1);
+  const std::size_t num_input_cells
+      = parent_cell ? parent_cell->size()
+                    : parent_facet->size() / num_cell_facets;
+  if (parent_facet
+      and parent_facet->size() != num_input_cells * num_cell_facets)
+  {
+    throw std::invalid_argument("parent_facet size must be the number of "
+                                "cells times the number of facets per cell.");
+  }
+
+  // Pack one row per input cell: [global parent cell], [parent facets]
+  const int ncols
+      = (parent_cell ? 1 : 0) + (parent_facet ? num_cell_facets : 0);
+  const int facet_offset = parent_cell ? 1 : 0;
+  std::vector<std::int64_t> rows(num_input_cells * ncols);
+  if (parent_cell)
+  {
+    std::vector<std::int64_t> parent_global(num_input_cells);
+    parent_map.local_to_global(*parent_cell, parent_global);
+    for (std::size_t c = 0; c < num_input_cells; ++c)
+      rows[c * ncols] = parent_global[c];
+  }
+  if (parent_facet)
+  {
+    for (std::size_t c = 0; c < num_input_cells; ++c)
+      for (int j = 0; j < num_cell_facets; ++j)
+        rows[c * ncols + facet_offset + j]
+            = (*parent_facet)[c * num_cell_facets + j];
+  }
+
+  // Pull the row of each cell of topology1 by its original index
+  MPI_Comm comm = topology1.comm();
+  std::vector<std::int64_t> rows1
+      = dolfinx::MPI::distribute_data(comm, original_index, comm, rows, ncols);
+  assert(rows1.size() == original_index.size() * ncols);
+
+  const std::size_t num_cells1 = original_index.size();
+  std::optional<std::vector<std::int64_t>> parent_cell1;
+  if (parent_cell)
+  {
+    parent_cell1.emplace(num_cells1);
+    for (std::size_t c = 0; c < num_cells1; ++c)
+      (*parent_cell1)[c] = rows1[c * ncols];
+  }
+  std::optional<std::vector<std::int8_t>> parent_facet1;
+  if (parent_facet)
+  {
+    parent_facet1.emplace(num_cells1 * num_cell_facets);
+    for (std::size_t c = 0; c < num_cells1; ++c)
+      for (int j = 0; j < num_cell_facets; ++j)
+        (*parent_facet1)[c * num_cell_facets + j]
+            = rows1[c * ncols + facet_offset + j];
+  }
+
+  return {std::move(parent_cell1), std::move(parent_facet1)};
+}
+//-----------------------------------------------------------------------------
+std::array<std::vector<std::int32_t>, 2>
+refinement::transfer_facet_meshtag(const mesh::MeshTags<std::int32_t>& tags0,
+                                   const mesh::Topology& topology1,
+                                   std::span<const std::int64_t> parent_cell,
+                                   std::span<const std::int8_t> parent_facet)
+{
+  auto topology0 = tags0.topology();
+  assert(topology0);
+  const int tdim = topology0->dim();
+  if (tags0.dim() != tdim - 1)
+    throw std::invalid_argument("Input meshtag is not facet-based");
+
+  auto c_to_f0 = topology0->connectivity(tdim, tdim - 1);
+  if (!c_to_f0)
     throw std::runtime_error("Parent mesh is missing cell-facet connectivity.");
-
-  // Create map parent->child facets
-  const std::int32_t num_input_facets
-      = topology->index_map(tdim - 1)->size_local()
-        + topology->index_map(tdim - 1)->num_ghosts();
-
-  // Get global index for each refined cell, before reordering in Mesh
-  // construction
-  const std::vector<std::int64_t>& original_cell_index
-      = topology1.original_cell_index[0];
-  assert(original_cell_index.size() == cell.size());
-  std::int64_t global_offset = topology1.index_map(tdim)->local_range()[0];
-
-  // Map cells back to original index
-  std::vector<std::int32_t> local_cell_index(original_cell_index.size());
-  for (std::size_t i = 0; i < local_cell_index.size(); ++i)
-  {
-    assert(original_cell_index[i] >= global_offset);
-    assert(original_cell_index[i] - global_offset
-           < (int)local_cell_index.size());
-    local_cell_index[original_cell_index[i] - global_offset] = i;
-  }
-
-  // Count number of child facets for each parent facet
-  std::vector<int> count_child(num_input_facets, 0);
-  for (std::size_t c = 0; c < cell.size(); ++c)
-  {
-    auto facets = c_to_f->links(cell[c]);
-    for (int j = 0; j <= tdim; ++j)
-    {
-      if (std::int8_t fidx = facet[c * (tdim + 1) + j]; fidx != -1)
-        ++count_child[facets[fidx]];
-    }
-  }
-
-  auto c_to_f_refined = topology1.connectivity(tdim, tdim - 1);
-  if (!c_to_f_refined)
+  auto c_to_f1 = topology1.connectivity(tdim, tdim - 1);
+  if (!c_to_f1)
   {
     throw std::runtime_error(
         "Refined mesh is missing cell-facet connectivity.");
   }
 
-  // Fill in data for each child facet
-  std::vector<int> offset_child(num_input_facets + 1, 0);
-  std::partial_sum(count_child.begin(), count_child.end(),
-                   std::next(offset_child.begin()));
-  std::vector<std::int32_t> child_facet(offset_child.back());
-  for (std::size_t c = 0; c < cell.size(); ++c)
+  const int num_cell_facets
+      = mesh::cell_num_entities(topology0->cell_type(), tdim - 1);
+  const std::size_t num_cells1 = c_to_f1->num_nodes();
+  if (parent_cell.size() != num_cells1)
   {
-    auto facets = c_to_f->links(cell[c]);
+    throw std::invalid_argument(
+        "parent_cell must have one entry per cell of the refined topology.");
+  }
+  if (parent_facet.size() != num_cells1 * num_cell_facets)
+  {
+    throw std::invalid_argument("parent_facet size must be the number of "
+                                "cells times the number of facets per cell.");
+  }
 
-    // Use original indexing for child cell
-    auto refined_facets = c_to_f_refined->links(local_cell_index[c]);
+  // Tag value and presence flag of each parent facet (owned and ghost)
+  auto map_f0 = topology0->index_map(tdim - 1);
+  assert(map_f0);
+  const std::int32_t num_facets0 = map_f0->size_local() + map_f0->num_ghosts();
+  std::vector<std::int32_t> facet_value(num_facets0, 0);
+  std::vector<std::int8_t> facet_tagged(num_facets0, 0);
+  std::span<const std::int32_t> indices0 = tags0.indices();
+  std::span<const std::int32_t> values0 = tags0.values();
+  for (std::size_t i = 0; i < indices0.size(); ++i)
+  {
+    facet_value[indices0[i]] = values0[i];
+    facet_tagged[indices0[i]] = 1;
+  }
 
-    // Get child facets for each cell
-    for (int j = 0; j <= tdim; ++j)
+  // (value, flag) of each facet of each owned parent cell
+  const std::int32_t num_owned0 = topology0->index_map(tdim)->size_local();
+  const int ncols = 2 * num_cell_facets;
+  std::vector<std::int32_t> data0(num_owned0 * ncols, 0);
+  for (std::int32_t c = 0; c < num_owned0; ++c)
+  {
+    auto facets = c_to_f0->links(c);
+    for (int j = 0; j < num_cell_facets; ++j)
     {
-      if (std::int8_t fidx = facet[c * (tdim + 1) + j]; fidx != -1)
+      if (facet_tagged[facets[j]])
       {
-        int offset = offset_child[facets[fidx]];
-        child_facet[offset] = refined_facets[j];
-        ++offset_child[facets[fidx]];
+        data0[c * ncols + 2 * j] = facet_value[facets[j]];
+        data0[c * ncols + 2 * j + 1] = 1;
       }
     }
   }
 
-  // Rebuild offset
-  offset_child.front() = 0;
-  std::partial_sum(count_child.begin(), count_child.end(),
-                   std::next(offset_child.begin()));
-  graph::AdjacencyList<std::int32_t> p_to_c_facet(std::move(child_facet),
-                                                  std::move(offset_child));
+  // Pull the parent cell row of each refined cell (owned and ghost)
+  std::vector<std::int32_t> data1 = dolfinx::MPI::distribute_data(
+      topology1.comm(), parent_cell, topology0->comm(), data0, ncols);
 
-  // Copy facet meshtag from parent to child
-  std::vector<std::int32_t> facet_indices, tag_values;
-  for (std::size_t i = 0; i < indices.size(); ++i)
+  // Facet j of refined cell c lies on local facet p of its parent
+  std::vector<std::int32_t> facets1, values1;
+  for (std::size_t c = 0; c < num_cells1; ++c)
   {
-    std::int32_t parent_index = indices[i];
-    auto pclinks = p_to_c_facet.links(parent_index);
-
-    // Eliminate duplicates
-    std::ranges::sort(pclinks);
-    auto it_end = std::ranges::unique(pclinks).begin();
-    facet_indices.insert(facet_indices.end(), pclinks.begin(), it_end);
-    tag_values.insert(tag_values.end(),
-                      std::ranges::distance(pclinks.begin(), it_end),
-                      values[i]);
+    auto facets = c_to_f1->links(c);
+    for (int j = 0; j < num_cell_facets; ++j)
+    {
+      std::int8_t p = parent_facet[c * num_cell_facets + j];
+      if (p >= 0 and data1[c * ncols + 2 * p + 1])
+      {
+        facets1.push_back(facets[j]);
+        values1.push_back(data1[c * ncols + 2 * p]);
+      }
+    }
   }
 
-  // Sort values into order, based on facet indices
-  std::vector<std::int32_t> sort_order(tag_values.size());
-  std::iota(sort_order.begin(), sort_order.end(), 0);
-  dolfinx::radix_sort(sort_order, [&facet_indices](auto index)
-                      { return facet_indices[index]; });
-  std::vector<std::int32_t> sorted_facet_indices(facet_indices.size());
-  std::vector<std::int32_t> sorted_tag_values(tag_values.size());
-  for (std::size_t i = 0; i < sort_order.size(); ++i)
+  // Sort by facet and drop duplicates (a facet is reached from both of
+  // its cells)
+  std::vector<std::int32_t> perm(facets1.size());
+  std::iota(perm.begin(), perm.end(), 0);
+  dolfinx::radix_sort(perm, [&facets1](auto i) { return facets1[i]; });
+  std::vector<std::int32_t> sorted_facets, sorted_values;
+  sorted_facets.reserve(facets1.size());
+  sorted_values.reserve(facets1.size());
+  for (std::int32_t i : perm)
   {
-    sorted_tag_values[i] = tag_values[sort_order[i]];
-    sorted_facet_indices[i] = facet_indices[sort_order[i]];
+    if (sorted_facets.empty() or sorted_facets.back() != facets1[i])
+    {
+      sorted_facets.push_back(facets1[i]);
+      sorted_values.push_back(values1[i]);
+    }
   }
 
-  return {std::move(sorted_facet_indices), std::move(sorted_tag_values)};
+  return {std::move(sorted_facets), std::move(sorted_values)};
 }
 //----------------------------------------------------------------------------
 std::array<std::vector<std::int32_t>, 2>
 refinement::transfer_cell_meshtag(const mesh::MeshTags<std::int32_t>& tags0,
                                   const mesh::Topology& topology1,
-                                  std::span<const std::int32_t> cell)
+                                  std::span<const std::int64_t> parent_cell)
 {
   auto topology0 = tags0.topology();
   assert(topology0);
-  auto values0 = tags0.values();
-  auto indices0 = tags0.indices();
-
   const int tdim = topology0->dim();
   if (tags0.dim() != tdim)
     throw std::invalid_argument("Input meshtag is not cell-based");
 
-  if (topology0->index_map(tdim)->num_ghosts() > 0)
-    throw std::invalid_argument("Ghosted meshes are not supported");
-
-  // Create map parent->child facets
-  const std::int32_t num_input_cells
-      = topology0->index_map(tdim)->size_local()
-        + topology0->index_map(tdim)->num_ghosts();
-  std::vector<int> count_child(num_input_cells, 0);
-
-  // Get global index for each refined cell, before reordering in Mesh
-  // construction
-  const std::vector<std::int64_t>& original_cell_index
-      = topology1.original_cell_index[0];
-  assert(original_cell_index.size() == cell.size());
-  std::int64_t global_offset = topology1.index_map(tdim)->local_range()[0];
-
-  // Map back to original index
-  std::vector<std::int32_t> local_cell_index(original_cell_index.size());
-  for (std::size_t i = 0; i < local_cell_index.size(); ++i)
+  auto map1 = topology1.index_map(tdim);
+  assert(map1);
+  const std::size_t num_cells1 = map1->size_local() + map1->num_ghosts();
+  if (parent_cell.size() != num_cells1)
   {
-    assert(original_cell_index[i] >= global_offset);
-    assert(original_cell_index[i] - global_offset
-           < (int)local_cell_index.size());
-    local_cell_index[original_cell_index[i] - global_offset] = i;
+    throw std::invalid_argument(
+        "parent_cell must have one entry per cell of the refined topology.");
   }
 
-  // Count number of child cells for each parent cell
-  for (std::int32_t c : cell)
-    ++count_child[c];
-
-  std::vector<int> offset_child(num_input_cells + 1, 0);
-  std::partial_sum(count_child.begin(), count_child.end(),
-                   std::next(offset_child.begin()));
-  std::vector<std::int32_t> child_cell(offset_child.back());
-
-  // Fill in data for each child cell
-  for (std::size_t c = 0; c < cell.size(); ++c)
-  {
-    std::int32_t pc = cell[c];
-    int offset = offset_child[pc];
-
-    // Use original indexing for child cell
-    const std::int32_t lc = local_cell_index[c];
-    child_cell[offset] = lc;
-    ++offset_child[pc];
-  }
-
-  // Rebuild offset
-  offset_child.front() = 0;
-  std::partial_sum(count_child.begin(), count_child.end(),
-                   std::next(offset_child.begin()));
-  graph::AdjacencyList p_to_c_cell(std::move(child_cell),
-                                   std::move(offset_child));
-
-  // Copy cell meshtag from parent to child
-  std::vector<std::int32_t> cell_indices, tag_values;
-  // std::span<const std::int32_t> in_index = meshtag.indices();
-  // std::span<const std::int32_t> in_value = meshtag.values();
+  // Tag value and presence flag of each owned parent cell
+  const std::int32_t num_owned0 = topology0->index_map(tdim)->size_local();
+  std::vector<std::int32_t> data0(2 * num_owned0, 0);
+  std::span<const std::int32_t> indices0 = tags0.indices();
+  std::span<const std::int32_t> values0 = tags0.values();
   for (std::size_t i = 0; i < indices0.size(); ++i)
   {
-    auto pclinks = p_to_c_cell.links(indices0[i]);
-    cell_indices.insert(cell_indices.end(), pclinks.begin(), pclinks.end());
-    tag_values.insert(tag_values.end(), pclinks.size(), values0[i]);
+    if (std::int32_t c = indices0[i]; c < num_owned0)
+    {
+      data0[2 * c] = values0[i];
+      data0[2 * c + 1] = 1;
+    }
   }
 
-  // Sort values into order, based on cell indices
-  std::vector<std::int32_t> sort_order(tag_values.size());
-  std::iota(sort_order.begin(), sort_order.end(), 0);
-  dolfinx::radix_sort(sort_order, [&cell_indices](auto index)
-                      { return cell_indices[index]; });
-  std::vector<std::int32_t> sorted_tag_values(tag_values.size());
-  std::vector<std::int32_t> sorted_cell_indices(cell_indices.size());
-  for (std::size_t i = 0; i < sort_order.size(); ++i)
+  // Pull the parent cell row of each refined cell (owned and ghost)
+  std::vector<std::int32_t> data1 = dolfinx::MPI::distribute_data(
+      topology1.comm(), parent_cell, topology0->comm(), data0, 2);
+
+  std::vector<std::int32_t> cells1, values1;
+  for (std::size_t c = 0; c < num_cells1; ++c)
   {
-    sorted_tag_values[i] = tag_values[sort_order[i]];
-    sorted_cell_indices[i] = cell_indices[sort_order[i]];
+    if (data1[2 * c + 1])
+    {
+      cells1.push_back(c);
+      values1.push_back(data1[2 * c]);
+    }
   }
 
-  return {std::move(sorted_cell_indices), std::move(sorted_tag_values)};
+  return {std::move(cells1), std::move(values1)};
 }
 //-----------------------------------------------------------------------------

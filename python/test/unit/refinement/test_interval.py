@@ -32,11 +32,11 @@ def test_refine_interval(n, ghost_mode, ghost_mode_refined, option):
     assert msh_refined.topology.index_map(0).size_global == 2 * n + 1
 
     if option is mesh.RefinementOption.parent_cell:
-        # edge count
-        edge_count = np.array([len(edges)], dtype=np.int64)
-        edge_count = MPI.COMM_WORLD.allreduce(edge_count)
-
-        assert edge_count == msh_refined.topology.index_map(1).size_global == 2 * n
+        # one parent per refined edge, owned and ghost
+        im = msh_refined.topology.index_map(1)
+        assert edges.dtype == np.int64
+        assert len(edges) == im.size_local + im.num_ghosts
+        assert im.size_global == 2 * n
     else:
         assert edges is None
 
@@ -59,10 +59,8 @@ def test_refine_interval_adaptive(n, ghost_mode, ghost_mode_refined):
     # vertex count
     assert msh_refined.topology.index_map(0).size_global == n + 1 + 10 * MPI.COMM_WORLD.size
 
-    # edge count
-    edge_count = np.array([len(edges)], dtype=np.int64)
-    edge_count = MPI.COMM_WORLD.allreduce(edge_count)
-
-    assert (
-        edge_count == msh_refined.topology.index_map(1).size_global == n + 10 * MPI.COMM_WORLD.size
-    )
+    # one parent per refined edge, owned and ghost
+    im = msh_refined.topology.index_map(1)
+    assert edges.dtype == np.int64
+    assert len(edges) == im.size_local + im.num_ghosts
+    assert im.size_global == n + 10 * MPI.COMM_WORLD.size

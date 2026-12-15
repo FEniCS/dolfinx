@@ -111,7 +111,7 @@ void declare_refinement(nanobind::module_& m)
         auto [mesh1, cell, facet] = dolfinx::refinement::refine(
             mesh, cpp_edges, cpp_partitioner, option, ghost_mode);
 
-        std::optional<nb::ndarray<std::int32_t, nb::numpy>> python_cell(
+        std::optional<nb::ndarray<std::int64_t, nb::numpy>> python_cell(
             std::nullopt);
         if (cell.has_value())
         {

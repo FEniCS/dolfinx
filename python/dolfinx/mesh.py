@@ -1110,19 +1110,28 @@ def locate_entities_boundary(msh: Mesh, dim: int, marker: Callable) -> np.ndarra
 def transfer_meshtag(
     meshtag: MeshTags,
     msh1: Mesh,
-    parent_cell: npt.NDArray[np.int32],
+    parent_cell: npt.NDArray[np.int64],
     parent_facet: npt.NDArray[np.int8] | None = None,
 ) -> MeshTags:
-    """Create cell mesh tags on a refined mesh from parent mesh tags.
+    """Create cell or facet mesh tags on a refined mesh from parent tags.
+
+    Tags on owned parent entities are transferred to the child entities of
+    every cell of the refined mesh, owned and ghost. The parent and the
+    refined mesh may be ghosted, and the refined mesh may have been
+    redistributed. A tag present only on a ghost parent entity, with no
+    tag on the owning rank, is not transferred.
+
+    Note:
+        Collective over the mesh communicator.
 
     Args:
         meshtag: Mesh tags on the coarse, parent mesh.
         msh1: The refined mesh.
-        parent_cell: Index of the parent cell for each cell in the
-            refined mesh.
-        parent_facet: Index of the local parent facet for each cell
-            in the refined mesh. Only required for transfer tags on
-            facets.
+        parent_cell: Global index of the parent cell of each cell in the
+            refined mesh, as returned by :func:`refine`.
+        parent_facet: Local parent facet of each facet of each cell in
+            the refined mesh, as returned by :func:`refine`. Only
+            required for transferring facet tags.
 
     Returns:
         Mesh tags on the refined mesh.
@@ -1187,7 +1196,7 @@ def refine(
     ),
     option: RefinementOption = RefinementOption.parent_cell,
     ghost_mode: GhostMode = GhostMode.none,
-) -> tuple[Mesh, npt.NDArray[np.int32] | None, npt.NDArray[np.int8] | None]:
+) -> tuple[Mesh, npt.NDArray[np.int64] | None, npt.NDArray[np.int8] | None]:
     """Refine a mesh.
 
     Note:
@@ -1216,7 +1225,12 @@ def refine(
             above).
 
     Returns:
-       Refined mesh, (optional) parent cells, (optional) parent facets
+        Refined mesh, (optional) global parent cell of each cell of the
+        refined mesh and (optional) local parent facet of each facet of
+        each cell of the refined mesh (row-major, ``-1`` for a facet
+        interior to the parent cell). Both are in the cell order of the
+        refined mesh, owned cells followed by ghost cells, and are valid
+        for any partitioner and ghost mode.
     """
     mesh1, parent_cell, parent_facet = _cpp.refinement.refine(
         msh._cpp_object, edges, _wrap_partitioner(partitioner), option, ghost_mode

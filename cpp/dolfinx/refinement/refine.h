@@ -16,6 +16,7 @@
 #include "dolfinx/mesh/utils.h"
 #include "interval.h"
 #include "plaza.h"
+#include "utils.h"
 #include <cassert>
 #include <concepts>
 #include <cstdint>
@@ -105,9 +106,12 @@ struct IdentityPartitionerPlaceholder
 /// Passing `nullptr` for `partitioner`, refined cells will be on the
 /// same process as the parent cell.
 ///
-/// Parent-child relationships can be optionally computed. Parent-child
-/// relationships can be used to create MeshTags on the refined mesh
-/// from MeshTags on the parent mesh.
+/// Parent-child relationships can be optionally computed. They are
+/// returned in the cell order of the refined mesh, owned cells followed
+/// by ghost cells, with parent cells as global indices of the input
+/// mesh, so they are valid for any partitioner and ghost mode. They can
+/// be used to create MeshTags on the refined mesh from MeshTags on the
+/// parent mesh, see transfer_cell_meshtag and transfer_facet_meshtag.
 ///
 /// @warning If `partitioner` is not callable, the refined mesh will
 /// **not** include ghost cells (cells connected by facet to an owned
@@ -128,10 +132,12 @@ struct IdentityPartitionerPlaceholder
 /// @param[in] ghost_mode Ghost mode of the refined mesh, passed to
 /// `partitioner` when it is a graph::partition_fn; has no effect for
 /// the identity partitioner (see warning above).
-/// @return New mesh, and optional parent cell indices and parent facet
-/// indices.
+/// @return New mesh, and optionally (1) the global parent cell of each
+/// cell of the new mesh and (2) the local parent facet of each facet of
+/// each cell of the new mesh (row-major, `-1` for a facet interior to
+/// the parent cell), both in the cell order of the new mesh.
 template <std::floating_point T>
-std::tuple<mesh::Mesh<T>, std::optional<std::vector<std::int32_t>>,
+std::tuple<mesh::Mesh<T>, std::optional<std::vector<std::int64_t>>,
            std::optional<std::vector<std::int8_t>>>
 refine(const mesh::Mesh<T>& mesh,
        std::optional<std::span<const std::int32_t>> edges,
@@ -177,7 +183,19 @@ refine(const mesh::Mesh<T>& mesh,
       "Number of cells increased from {} to {} ({}% increase).", n0, n1,
       100.0 * (static_cast<double>(n1) / static_cast<double>(n0) - 1.0));
 
-  return {std::move(mesh1), std::move(parent_cell), std::move(parent_facet)};
+  // Parent data is in the input order of the refined cells. Map it to
+  // the cell order of mesh1, with parent cells as global indices.
+  std::optional<std::span<const std::int32_t>> parent_cell_view;
+  if (parent_cell)
+    parent_cell_view.emplace(*parent_cell);
+  std::optional<std::span<const std::int8_t>> parent_facet_view;
+  if (parent_facet)
+    parent_facet_view.emplace(*parent_facet);
+  auto [parent_cell1, parent_facet1]
+      = distribute_parent_data(*topology->index_map(D), *mesh1.topology(),
+                               parent_cell_view, parent_facet_view);
+
+  return {std::move(mesh1), std::move(parent_cell1), std::move(parent_facet1)};
 }
 
 } // namespace dolfinx::refinement

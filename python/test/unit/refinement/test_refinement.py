@@ -17,6 +17,7 @@ from dolfinx.mesh import (
     CellType,
     DiagonalType,
     GhostMode,
+    IdentityPartitionerPlaceholder,
     RefinementOption,
     compute_incident_entities,
     create_unit_cube,
@@ -225,17 +226,78 @@ def test_identity_partitioner(tdim, ghost_mode) -> None:
     else:
         mesh = create_unit_cube(MPI.COMM_WORLD, n, n, n)
 
+    comm = MPI.COMM_WORLD
     cells = mesh.topology.index_map(mesh.topology.dim)
-    owning_process = np.full(cells.size_local + cells.num_ghosts, MPI.COMM_WORLD.rank)
-    owning_process[cells.size_local :] = cells.owners
+    ranges = np.array(comm.allgather(cells.local_range), dtype=np.int64)
 
     mesh.topology.create_entities(1)
-    [mesh_fine, parent_cells, _] = refine(mesh)
+    mesh_fine, parent_cells, _ = refine(mesh)
 
+    # The owner of a refined cell owns its parent
     cells_fine = mesh_fine.topology.index_map(mesh.topology.dim)
-    owning_process_fine = np.full(
-        cells_fine.size_local + cells_fine.num_ghosts, MPI.COMM_WORLD.rank
-    )
-    owning_process_fine[cells_fine.size_local :] = cells_fine.owners
+    owner_fine = np.full(cells_fine.size_local + cells_fine.num_ghosts, comm.rank)
+    owner_fine[cells_fine.size_local :] = cells_fine.owners
+    assert parent_cells is not None
+    assert parent_cells.size == owner_fine.size
+    assert np.all(parent_cells >= ranges[owner_fine, 0])
+    assert np.all(parent_cells < ranges[owner_fine, 1])
 
-    assert np.all(owning_process_fine[: cells_fine.size_local] == owning_process[parent_cells])
+
+@pytest.mark.parametrize("tdim", [2, 3])
+@pytest.mark.parametrize("ghost_mode", [GhostMode.none, GhostMode.shared_facet])
+@pytest.mark.parametrize("ghost_mode_refined", [GhostMode.none, GhostMode.shared_facet])
+@pytest.mark.parametrize(
+    "refine_partitioner",
+    [
+        pytest.param(IdentityPartitionerPlaceholder(), id="identity"),
+        pytest.param(None, id="no_redistribution"),
+        pytest.param(partitioner(), id="graph"),
+    ],
+)
+def test_transfer_meshtag_any_partitioning(
+    tdim, ghost_mode, ghost_mode_refined, refine_partitioner
+) -> None:
+    """Transferred tags equal the geometric marker evaluated on the refined mesh.
+
+    The marked regions are unions of parent cells, so the marker is
+    invariant under refinement, independent of the partitioning and of
+    the ghost layers of either mesh.
+    """
+    if tdim == 2:
+        msh = create_unit_square(MPI.COMM_WORLD, 6, 4, ghost_mode=ghost_mode)
+    else:
+        msh = create_unit_cube(MPI.COMM_WORLD, 3, 4, 3, ghost_mode=ghost_mode)
+    msh.topology.create_entities(1)
+    msh.topology.create_connectivity(tdim - 1, tdim)
+
+    def lower(x):
+        return x[1] < 0.5 + 1e-8
+
+    def left(x):
+        return np.isclose(x[0], 0.0)
+
+    cells0 = locate_entities(msh, tdim, lower)
+    ct0 = meshtags(msh, tdim, cells0, np.full(cells0.size, 3, dtype=np.int32))
+    facets0 = locate_entities(msh, tdim - 1, left)
+    ft0 = meshtags(msh, tdim - 1, facets0, np.full(facets0.size, 5, dtype=np.int32))
+
+    msh1, parent_cell, parent_facet = refine(
+        msh,
+        partitioner=refine_partitioner,
+        option=RefinementOption.parent_cell_and_facet,
+        ghost_mode=ghost_mode_refined,
+    )
+    im1 = msh1.topology.index_map(tdim)
+    assert parent_cell is not None and parent_facet is not None
+    assert parent_cell.dtype == np.int64
+    assert parent_cell.size == im1.size_local + im1.num_ghosts
+    assert parent_facet.size == parent_cell.size * (tdim + 1)
+
+    msh1.topology.create_connectivity(tdim, tdim - 1)
+    ct1 = transfer_meshtag(ct0, msh1, parent_cell)
+    ft1 = transfer_meshtag(ft0, msh1, parent_cell, parent_facet)
+
+    assert np.array_equal(ct1.indices, locate_entities(msh1, tdim, lower))
+    assert np.all(ct1.values == 3)
+    assert np.array_equal(ft1.indices, locate_entities(msh1, tdim - 1, left))
+    assert np.all(ft1.values == 5)

@@ -46,7 +46,7 @@ void refinement(nb::module_& m)
       "transfer_facet_meshtag",
       [](const dolfinx::mesh::MeshTags<std::int32_t>& parent_meshtag,
          std::shared_ptr<const dolfinx::mesh::Topology> topology1,
-         nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig> parent_cell,
+         nb::ndarray<const std::int64_t, nb::ndim<1>, nb::c_contig> parent_cell,
          nb::ndarray<const std::int8_t, nb::ndim<1>, nb::c_contig> parent_facet)
       {
         int tdim = parent_meshtag.topology()->dim();
@@ -59,9 +59,8 @@ void refinement(nb::module_& m)
         }
 
         {
-          auto index_map = parent_meshtag.topology()->index_map(tdim);
-          const std::int32_t num_cells
-              = index_map->size_local() + index_map->num_ghosts();
+          const std::int64_t num_cells
+              = parent_meshtag.topology()->index_map(tdim)->size_global();
           for (std::size_t i = 0; i < parent_cell.size(); ++i)
           {
             if (parent_cell.data()[i] < 0 or parent_cell.data()[i] >= num_cells)
@@ -86,19 +85,15 @@ void refinement(nb::module_& m)
       "transfer_cell_meshtag",
       [](const dolfinx::mesh::MeshTags<std::int32_t>& parent_meshtag,
          std::shared_ptr<const dolfinx::mesh::Topology> topology1,
-         nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig> parent_cell)
+         nb::ndarray<const std::int64_t, nb::ndim<1>, nb::c_contig> parent_cell)
       {
         int tdim = parent_meshtag.topology()->dim();
         if (parent_meshtag.dim() != tdim)
           throw std::invalid_argument("Input meshtag is not cell-based.");
 
-        if (parent_meshtag.topology()->index_map(tdim)->num_ghosts() > 0)
-          throw std::invalid_argument("Ghosted meshes are not supported.");
-
         {
-          auto index_map = parent_meshtag.topology()->index_map(tdim);
-          const std::int32_t num_cells
-              = index_map->size_local() + index_map->num_ghosts();
+          const std::int64_t num_cells
+              = parent_meshtag.topology()->index_map(tdim)->size_global();
           for (std::size_t i = 0; i < parent_cell.size(); ++i)
           {
             if (parent_cell.data()[i] < 0 or parent_cell.data()[i] >= num_cells)

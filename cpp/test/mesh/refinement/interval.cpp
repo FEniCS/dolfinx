@@ -9,6 +9,7 @@
 #include <catch2/matchers/catch_matchers.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <catch2/matchers/catch_matchers_range_equals.hpp>
+#include <cstdint>
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <dolfinx/graph/partition.h>
@@ -18,8 +19,10 @@
 #include <dolfinx/refinement/interval.h>
 #include <dolfinx/refinement/refine.h>
 #include <mpi.h>
+#include <numeric>
 #include <optional>
 #include <span>
+#include <vector>
 
 using namespace dolfinx;
 using namespace Catch::Matchers;
@@ -104,8 +107,24 @@ TEMPLATE_TEST_CASE("Interval adaptive refinement",
                                                              /* v_2 */ {1, 2},
                                                              /* v_3 */ {2}});
 
-  CHECK_THAT(parent_edge.value(),
-             RangeEquals(std::vector<std::int32_t>{0, 1, 1}));
+  // Parent data follows the cell order of the refined mesh. The parent
+  // of a child is the edge whose midpoint is closest to the child's
+  // midpoint (distance 0 for the unrefined edge, 0.125 for the split
+  // one, 0.5 or more for the wrong edge).
+  REQUIRE(parent_edge.has_value());
+  REQUIRE(parent_edge->size() == 3);
+  std::vector<std::int32_t> cells1(3);
+  std::iota(cells1.begin(), cells1.end(), 0);
+  std::vector<T> mid1 = mesh::compute_midpoints(refined_mesh, 1, cells1);
+  std::vector<T> mid0
+      = mesh::compute_midpoints(mesh, 1, std::vector<std::int32_t>{0, 1});
+  for (std::int32_t c = 0; c < 3; ++c)
+  {
+    std::int64_t expected
+        = std::abs(mid1[3 * c] - mid0[0]) < std::abs(mid1[3 * c] - mid0[3]) ? 0
+                                                                            : 1;
+    CHECK((*parent_edge)[c] == expected);
+  }
 }
 
 TEMPLATE_TEST_CASE("Interval Refinement (parallel)",

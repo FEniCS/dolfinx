@@ -15,9 +15,11 @@
 #include <dolfinx/mesh/Mesh.h>
 #include <dolfinx/mesh/utils.h>
 #include <memory>
+#include <optional>
 #include <set>
 #include <span>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace dolfinx::mesh
@@ -289,36 +291,81 @@ create_new_vertices(MPI_Comm comm,
 std::vector<std::int64_t> adjust_indices(const common::IndexMap& map,
                                          std::int32_t n);
 
-/// @brief Transfer facet MeshTags from coarse mesh to refined mesh.
+/// @brief Map parent cell and parent facet data from the input order
+/// of the refined cells to the cell order of a refined topology.
 ///
-/// @warning The refined mesh must not have been redistributed during
-/// refinement.
+/// Refinement produces one entry per new cell in the order in which the
+/// cells are passed to mesh::create_mesh, with parent cells as local
+/// indices on the producing rank. mesh::create_mesh reorders,
+/// redistributes and ghosts those cells. This function pulls the data
+/// to the rank and position of each cell of `topology1` (owned cells
+/// followed by ghost cells) by the original index of the cell, and
+/// converts parent cells to global indices so that they remain
+/// meaningful on any rank.
 ///
-/// @warning Mesh/topology `GhostMode` must be mesh::GhostMode::none.
+/// @note Collective over the communicator of `topology1`.
 ///
-/// @param[in] tags0 Tags on the parent mesh.
-/// @param[in] topology1 Refined mesh topology.
-/// @param[in] cell Parent cell of each cell in refined mesh
-/// @param[in] facet Local facets of parent in each cell in refined mesh.
-/// @return (0) entities and (1) values on the refined topology.
-std::array<std::vector<std::int32_t>, 2> transfer_facet_meshtag(
-    const mesh::MeshTags<std::int32_t>& tags0, const mesh::Topology& topology1,
-    std::span<const std::int32_t> cell, std::span<const std::int8_t> facet);
+/// @param[in] parent_map Cell index map of the parent mesh.
+/// @param[in] topology1 Refined topology, created from the cells that
+/// `parent_cell` and `parent_facet` describe.
+/// @param[in] parent_cell Local parent cell of each input refined cell.
+/// @param[in] parent_facet Local parent facet of each facet of each
+/// input refined cell, row-major with one row per cell, or `-1` for a
+/// facet interior to the parent cell.
+/// @return (0) Global parent cell of each cell of `topology1` and (1)
+/// parent facet data in the same cell order. Each is present iff the
+/// corresponding input is.
+std::pair<std::optional<std::vector<std::int64_t>>,
+          std::optional<std::vector<std::int8_t>>>
+distribute_parent_data(
+    const common::IndexMap& parent_map, const mesh::Topology& topology1,
+    std::optional<std::span<const std::int32_t>> parent_cell,
+    std::optional<std::span<const std::int8_t>> parent_facet);
 
-/// @brief Transfer cell MeshTags from coarse mesh to refined mesh.
+/// @brief Transfer facet MeshTags from a parent mesh to a refined mesh.
 ///
-/// @warning The refined mesh must not have been redistributed during
-/// refinement.
+/// Tags on owned parent facets are transferred to the child facets of
+/// every cell of the refined topology, owned and ghost. The parent and
+/// the refined mesh may be ghosted, and the refined mesh may have been
+/// redistributed. A tag present only on a ghost parent facet, with no
+/// tag on the owning rank, is not transferred.
 ///
-/// @warning Mesh/topology `GhostMode` must be mesh::GhostMode::none.
+/// @note Collective over the communicator of `topology1`.
 ///
-/// @param[in] tags0 Tags on the parent mesh.
+/// @param[in] tags0 Facet tags on the parent mesh.
+/// @param[in] topology1 Refined mesh topology, with cell-facet
+/// connectivity created.
+/// @param[in] parent_cell Global parent cell of each cell of
+/// `topology1`, owned cells followed by ghost cells, as returned by
+/// refinement::refine.
+/// @param[in] parent_facet Local parent facet of each facet of each
+/// cell of `topology1`, as returned by refinement::refine.
+/// @return (0) entities and (1) values on the refined topology.
+std::array<std::vector<std::int32_t>, 2>
+transfer_facet_meshtag(const mesh::MeshTags<std::int32_t>& tags0,
+                       const mesh::Topology& topology1,
+                       std::span<const std::int64_t> parent_cell,
+                       std::span<const std::int8_t> parent_facet);
+
+/// @brief Transfer cell MeshTags from a parent mesh to a refined mesh.
+///
+/// Tags on owned parent cells are transferred to every child cell of
+/// the refined topology, owned and ghost. The parent and the refined
+/// mesh may be ghosted, and the refined mesh may have been
+/// redistributed. A tag present only on a ghost parent cell, with no
+/// tag on the owning rank, is not transferred.
+///
+/// @note Collective over the communicator of `topology1`.
+///
+/// @param[in] tags0 Cell tags on the parent mesh.
 /// @param[in] topology1 Refined mesh topology.
-/// @param[in] parent_cell Parent cell of each cell in refined mesh.
+/// @param[in] parent_cell Global parent cell of each cell of
+/// `topology1`, owned cells followed by ghost cells, as returned by
+/// refinement::refine.
 /// @return (0) entities and (1) values on the refined topology.
 std::array<std::vector<std::int32_t>, 2>
 transfer_cell_meshtag(const mesh::MeshTags<std::int32_t>& tags0,
                       const mesh::Topology& topology1,
-                      std::span<const std::int32_t> parent_cell);
+                      std::span<const std::int64_t> parent_cell);
 
 } // namespace dolfinx::refinement
