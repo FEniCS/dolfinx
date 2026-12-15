@@ -61,9 +61,7 @@ namespace dolfinx::refinement
 /// `parent_mesh` that is the parent of each cell to be partitioned, e.g.
 /// from plaza::compute_refinement_data or
 /// interval::compute_refinement_data. Must have one entry per node of
-/// the graph passed to the returned function, in the same order. The
-/// parent cells returned by refinement::refine follow the cell order
-/// before distribution, not the order of the cells in the refined mesh.
+/// the graph passed to the returned function, in the same order.
 /// @return The created cell partition function.
 template <std::floating_point T>
 graph::partition_fn
@@ -158,7 +156,9 @@ struct IdentityPartitionerPlaceholder
 /// `partitioner` when it is a graph::partition_fn. Has no effect for
 /// the default partitioner.
 /// @return New mesh, and optional parent cell indices and parent facet
-/// indices.
+/// indices. The parent data is in the order of the refined cells before
+/// distribution, not the order of the cells in the new mesh. The two
+/// are related by mesh::Topology::original_cell_index.
 template <std::floating_point T>
 std::tuple<mesh::Mesh<T>, std::optional<std::vector<std::int32_t>>,
            std::optional<std::vector<std::int8_t>>>
@@ -186,7 +186,6 @@ refine(const mesh::Mesh<T>& mesh,
       throw std::invalid_argument(
           "Identity partitioner relies on parent cell computation");
     }
-    assert(parent_cell);
     partitioner = create_identity_partitioner(mesh, parent_cell.value());
   }
 

@@ -88,57 +88,39 @@ TEST_CASE("Invalid adjacency list arrays", "[graph]")
                   std::invalid_argument);
 }
 
-TEST_CASE("Destination ranks with 64-bit node offsets", "[graph]")
+TEST_CASE("Destination ranks for a directed graph with 64-bit offsets",
+          "[graph]")
 {
-  // One node per rank, each with an edge to the node on the next rank
-  // (cyclic), with global indices beyond the 32-bit range
+  // One node per rank, with global indices beyond the 32-bit range. Every
+  // node has an edge to the same target node, so the number of ranks sent
+  // to and received from differ
   const int rank = dolfinx::MPI::rank(MPI_COMM_WORLD);
   const int size = dolfinx::MPI::size(MPI_COMM_WORLD);
+  const int target = size / 2;
   constexpr std::int64_t offset = std::int64_t(1) << 33;
   std::vector<std::int64_t> node_disp(size + 1);
   std::iota(node_disp.begin(), node_disp.end(), offset);
   const graph::AdjacencyList<std::int64_t> graph
       = graph::regular_adjacency_list(
-          std::vector<std::int64_t>{offset + (rank + 1) % size}, 1);
+          std::vector<std::int64_t>{offset + target}, 1);
 
-  // Each node goes to its owner, then to the previous rank
+  // The target node goes to all ranks, other nodes to their owner only
   std::vector<int> expected{rank};
-  if (size > 1)
-    expected.push_back((rank + size - 1) % size);
-
-  const graph::AdjacencyList<int> dest = graph::compute_destination_ranks(
-      MPI_COMM_WORLD, graph, node_disp, std::vector<int>{rank});
-  CHECK(dest.array() == expected);
-}
-
-TEST_CASE("Destination ranks for a directed graph", "[graph]")
-{
-  // One node per rank. All nodes except node 0 have an edge to node 0, so
-  // the number of ranks sent to and received from differ
-  const int rank = dolfinx::MPI::rank(MPI_COMM_WORLD);
-  const int size = dolfinx::MPI::size(MPI_COMM_WORLD);
-  std::vector<std::int64_t> node_disp(size + 1);
-  std::iota(node_disp.begin(), node_disp.end(), 0);
-  const graph::AdjacencyList<std::int64_t> graph
-      = rank == 0
-            ? graph::AdjacencyList<std::int64_t>(1)
-            : graph::regular_adjacency_list(std::vector<std::int64_t>{0}, 1);
-
-  // Node 0 goes to all ranks, with its owner first
-  std::vector<int> expected{rank};
-  if (rank == 0)
+  if (rank == target)
   {
     expected.resize(size);
     std::iota(expected.begin(), expected.end(), 0);
   }
 
-  const graph::AdjacencyList<int> dest = graph::compute_destination_ranks(
-      MPI_COMM_WORLD, graph, node_disp, std::vector<int>{rank});
-  std::vector<int> ranks = dest.array();
-  REQUIRE(!ranks.empty());
-  CHECK(ranks.front() == rank);
-  std::ranges::sort(ranks);
-  CHECK(ranks == expected);
+  // The owner comes first, then the other ranks in any order
+  std::vector<int> dest
+      = graph::compute_destination_ranks(MPI_COMM_WORLD, graph, node_disp,
+                                         std::vector<int>{rank})
+            .array();
+  REQUIRE(!dest.empty());
+  CHECK(dest.front() == rank);
+  std::ranges::sort(dest);
+  CHECK(dest == expected);
 }
 
 TEST_CASE("Invalid destination rank arguments", "[graph]")

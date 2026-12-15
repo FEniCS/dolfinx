@@ -1216,7 +1216,11 @@ def refine(
             :py:class:`IdentityPartitionerPlaceholder`.
 
     Returns:
-       Refined mesh, (optional) parent cells, (optional) parent facets
+       Refined mesh, (optional) parent cells, (optional) parent facets.
+       The parent data is in the order of the refined cells before
+       distribution, not the order of the cells in the refined mesh. The
+       two are related by ``original_cell_index`` of the refined mesh
+       topology.
     """
     mesh1, parent_cell, parent_facet = _cpp.refinement.refine(
         msh._cpp_object, edges, _wrap_partitioner(partitioner), option, ghost_mode

@@ -536,8 +536,7 @@ split_and_build_node_disp(MPI_Comm comm, idx_t num_local_nodes)
 /// when `ghosting` is true.
 /// @param[in] node_disp Node displacement array for `pcomm`.
 /// @param[in] part Partition index of each local node.
-/// @return Destination rank(s) for each node.
-// FIXME: Is it implicit that the first entry is the owner?
+/// @return Destination rank(s) for each node, with the owner first.
 graph::AdjacencyList<int>
 finalise_partition(MPI_Comm pcomm, bool ghosting,
                    const graph::AdjacencyList<std::int64_t>& graph,
