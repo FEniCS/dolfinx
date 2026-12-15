@@ -63,7 +63,7 @@ create_identity_partitioner(const mesh::Mesh<T>& parent_mesh,
     int rank = dolfinx::MPI::rank(comm);
     for (std::size_t i = 0; i < destinations.size(); i++)
     {
-      bool parent_is_ghost_cell = parent_cell[i] > parent_num_cells;
+      bool parent_is_ghost_cell = parent_cell[i] >= parent_num_cells;
       if (parent_is_ghost_cell)
         destinations[i] = parent_cell_owners[parent_cell[i] - parent_num_cells];
       else

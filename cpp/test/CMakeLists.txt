@@ -114,6 +114,7 @@ add_executable(
   mesh/read_named_meshtags.cpp
   mesh/refinement/interval.cpp
   mesh/refinement/option.cpp
+  mesh/refinement/partitioner.cpp
   mesh/refinement/rectangle.cpp
   mesh/refinement/mark.cpp
   nls/snessolver.cpp
