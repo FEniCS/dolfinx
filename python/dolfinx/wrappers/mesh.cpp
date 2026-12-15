@@ -459,8 +459,13 @@ void mesh(nb::module_& m)
       "in the same order as cells.");
 
   m.def(
-      "exterior_facet_indices", [](const dolfinx::mesh::Topology& t)
-      { return as_nbarray(dolfinx::mesh::exterior_facet_indices(t)); },
+      "exterior_facet_indices",
+      [](const dolfinx::mesh::Topology& t)
+      {
+        if (t.entity_types(t.dim() - 1).size() > 1)
+          throw std::runtime_error("Multiple facet types in mesh.");
+        return as_nbarray(dolfinx::mesh::exterior_facet_indices(t, 0));
+      },
       nb::arg("topology"));
   m.def(
       "compute_incident_entities",

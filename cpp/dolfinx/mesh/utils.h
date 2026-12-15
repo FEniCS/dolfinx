@@ -322,9 +322,12 @@ std::vector<std::int32_t> exterior_facet_indices(const Topology& topology,
 /// interprocess facets used to distinguish an exterior facet from an
 /// inter-process one) must already have been called.
 ///
+/// @deprecated Use the overload that takes a facet type index.
+///
 /// @param[in] topology Mesh topology.
 /// @return Sorted list of owned facet indices that are exterior facets
 /// of the mesh.
+[[deprecated("Use exterior_facet_indices(topology, facet_type_idx) instead.")]]
 std::vector<std::int32_t> exterior_facet_indices(const Topology& topology);
 
 namespace impl
@@ -789,6 +792,8 @@ std::vector<std::int32_t> locate_entities(const Mesh<T>& mesh, int dim,
 ///
 /// @note Collective.
 ///
+/// @deprecated Use the overload that takes an entity type index.
+///
 /// @param[in] mesh Mesh to mark entities on.
 /// @param[in] dim Topological dimension of the entities to be
 /// considered.
@@ -797,6 +802,8 @@ std::vector<std::int32_t> locate_entities(const Mesh<T>& mesh, int dim,
 /// @returns List of marked entity indices, including any ghost indices
 /// (indices local to the process).
 template <std::floating_point T, MarkerFn<T> U>
+[[deprecated(
+    "Use locate_entities(mesh, dim, marker, entity_type_idx) instead.")]]
 std::vector<std::int32_t> locate_entities(const Mesh<T>& mesh, int dim,
                                           U marker)
 {

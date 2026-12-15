@@ -427,7 +427,6 @@ TEST_CASE("Threaded geometry utilities match serial", "[mesh][threading]")
       const auto [x_ref, xshape] = mesh::impl::compute_vertex_coords(mesh, 1);
       const std::vector<std::int32_t> ext_ref
           = mesh::exterior_facet_indices(*mesh.topology(), 0, 1);
-      CHECK(ext_ref == mesh::exterior_facet_indices(*mesh.topology()));
       std::vector<std::vector<std::int32_t>> located_ref, boundary_ref;
       for (int dim = 0; dim <= tdim; ++dim)
         located_ref.push_back(mesh::locate_entities(mesh, dim, half, 0, 1));
