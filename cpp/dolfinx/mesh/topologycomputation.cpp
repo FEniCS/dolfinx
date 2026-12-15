@@ -9,7 +9,7 @@
 #include "cell_types.h"
 #include <algorithm>
 #include <array>
-#include <boost/unordered/unordered_flat_map.hpp>
+#include <atomic>
 #include <cassert>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
@@ -1055,34 +1055,116 @@ compute_entities_by_key_matching(
 /// Compute connectivity from entities of dimension d0 to entities of
 /// dimension d1 using the transpose connectivity (d1 -> d0)
 ///
+/// The links of each d0 entity are in increasing order, whatever the
+/// number of threads.
+///
 /// @param[in] c_d1_d0 The connectivity from entities of dimension d1 to
 /// entities of dimension d0.
 /// @param[in] num_entities_d0 The number of entities of dimension d0.
+/// @param[in] num_threads Number of threads to use.
 /// @return The connectivity from entities of dimension d0 to entities
 /// of dimension d1.
 graph::AdjacencyList<std::int32_t>
 compute_from_transpose(const graph::AdjacencyList<std::int32_t>& c_d1_d0,
-                       const int num_entities_d0)
+                       std::int32_t num_entities_d0, int num_threads)
 {
-
-  // Compute number of connections for each e0
-  std::vector<std::int32_t> num_connections(num_entities_d0, 0);
-  for (int e1 = 0; e1 < c_d1_d0.num_nodes(); ++e1)
+  const std::int32_t num_entities_d1 = c_d1_d0.num_nodes();
+  std::vector<std::int32_t> offsets(num_entities_d0 + 1, 0);
+  if (num_threads == 1)
   {
-    for (std::int32_t e0 : c_d1_d0.links(e1))
-      num_connections[e0]++;
+    for (std::int32_t e0 : c_d1_d0.array())
+      ++offsets[e0 + 1];
+    std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
+
+    std::vector<std::int32_t> pos(offsets.begin(), std::prev(offsets.end()));
+    std::vector<std::int32_t> connections(offsets.back());
+    for (std::int32_t e1 = 0; e1 < num_entities_d1; ++e1)
+      for (std::int32_t e0 : c_d1_d0.links(e1))
+        connections[pos[e0]++] = e1;
+    return graph::AdjacencyList(std::move(connections), std::move(offsets));
   }
 
-  // Compute offsets
-  std::vector<std::int32_t> offsets(num_connections.size() + 1, 0);
-  std::partial_sum(num_connections.begin(), num_connections.end(),
-                   std::next(offsets.begin()));
+  if (num_entities_d0 == 0)
+    return graph::AdjacencyList(std::vector<std::int32_t>(),
+                                std::move(offsets));
 
-  std::vector<std::int32_t> counter(num_connections.size(), 0);
-  std::vector<std::int32_t> connections(offsets[offsets.size() - 1]);
-  for (int e1 = 0; e1 < c_d1_d0.num_nodes(); ++e1)
-    for (std::int32_t e0 : c_d1_d0.links(e1))
-      connections[offsets[e0] + counter[e0]++] = e1;
+  // A per-thread count table over the d0 entities would be too large, so
+  // (d0, d1) pairs are first scattered stably into coarse bands of 2^shift
+  // consecutive d0 entities. Each thread then owns whole bands, and the
+  // pairs of a band are in increasing d1 order.
+  const std::size_t max_bands = 256 * static_cast<std::size_t>(num_threads);
+  int shift = 0;
+  while ((static_cast<std::size_t>(num_entities_d0 - 1) >> shift) >= max_bands)
+    ++shift;
+  const std::size_t num_bands = ((num_entities_d0 - 1) >> shift) + 1;
+
+  const std::size_t num_links = c_d1_d0.array().size();
+  std::unique_ptr<std::array<std::int32_t, 2>[]> pairs
+      = std::make_unique_for_overwrite<std::array<std::int32_t, 2>[]>(
+          num_links);
+  const std::vector<std::int32_t> band_size = common::counting_scatter(
+      num_entities_d1, num_bands, num_threads,
+      [&c_d1_d0, shift](std::int64_t e1_0, std::int64_t e1_1,
+                        std::span<std::int32_t> count)
+      {
+        for (std::int64_t e1 = e1_0; e1 < e1_1; ++e1)
+          for (std::int32_t e0 : c_d1_d0.links(e1))
+            ++count[e0 >> shift];
+      },
+      [&c_d1_d0, shift, &pairs](std::int64_t e1_0, std::int64_t e1_1,
+                                std::span<std::int32_t> pos)
+      {
+        for (std::int64_t e1 = e1_0; e1 < e1_1; ++e1)
+        {
+          for (std::int32_t e0 : c_d1_d0.links(e1))
+            pairs[pos[e0 >> shift]++] = {e0, static_cast<std::int32_t>(e1)};
+        }
+      });
+  std::vector<std::int64_t> band_start(num_bands + 1, 0);
+  std::partial_sum(band_size.begin(), band_size.end(),
+                   std::next(band_start.begin()));
+
+  // Split the bands into groups of about num_links / num_ranges pairs
+  const int num_ranges = common::num_sub_ranges(num_bands, num_threads);
+  std::vector<std::size_t> group_band(num_ranges + 1, num_bands);
+  group_band.front() = 0;
+  for (int g = 1; g < num_ranges; ++g)
+  {
+    const std::int64_t target = num_links * g / num_ranges;
+    group_band[g] = std::distance(
+        band_start.begin(),
+        std::lower_bound(std::next(band_start.begin(), group_band[g - 1]),
+                         std::prev(band_start.end()), target));
+  }
+
+  // Count the links of each d0 entity, then fill them in pair order
+  auto for_each_group
+      = [&group_band, &band_start, num_ranges, num_threads](auto&& f)
+  {
+    common::for_each_range(
+        num_ranges, num_threads,
+        [&group_band, &band_start, &f](std::int64_t g0, std::int64_t g1)
+        {
+          for (std::int64_t g = g0; g < g1; ++g)
+            f(band_start[group_band[g]], band_start[group_band[g + 1]]);
+        });
+  };
+  for_each_group(
+      [&pairs, &offsets](std::int64_t p0, std::int64_t p1)
+      {
+        for (std::int64_t p = p0; p < p1; ++p)
+          ++offsets[pairs[p][0] + 1];
+      });
+  std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
+
+  std::vector<std::int32_t> connections(offsets.back());
+  std::vector<std::int32_t> pos(offsets.begin(), std::prev(offsets.end()));
+  for_each_group(
+      [&pairs, &pos, &connections](std::int64_t p0, std::int64_t p1)
+      {
+        for (std::int64_t p = p0; p < p1; ++p)
+          connections[pos[pairs[p][0]]++] = pairs[p][1];
+      });
 
   return graph::AdjacencyList(std::move(connections), std::move(offsets));
 }
@@ -1090,58 +1172,99 @@ compute_from_transpose(const graph::AdjacencyList<std::int32_t>& c_d1_d0,
 
 /// Compute the d0 -> d1 connectivity, where d0 > d1
 ///
+/// Edges are grouped by their lower vertex, so finding an edge of a
+/// facet scans the few edges that share its lower vertex.
+///
 /// @param[in] c_d0_0 The d0 -> 0 (entity (d0) to vertex) connectivity
 /// @param[in] c_d1_0 The d1 -> 0 (entity (d1) to vertex) connectivity
+/// @param[in] num_vertices Number of vertices.
+/// @param[in] num_threads Number of threads to use.
 /// @return The d0 -> d1 connectivity
 graph::AdjacencyList<std::int32_t>
 compute_from_map(const graph::AdjacencyList<std::int32_t>& c_d0_0,
-                 const graph::AdjacencyList<std::int32_t>& c_d1_0)
+                 const graph::AdjacencyList<std::int32_t>& c_d1_0,
+                 std::int32_t num_vertices, int num_threads)
 {
-  // Map from sorted edge vertices to edge index. Built once and then
-  // read-only, so an open-addressed map (no per-element allocation, no
-  // pointer-chasing) is strictly faster than a node-based map here.
-  boost::unordered_flat_map<std::array<std::int32_t, 2>, std::int32_t>
-      edge_to_index;
-  edge_to_index.reserve(c_d1_0.num_nodes());
-
-  std::array<std::int32_t, 2> key;
-  for (int e = 0; e < c_d1_0.num_nodes(); ++e)
+  const std::int32_t num_edges = c_d1_0.num_nodes();
+  auto lower = [&c_d1_0](std::int32_t e) -> std::array<std::int32_t, 2>
   {
     std::span<const std::int32_t> v = c_d1_0.links(e);
-    assert(v.size() == key.size());
-    std::partial_sort_copy(v.begin(), v.end(), key.begin(), key.end());
-    edge_to_index.insert({key, e});
-  }
+    assert(v.size() == 2);
+    return v[0] < v[1] ? std::array{v[0], v[1]} : std::array{v[1], v[0]};
+  };
+
+  // (upper vertex, edge) of each edge, grouped by lower vertex
+  std::vector<std::int32_t> offsets(num_vertices + 1, 0);
+  common::for_each_range(
+      num_edges, num_threads,
+      [&lower, &offsets, num_threads](std::int32_t e0, std::int32_t e1)
+      {
+        for (std::int32_t e = e0; e < e1; ++e)
+        {
+          std::int32_t& c = offsets[lower(e)[0] + 1];
+          if (num_threads == 1)
+            ++c;
+          else
+            std::atomic_ref<std::int32_t>(c).fetch_add(
+                1, std::memory_order_relaxed);
+        }
+      });
+  std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
+
+  std::vector<std::int32_t> pos(offsets.begin(), std::prev(offsets.end()));
+  std::vector<std::array<std::int32_t, 2>> edges(num_edges);
+  common::for_each_range(
+      num_edges, num_threads,
+      [&lower, &pos, &edges, num_threads](std::int32_t e0, std::int32_t e1)
+      {
+        for (std::int32_t e = e0; e < e1; ++e)
+        {
+          const std::array<std::int32_t, 2> v = lower(e);
+          std::int32_t& p = pos[v[0]];
+          const std::int32_t slot
+              = num_threads == 1 ? p++
+                                 : std::atomic_ref<std::int32_t>(p).fetch_add(
+                                       1, std::memory_order_relaxed);
+          edges[slot] = {v[1], e};
+        }
+      });
+  pos = std::vector<std::int32_t>();
 
   // Number of edges for a tri/quad is the same as number of vertices so
   // AdjacencyList will have same offset pattern
-  std::vector<std::int32_t> connections;
-  connections.reserve(c_d0_0.array().size());
-  std::vector<std::int32_t> offsets(c_d0_0.offsets());
-
-  // Search for edges of facet in map, and recover index
+  std::vector<std::int32_t> connections(c_d0_0.array().size());
   const graph::AdjacencyList<int> tri_vertices_ref
       = get_entity_vertices(mesh::CellType::triangle, 1);
   const graph::AdjacencyList<int> quad_vertices_ref
       = get_entity_vertices(mesh::CellType::quadrilateral, 1);
-  for (int e = 0; e < c_d0_0.num_nodes(); ++e)
-  {
-    auto e0 = c_d0_0.links(e);
-    auto vref = (e0.size() == 3) ? &tri_vertices_ref : &quad_vertices_ref;
-    for (std::size_t i = 0; i < e0.size(); ++i)
-    {
-      auto v = vref->links(i);
-      for (int j = 0; j < 2; ++j)
-        key[j] = e0[v[j]];
-      std::ranges::sort(key);
-      auto it = edge_to_index.find(key);
-      assert(it != edge_to_index.end());
-      connections.push_back(it->second);
-    }
-  }
+  common::for_each_range(
+      c_d0_0.num_nodes(), num_threads,
+      [&c_d0_0, &tri_vertices_ref, &quad_vertices_ref, &offsets, &edges,
+       &connections](std::int32_t f0, std::int32_t f1)
+      {
+        for (std::int32_t f = f0; f < f1; ++f)
+        {
+          std::span<const std::int32_t> fv = c_d0_0.links(f);
+          const graph::AdjacencyList<int>& vref
+              = fv.size() == 3 ? tri_vertices_ref : quad_vertices_ref;
+          const std::size_t offset = c_d0_0.offsets()[f];
+          for (std::size_t i = 0; i < fv.size(); ++i)
+          {
+            std::span<const int> v = vref.links(i);
+            const auto [v0, v1] = std::minmax(fv[v[0]], fv[v[1]]);
+            auto it = std::ranges::find_if(
+                std::next(edges.begin(), offsets[v0]),
+                std::next(edges.begin(), offsets[v0 + 1]),
+                [v1](const std::array<std::int32_t, 2>& e)
+                { return e[0] == v1; });
+            assert(it != std::next(edges.begin(), offsets[v0 + 1]));
+            connections[offset + i] = (*it)[1];
+          }
+        }
+      });
 
-  connections.shrink_to_fit();
-  return graph::AdjacencyList(std::move(connections), std::move(offsets));
+  return graph::AdjacencyList(std::move(connections),
+                              std::vector<std::int32_t>(c_d0_0.offsets()));
 }
 //-----------------------------------------------------------------------------
 } // namespace
@@ -1215,8 +1338,11 @@ mesh::compute_entities(const Topology& topology, int dim, CellType entity_type,
 //-----------------------------------------------------------------------------
 std::array<std::shared_ptr<graph::AdjacencyList<std::int32_t>>, 2>
 mesh::compute_connectivity(const Topology& topology, std::array<int, 2> d0,
-                           std::array<int, 2> d1)
+                           std::array<int, 2> d1, int num_threads)
 {
+  if (num_threads < 1)
+    throw std::invalid_argument("num_threads must be >= 1.");
+
   logger().info("Requesting connectivity ({}, {}) - ({}, {})",
                 std::to_string(d0[0]), std::to_string(d0[1]),
                 std::to_string(d1[0]), std::to_string(d1[1]));
@@ -1263,6 +1389,11 @@ mesh::compute_connectivity(const Topology& topology, std::array<int, 2> d0,
   // Start timer
   common::Timer timer(std::format("Compute connectivity {}-{}", d0[0], d1[1]));
 
+  std::shared_ptr<const common::IndexMap> vertex_map = topology.index_map(0);
+  assert(vertex_map);
+  const std::int32_t num_vertices
+      = vertex_map->size_local() + vertex_map->num_ghosts();
+
   // Decide how to compute the connectivity
   if (d0 == d1)
   {
@@ -1285,12 +1416,12 @@ mesh::compute_connectivity(const Topology& topology, std::array<int, 2> d0,
                         d0[0], d0[1], d1[0], d1[1]));
       }
       auto c_d1_d0 = std::make_shared<graph::AdjacencyList<std::int32_t>>(
-          compute_from_map(*c_d1_0, *c_d0_0));
+          compute_from_map(*c_d1_0, *c_d0_0, num_vertices, num_threads));
 
       logger().info("Computing mesh connectivity {}-{} from transpose.", d0[0],
                     d1[0]);
       auto c_d0_d1 = std::make_shared<graph::AdjacencyList<std::int32_t>>(
-          compute_from_transpose(*c_d1_d0, c_d0_0->num_nodes()));
+          compute_from_transpose(*c_d1_d0, c_d0_0->num_nodes(), num_threads));
       return {c_d0_d1, c_d1_d0};
     }
     else
@@ -1302,7 +1433,7 @@ mesh::compute_connectivity(const Topology& topology, std::array<int, 2> d0,
                     std::to_string(d0[0]), std::to_string(d1[0]));
       auto c_d0_d1 = std::make_shared<graph::AdjacencyList<std::int32_t>>(
           compute_from_transpose(*topology.connectivity(d1, d0),
-                                 c_d0_0->num_nodes()));
+                                 c_d0_0->num_nodes(), num_threads));
       return {c_d0_d1, nullptr};
     }
   }
@@ -1320,7 +1451,7 @@ mesh::compute_connectivity(const Topology& topology, std::array<int, 2> d0,
                       d0[0], d0[1], d1[0], d1[1]));
     }
     auto c_d0_d1 = std::make_shared<graph::AdjacencyList<std::int32_t>>(
-        compute_from_map(*c_d0_0, *c_d1_0));
+        compute_from_map(*c_d0_0, *c_d1_0, num_vertices, num_threads));
     return {c_d0_d1, nullptr};
   }
   else

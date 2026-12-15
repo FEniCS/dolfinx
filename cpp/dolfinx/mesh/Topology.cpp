@@ -1181,11 +1181,11 @@ bool Topology::create_entities(int dim, int num_threads)
   return true;
 }
 //-----------------------------------------------------------------------------
-void Topology::create_connectivity(int d0, int d1)
+void Topology::create_connectivity(int d0, int d1, int num_threads)
 {
   // Make sure entities exist
-  this->create_entities(d0);
-  this->create_entities(d1);
+  this->create_entities(d0, num_threads);
+  this->create_entities(d1, num_threads);
 
   // Get the number of different entity types in each dimension
   int num_d0 = this->entity_types(d0).size();
@@ -1197,7 +1197,8 @@ void Topology::create_connectivity(int d0, int d1)
     for (int i1 = 0; i1 < num_d1; ++i1)
     {
       // Compute connectivity
-      auto [c_d0_d1, c_d1_d0] = compute_connectivity(*this, {d0, i0}, {d1, i1});
+      auto [c_d0_d1, c_d1_d0]
+          = compute_connectivity(*this, {d0, i0}, {d1, i1}, num_threads);
 
       // NOTE: that to compute the (d0, d1) connections is it sometimes
       // necessary to compute the (d1, d0) connections. We store the

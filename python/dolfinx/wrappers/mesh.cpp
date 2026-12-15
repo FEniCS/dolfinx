@@ -10,6 +10,7 @@
 #include "dolfinx_wrappers/caster_mpi.h"
 #include "dolfinx_wrappers/mpi_wrappers.h"
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
@@ -157,8 +158,12 @@ void mesh(nb::module_& m)
       },
       nb::arg("topology"), nb::arg("dim"), nb::arg("entity_type"),
       nb::arg("num_threads"));
-  m.def("compute_connectivity", &dolfinx::mesh::compute_connectivity,
-        nb::arg("topology"), nb::arg("d0"), nb::arg("d1"));
+  m.def(
+      "compute_connectivity",
+      [](const dolfinx::mesh::Topology& topology, std::array<int, 2> d0,
+         std::array<int, 2> d1)
+      { return dolfinx::mesh::compute_connectivity(topology, d0, d1); },
+      nb::arg("topology"), nb::arg("d0"), nb::arg("d1"));
 
   // dolfinx::mesh::EntityMap class
   nb::class_<dolfinx::mesh::EntityMap>(m, "EntityMap", "EntityMap object")
@@ -277,8 +282,10 @@ void mesh(nb::module_& m)
       .def("create_cell_permutations",
            &dolfinx::mesh::Topology::create_cell_permutations,
            nb::arg("num_threads"))
-      .def("create_connectivity", &dolfinx::mesh::Topology::create_connectivity,
-           nb::arg("d0"), nb::arg("d1"))
+      .def(
+          "create_connectivity",
+          [](dolfinx::mesh::Topology& self, int d0, int d1)
+          { self.create_connectivity(d0, d1); }, nb::arg("d0"), nb::arg("d1"))
       .def(
           "get_entity_permutations",
           [](const dolfinx::mesh::Topology& self, int dim)
