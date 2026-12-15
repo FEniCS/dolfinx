@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include "dolfinx/common/IndexMap.h"
 #include "dolfinx/common/MPI.h"
 #include "dolfinx/graph/AdjacencyList.h"
 #include "dolfinx/graph/partitioners.h"
@@ -15,14 +16,19 @@
 #include "dolfinx/mesh/utils.h"
 #include "interval.h"
 #include "plaza.h"
-#include <algorithm>
+#include <cassert>
 #include <concepts>
+#include <cstdint>
 #include <dolfinx/common/log.h>
 #include <mpi.h>
+#include <numeric>
 #include <optional>
+#include <span>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace dolfinx::refinement
 {
@@ -31,17 +37,20 @@ namespace dolfinx::refinement
  * @brief Create a cell partitioner which maintains the partition of a coarse
  * mesh.
  *
+ * @note The returned function refers to `parent_mesh` and to the data
+ * viewed by `parent_cell`. Both must outlive it.
+ *
  * @tparam T floating point type of mesh geometry.
- * @param parent_mesh mesh indicating the partition scheme to use, i.e. the
+ * @param[in] parent_mesh mesh indicating the partition scheme to use, i.e. the
  * coarse mesh.
- * @param parent_cell list of cell indices mapping cells of the new refined mesh
- * into the coarse mesh, usually output of `refinement::refine`.
+ * @param[in] parent_cell list of cell indices mapping cells of the new refined
+ * mesh into the coarse mesh, usually output of `refinement::refine`.
  * @return The created cell partition function.
  */
 template <std::floating_point T>
 graph::partition_fn
 create_identity_partitioner(const mesh::Mesh<T>& parent_mesh,
-                            std::span<std::int32_t> parent_cell)
+                            std::span<const std::int32_t> parent_cell)
 {
   // TODO: optimize for non ghosted mesh?
 
@@ -60,10 +69,12 @@ create_identity_partitioner(const mesh::Mesh<T>& parent_mesh,
     std::int32_t num_cells = dual_graph.num_nodes();
     std::vector<std::int32_t> destinations(num_cells);
 
-    int rank = dolfinx::MPI::rank(comm);
+    // Owners are ranks on the parent mesh communicator. `comm` may be
+    // MPI_COMM_NULL.
+    const int rank = dolfinx::MPI::rank(parent_mesh.comm());
     for (std::size_t i = 0; i < destinations.size(); i++)
     {
-      bool parent_is_ghost_cell = parent_cell[i] > parent_num_cells;
+      bool parent_is_ghost_cell = parent_cell[i] >= parent_num_cells;
       if (parent_is_ghost_cell)
         destinations[i] = parent_cell_owners[parent_cell[i] - parent_num_cells];
       else
@@ -98,10 +109,11 @@ struct IdentityPartitionerPlaceholder
 /// relationships can be used to create MeshTags on the refined mesh
 /// from MeshTags on the parent mesh.
 ///
-/// @warning Using the default partitioner for a refined mesh, the
-/// refined mesh will **not** include ghosts cells (cells connected by
-/// facet to an owned cell) even if the parent mesh is ghosted.
-///
+/// @warning If `partitioner` is not callable, the refined mesh will
+/// **not** include ghost cells (cells connected by facet to an owned
+/// cell) even if the parent mesh is ghosted. With the default (identity)
+/// partitioner the refined mesh always includes ghost cells, regardless
+/// of `ghost_mode`.
 ///
 /// @param[in] mesh Input mesh to be refined.
 /// @param[in] edges Indices of the edges that should be split in the
