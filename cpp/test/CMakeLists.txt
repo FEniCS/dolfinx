@@ -106,6 +106,7 @@ add_executable(
   fem/form.cpp
   fem/functionspace.cpp
   fem/interpolation.cpp
+  mesh/boundary.cpp
   mesh/branching_manifold.cpp
   mesh/distributed_mesh.cpp
   mesh/generation.cpp
