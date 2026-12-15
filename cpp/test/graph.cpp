@@ -8,9 +8,14 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
+#include <dolfinx/common/MPI.h>
 #include <dolfinx/graph/AdjacencyList.h>
+#include <dolfinx/graph/partitioners.h>
 #include <dolfinx/graph/utils.h>
+#include <mpi.h>
+#include <numeric>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 using namespace dolfinx;
@@ -82,4 +87,40 @@ TEST_CASE("Invalid adjacency list arrays", "[graph]")
                   std::invalid_argument);
   CHECK_THROWS_AS(graph::regular_adjacency_list(data, 3),
                   std::invalid_argument);
+}
+
+TEST_CASE("Destination ranks with 64-bit node offsets", "[graph]")
+{
+  // One node per rank, connected in a chain, with global indices beyond
+  // the 32-bit range
+  const int rank = dolfinx::MPI::rank(MPI_COMM_WORLD);
+  const int size = dolfinx::MPI::size(MPI_COMM_WORLD);
+  constexpr std::int64_t offset = std::int64_t(1) << 33;
+  std::vector<std::int64_t> node_disp(size + 1);
+  std::iota(node_disp.begin(), node_disp.end(), offset);
+
+  // The owner comes first, then the neighbours in any order
+  std::vector<std::int64_t> edges;
+  std::vector<int> expected{rank};
+  for (int r : {rank - 1, rank + 1})
+  {
+    if (r >= 0 and r < size)
+    {
+      edges.push_back(offset + r);
+      expected.push_back(r);
+    }
+  }
+
+  const std::vector<std::int32_t> offsets
+      = {0, static_cast<std::int32_t>(edges.size())};
+  const graph::AdjacencyList<std::int64_t> graph(std::move(edges), offsets);
+  std::vector<int> dest
+      = graph::compute_destination_ranks(MPI_COMM_WORLD, graph, node_disp,
+                                         std::vector<int>{rank})
+            .array();
+  REQUIRE(!dest.empty());
+  CHECK(dest.front() == rank);
+  std::ranges::sort(dest);
+  std::ranges::sort(expected);
+  CHECK(dest == expected);
 }

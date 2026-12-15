@@ -40,10 +40,10 @@ extern "C"
 
 using namespace dolfinx;
 
-template <typename T>
+template <typename T, typename U>
 graph::AdjacencyList<int> dolfinx::graph::compute_destination_ranks(
     MPI_Comm comm, const graph::AdjacencyList<std::int64_t>& graph,
-    const std::vector<T>& node_disp, const std::vector<T>& part)
+    const std::vector<T>& node_disp, const std::vector<U>& part)
 {
   common::Timer timer("Extend graph destination ranks for halo");
 
@@ -237,6 +237,10 @@ graph::AdjacencyList<int> dolfinx::graph::compute_destination_ranks(
 template graph::AdjacencyList<int> dolfinx::graph::compute_destination_ranks(
     MPI_Comm comm, const graph::AdjacencyList<std::int64_t>& graph,
     const std::vector<int>& node_disp, const std::vector<int>& part);
+
+template graph::AdjacencyList<int> dolfinx::graph::compute_destination_ranks(
+    MPI_Comm comm, const graph::AdjacencyList<std::int64_t>& graph,
+    const std::vector<std::int64_t>& node_disp, const std::vector<int>& part);
 
 template graph::AdjacencyList<int> dolfinx::graph::compute_destination_ranks(
     MPI_Comm comm, const graph::AdjacencyList<std::int64_t>& graph,

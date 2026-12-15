@@ -6,80 +6,108 @@
 
 #pragma once
 
+#include "dolfinx/common/IndexMap.h"
 #include "dolfinx/common/MPI.h"
 #include "dolfinx/graph/AdjacencyList.h"
+#include "dolfinx/graph/partition.h"
 #include "dolfinx/graph/partitioners.h"
 #include "dolfinx/mesh/Mesh.h"
 #include "dolfinx/mesh/Topology.h"
 #include "dolfinx/mesh/cell_types.h"
 #include "dolfinx/mesh/utils.h"
 #include "interval.h"
+#include "option.h"
 #include "plaza.h"
 #include <algorithm>
+#include <cassert>
 #include <concepts>
+#include <cstdint>
 #include <dolfinx/common/log.h>
+#include <memory>
 #include <mpi.h>
+#include <numeric>
 #include <optional>
+#include <span>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace dolfinx::refinement
 {
 
-/**
- * @brief Create a cell partitioner which maintains the partition of a coarse
- * mesh.
- *
- * @tparam T floating point type of mesh geometry.
- * @param parent_mesh mesh indicating the partition scheme to use, i.e. the
- * coarse mesh.
- * @param parent_cell list of cell indices mapping cells of the new refined mesh
- * into the coarse mesh, usually output of `refinement::refine`.
- * @return The created cell partition function.
- */
+/// @brief Create a cell partitioner that maintains the partition of a
+/// parent (coarse) mesh.
+///
+/// Each cell is sent to the rank that owns its parent cell, and to the
+/// ranks that require it as a ghost. Ghosts are always computed; the
+/// `ghosting` argument of the returned function has no effect.
+///
+/// Destinations are ranks in the communicator of `parent_mesh`, so the
+/// new mesh must be created on a communicator with the same rank order.
+/// The returned function is collective on the communicator it is called
+/// with. For MPI_COMM_NULL it returns the owner ranks only.
+///
+/// @pre The graph passed to the returned function has one node per
+/// entry in `parent_cell`.
+///
+/// @note The returned function may outlive `parent_mesh` and
+/// `parent_cell`.
+///
+/// @tparam T Floating point type of mesh geometry.
+/// @param[in] parent_mesh Mesh indicating the partition to maintain,
+/// i.e. the coarse mesh.
+/// @param[in] parent_cell Local index (owned or ghost) of the cell in
+/// `parent_mesh` that is the parent of each cell to be partitioned,
+/// usually output of refinement::refine.
+/// @return The created cell partition function.
 template <std::floating_point T>
 graph::partition_fn
 create_identity_partitioner(const mesh::Mesh<T>& parent_mesh,
-                            std::span<std::int32_t> parent_cell)
+                            std::span<const std::int32_t> parent_cell)
 {
-  // TODO: optimize for non ghosted mesh?
+  auto topology = parent_mesh.topology();
+  assert(topology);
+  std::shared_ptr<const common::IndexMap> cell_map
+      = topology->index_map(topology->dim());
+  assert(cell_map);
 
-  return [&parent_mesh, parent_cell](
+  // Destination of each cell is the owner of its parent
+  std::vector<std::int32_t> destinations(parent_cell.size());
+  std::ranges::transform(
+      parent_cell, destinations.begin(),
+      [rank = dolfinx::MPI::rank(cell_map->comm()),
+       num_owned = cell_map->size_local(),
+       owners = cell_map->owners()](std::int32_t c) -> std::int32_t
+      { return c < num_owned ? rank : owners[c - num_owned]; });
+
+  return [destinations = std::move(destinations)](
              MPI_Comm comm, int /*nparts*/,
              const graph::AdjacencyList<std::int64_t>& dual_graph,
              std::optional<std::span<const std::int32_t>> /* cell_weights */,
              std::optional<std::span<const std::int32_t>> /* edge_weights */,
              bool /* ghosting */) -> graph::AdjacencyList<std::int32_t>
   {
-    auto parent_cell_im
-        = parent_mesh.topology()->index_map(parent_mesh.topology()->dim());
-    std::int32_t parent_num_cells = parent_cell_im->size_local();
-    std::span parent_cell_owners = parent_cell_im->owners();
-
-    std::int32_t num_cells = dual_graph.num_nodes();
-    std::vector<std::int32_t> destinations(num_cells);
-
-    int rank = dolfinx::MPI::rank(comm);
-    for (std::size_t i = 0; i < destinations.size(); i++)
+    const std::int64_t num_cells = dual_graph.num_nodes();
+    if (num_cells != static_cast<std::int64_t>(destinations.size()))
     {
-      bool parent_is_ghost_cell = parent_cell[i] >= parent_num_cells;
-      if (parent_is_ghost_cell)
-        destinations[i] = parent_cell_owners[parent_cell[i] - parent_num_cells];
-      else
-        destinations[i] = rank;
+      throw std::invalid_argument(
+          "Number of cells to partition does not match number of parent "
+          "cells.");
     }
 
     if (comm == MPI_COMM_NULL)
-      return graph::regular_adjacency_list(std::move(destinations), 1);
+      return graph::regular_adjacency_list(std::vector(destinations), 1);
 
-    std::vector<std::int32_t> node_disp(MPI::size(comm) + 1, 0);
-    std::int32_t local_size = dual_graph.num_nodes();
-    MPI_Allgather(&local_size, 1, dolfinx::MPI::mpi_t<std::int32_t>,
-                  node_disp.data() + 1, 1, dolfinx::MPI::mpi_t<std::int32_t>,
+    // Global offsets, which can exceed the 32-bit range
+    std::vector<std::int64_t> node_disp(dolfinx::MPI::size(comm) + 1, 0);
+    MPI_Allgather(&num_cells, 1, dolfinx::MPI::mpi_t<std::int64_t>,
+                  node_disp.data() + 1, 1, dolfinx::MPI::mpi_t<std::int64_t>,
                   comm);
     std::partial_sum(node_disp.begin(), node_disp.end(), node_disp.begin());
-    return compute_destination_ranks(comm, dual_graph, node_disp, destinations);
+    return graph::compute_destination_ranks(comm, dual_graph, node_disp,
+                                            destinations);
   };
 }
 
@@ -91,31 +119,30 @@ struct IdentityPartitionerPlaceholder
 /// @brief Refine a mesh with markers.
 ///
 /// The refined mesh can be optionally re-partitioned across processes.
-/// Passing `nullptr` for `partitioner`, refined cells will be on the
-/// same process as the parent cell.
+/// With the default `partitioner`, refined cells will be on the same
+/// process as the parent cell and the ghost layer is updated.
 ///
 /// Parent-child relationships can be optionally computed. Parent-child
 /// relationships can be used to create MeshTags on the refined mesh
 /// from MeshTags on the parent mesh.
 ///
-/// @warning Using the default partitioner for a refined mesh, the
-/// refined mesh will **not** include ghosts cells (cells connected by
+/// @warning Passing a null graph::partition_fn for `partitioner`,
+/// refined cells will be on the same process as the parent cell, but the
+/// refined mesh will **not** include ghost cells (cells connected by
 /// facet to an owned cell) even if the parent mesh is ghosted.
-///
 ///
 /// @param[in] mesh Input mesh to be refined.
 /// @param[in] edges Indices of the edges that should be split in the
 /// refinement. If not provided (`std::nullopt`), uniform refinement is
 /// performed.
-/// @param[in] partitioner (Optional) partitioner to be used to distribute the
-/// refined mesh. If not provided (`std::nullopt`) the partition of the coarse
-/// mesh will be maintained. If not callable, refined cells will be on the same
-/// process as the parent cell.
+/// @param[in] partitioner Partitioner used to distribute the refined
+/// mesh. If not provided, create_identity_partitioner is used, which
+/// requires `option` to include the computation of parent cells.
 /// @param[in] option Control the computation of parent facets, parent
 /// cells.
 /// @param[in] ghost_mode Ghost mode of the refined mesh, passed to
-/// `partitioner` when it is a graph::partition_fn; has no effect for
-/// the identity partitioner (see warning above).
+/// `partitioner` when it is a graph::partition_fn. Has no effect for
+/// the default partitioner, which always includes ghost cells.
 /// @return New mesh, and optional parent cell indices and parent facet
 /// indices.
 template <std::floating_point T>
@@ -154,7 +181,8 @@ refine(const mesh::Mesh<T>& mesh,
   mesh::Mesh<T> mesh1 = mesh::create_mesh(
       mesh.comm(), mesh.comm(), cell_adj.array(),
       mesh.geometry().cmaps().front(), mesh.comm(), new_vertex_coords, xshape,
-      graph::Partitioner{.fn = std::get<graph::partition_fn>(partitioner)},
+      graph::Partitioner{
+          .fn = std::move(std::get<graph::partition_fn>(partitioner))},
       ghost_mode, 2, 1);
 
   // Report the number of refined cells

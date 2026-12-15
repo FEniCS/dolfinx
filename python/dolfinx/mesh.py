@@ -1212,8 +1212,8 @@ def refine(
         ghost_mode: Ghost mode used in the mesh partitioning, passed to
             ``partitioner`` at call time if it is a callable. Has no
             effect if ``partitioner`` is an
-            :py:class:`IdentityPartitionerPlaceholder` (see the note
-            above).
+            :py:class:`IdentityPartitionerPlaceholder`, for which the
+            refined mesh always includes ghost cells.
 
     Returns:
        Refined mesh, (optional) parent cells, (optional) parent facets
