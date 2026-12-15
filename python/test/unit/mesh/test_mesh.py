@@ -1039,6 +1039,25 @@ def test_mesh_single_process_distribution(partitioner):
             assert adj.links(i).size == 2
 
 
+def test_create_connectivity_num_threads() -> None:
+    """Connectivity must not depend on the number of threads."""
+    pairs = ((0, 3), (1, 3), (2, 1), (1, 2))
+
+    def connectivity(num_threads: int) -> list[graph.AdjacencyList]:
+        topology = create_unit_cube(MPI.COMM_WORLD, 3, 3, 3).topology
+        for d0, d1 in pairs:
+            topology.create_connectivity(d0, d1, num_threads=num_threads)
+        return [topology.connectivity(d0, d1) for d0, d1 in pairs]
+
+    for c, c_ref in zip(connectivity(3), connectivity(1), strict=True):
+        np.testing.assert_array_equal(c.array, c_ref.array)
+        np.testing.assert_array_equal(c.offsets, c_ref.offsets)
+
+    topology = create_unit_cube(MPI.COMM_WORLD, 2, 2, 2).topology
+    with pytest.raises(ValueError, match="num_threads must be >= 1"):
+        topology.create_connectivity(0, 3, num_threads=0)
+
+
 def test_create_submesh_empty_on_some_ranks() -> None:
     """create_submesh must not deadlock when some ranks have zero entities."""
     mesh = create_unit_square(MPI.COMM_WORLD, 8, 8)
