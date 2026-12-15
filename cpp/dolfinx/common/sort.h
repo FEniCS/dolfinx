@@ -400,16 +400,8 @@ std::vector<std::int32_t> banded_sort(std::span<const S> x,
                    std::next(band_start.begin()));
 
   // Split the bands into groups of about n / num_ranges rows
-  std::vector<std::size_t> group_band(num_ranges + 1, num_bands);
-  group_band.front() = 0;
-  for (int g = 1; g < num_ranges; ++g)
-  {
-    const std::int32_t target = n * g / num_ranges;
-    group_band[g] = std::ranges::distance(
-        band_start.begin(),
-        std::ranges::lower_bound(band_start.begin() + group_band[g - 1],
-                                 band_start.end() - 1, target));
-  }
+  const std::vector<std::size_t> group_band
+      = common::balanced_groups(band_start, num_ranges);
 
   // Each item is a group of rows, so one group per thread
   common::for_each_range(

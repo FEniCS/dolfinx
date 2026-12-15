@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -231,6 +232,47 @@ std::vector<std::int32_t> counting_scatter(std::int64_t n, std::size_t num_keys,
                  { scatter(i0, i1, range_pos(t)); });
 
   return key_count;
+}
+
+/// @brief Width of the bands that group keys for a threaded counting
+/// sort.
+///
+/// Bands of consecutive keys keep the per-thread counts of
+/// common::counting_scatter small when there are many keys.
+///
+/// @param[in] num_keys Number of keys. Must be >= 1.
+/// @param[in] num_threads Number of threads. Must be >= 1.
+/// @return Smallest `shift` for which key `k` being in band `k >>
+/// shift` gives at most `256 * num_threads` bands.
+inline int band_shift(std::size_t num_keys, int num_threads)
+{
+  const std::size_t max_bands = 256 * static_cast<std::size_t>(num_threads);
+  int shift = 0;
+  while (((num_keys - 1) >> shift) >= max_bands)
+    ++shift;
+  return shift;
+}
+
+/// @brief Split consecutive bands of items into groups with similar
+/// numbers of items.
+/// @param[in] band_start Offset of the first item of each band, followed
+/// by the number of items.
+/// @param[in] num_groups Number of groups. Must be >= 1.
+/// @return First band of each group, followed by the number of bands.
+/// Groups may be empty.
+inline std::vector<std::size_t>
+balanced_groups(std::span<const std::int32_t> band_start, int num_groups)
+{
+  std::vector<std::size_t> group_band(num_groups + 1, band_start.size() - 1);
+  group_band.front() = 0;
+  const std::int64_t num_items = band_start.back();
+  for (int g = 1; g < num_groups; ++g)
+  {
+    const std::int64_t target = num_items * g / num_groups;
+    group_band[g] = std::ranges::distance(
+        band_start.begin(), std::ranges::lower_bound(band_start, target));
+  }
+  return group_band;
 }
 
 /// @brief Minimum and maximum of values, using multiple threads.

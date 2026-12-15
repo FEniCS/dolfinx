@@ -1070,7 +1070,7 @@ compute_from_transpose(const graph::AdjacencyList<std::int32_t>& c_d1_d0,
 {
   const std::int32_t num_entities_d1 = c_d1_d0.num_nodes();
   std::vector<std::int32_t> offsets(num_entities_d0 + 1, 0);
-  if (num_threads == 1)
+  if (num_threads == 1 or num_entities_d0 == 0)
   {
     for (std::int32_t e0 : c_d1_d0.array())
       ++offsets[e0 + 1];
@@ -1084,18 +1084,11 @@ compute_from_transpose(const graph::AdjacencyList<std::int32_t>& c_d1_d0,
     return graph::AdjacencyList(std::move(connections), std::move(offsets));
   }
 
-  if (num_entities_d0 == 0)
-    return graph::AdjacencyList(std::vector<std::int32_t>(),
-                                std::move(offsets));
-
   // A per-thread count table over the d0 entities would be too large, so
   // (d0, d1) pairs are first scattered stably into coarse bands of 2^shift
   // consecutive d0 entities. Each thread then owns whole bands, and the
   // pairs of a band are in increasing d1 order.
-  const std::size_t max_bands = 256 * static_cast<std::size_t>(num_threads);
-  int shift = 0;
-  while ((static_cast<std::size_t>(num_entities_d0 - 1) >> shift) >= max_bands)
-    ++shift;
+  const int shift = common::band_shift(num_entities_d0, num_threads);
   const std::size_t num_bands = ((num_entities_d0 - 1) >> shift) + 1;
 
   const std::size_t num_links = c_d1_d0.array().size();
@@ -1120,51 +1113,44 @@ compute_from_transpose(const graph::AdjacencyList<std::int32_t>& c_d1_d0,
             pairs[pos[e0 >> shift]++] = {e0, static_cast<std::int32_t>(e1)};
         }
       });
-  std::vector<std::int64_t> band_start(num_bands + 1, 0);
+  std::vector<std::int32_t> band_start(num_bands + 1, 0);
   std::partial_sum(band_size.begin(), band_size.end(),
                    std::next(band_start.begin()));
 
-  // Split the bands into groups of about num_links / num_ranges pairs
-  const int num_ranges = common::num_sub_ranges(num_bands, num_threads);
-  std::vector<std::size_t> group_band(num_ranges + 1, num_bands);
-  group_band.front() = 0;
-  for (int g = 1; g < num_ranges; ++g)
-  {
-    const std::int64_t target = num_links * g / num_ranges;
-    group_band[g] = std::distance(
-        band_start.begin(),
-        std::lower_bound(std::next(band_start.begin(), group_band[g - 1]),
-                         std::prev(band_start.end()), target));
-  }
-
-  // Count the links of each d0 entity, then fill them in pair order
-  auto for_each_group
-      = [&group_band, &band_start, num_ranges, num_threads](auto&& f)
-  {
-    common::for_each_range(
-        num_ranges, num_threads,
-        [&group_band, &band_start, &f](std::int64_t g0, std::int64_t g1)
+  // The links of a band start at its first pair, so each band is counted
+  // and filled independently
+  const int num_groups = common::num_sub_ranges(num_bands, num_threads);
+  const std::vector<std::size_t> group_band
+      = common::balanced_groups(band_start, num_groups);
+  std::vector<std::int32_t> connections(num_links);
+  common::for_each_range(
+      num_groups, num_groups,
+      [&group_band, &band_start, &pairs, &offsets, &connections, shift,
+       num_entities_d0](std::int64_t g0, std::int64_t g1)
+      {
+        std::vector<std::int32_t> pos(std::size_t(1) << shift);
+        for (std::size_t b = group_band[g0]; b < group_band[g1]; ++b)
         {
-          for (std::int64_t g = g0; g < g1; ++g)
-            f(band_start[group_band[g]], band_start[group_band[g + 1]]);
-        });
-  };
-  for_each_group(
-      [&pairs, &offsets](std::int64_t p0, std::int64_t p1)
-      {
-        for (std::int64_t p = p0; p < p1; ++p)
-          ++offsets[pairs[p][0] + 1];
-      });
-  std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
+          const std::span<const std::array<std::int32_t, 2>> band(
+              pairs.get() + band_start[b], pairs.get() + band_start[b + 1]);
+          const std::int64_t e_begin = std::int64_t(b) << shift;
+          const std::int64_t e_end = std::min<std::int64_t>(
+              e_begin + std::ssize(pos), num_entities_d0);
 
-  std::vector<std::int32_t> connections(offsets.back());
-  std::vector<std::int32_t> pos(offsets.begin(), std::prev(offsets.end()));
-  for_each_group(
-      [&pairs, &pos, &connections](std::int64_t p0, std::int64_t p1)
-      {
-        for (std::int64_t p = p0; p < p1; ++p)
-          connections[pos[pairs[p][0]]++] = pairs[p][1];
+          std::ranges::fill(pos, 0);
+          for (auto [e0, e1] : band)
+            ++pos[e0 - e_begin];
+          std::int32_t offset = band_start[b];
+          for (std::int64_t e = e_begin; e < e_end; ++e)
+          {
+            offsets[e] = offset;
+            offset += std::exchange(pos[e - e_begin], offset);
+          }
+          for (auto [e0, e1] : band)
+            connections[pos[e0 - e_begin]++] = e1;
+        }
       });
+  offsets.back() = num_links;
 
   return graph::AdjacencyList(std::move(connections), std::move(offsets));
 }
@@ -1186,48 +1172,47 @@ compute_from_map(const graph::AdjacencyList<std::int32_t>& c_d0_0,
                  std::int32_t num_vertices, int num_threads)
 {
   const std::int32_t num_edges = c_d1_0.num_nodes();
-  auto lower = [&c_d1_0](std::int32_t e) -> std::array<std::int32_t, 2>
+
+  // Vertices of an edge, lowest first
+  auto edge_vertices
+      = [&c_d1_0](std::int32_t e) -> std::pair<std::int32_t, std::int32_t>
   {
     std::span<const std::int32_t> v = c_d1_0.links(e);
     assert(v.size() == 2);
-    return v[0] < v[1] ? std::array{v[0], v[1]} : std::array{v[1], v[0]};
+    return std::minmax(v[0], v[1]);
+  };
+
+  // Post-increment, atomic if threaded
+  auto increment = [num_threads](std::int32_t& c) -> std::int32_t
+  {
+    return num_threads == 1 ? c++
+                            : std::atomic_ref<std::int32_t>(c).fetch_add(
+                                  1, std::memory_order_relaxed);
   };
 
   // (upper vertex, edge) of each edge, grouped by lower vertex
   std::vector<std::int32_t> offsets(num_vertices + 1, 0);
   common::for_each_range(
       num_edges, num_threads,
-      [&lower, &offsets, num_threads](std::int32_t e0, std::int32_t e1)
+      [&edge_vertices, &increment, &offsets](std::int32_t e0, std::int32_t e1)
       {
         for (std::int32_t e = e0; e < e1; ++e)
-        {
-          std::int32_t& c = offsets[lower(e)[0] + 1];
-          if (num_threads == 1)
-            ++c;
-          else
-            std::atomic_ref<std::int32_t>(c).fetch_add(
-                1, std::memory_order_relaxed);
-        }
+          increment(offsets[edge_vertices(e).first + 1]);
       });
   std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
 
   std::vector<std::int32_t> pos(offsets.begin(), std::prev(offsets.end()));
   std::vector<std::array<std::int32_t, 2>> edges(num_edges);
-  common::for_each_range(
-      num_edges, num_threads,
-      [&lower, &pos, &edges, num_threads](std::int32_t e0, std::int32_t e1)
-      {
-        for (std::int32_t e = e0; e < e1; ++e)
-        {
-          const std::array<std::int32_t, 2> v = lower(e);
-          std::int32_t& p = pos[v[0]];
-          const std::int32_t slot
-              = num_threads == 1 ? p++
-                                 : std::atomic_ref<std::int32_t>(p).fetch_add(
-                                       1, std::memory_order_relaxed);
-          edges[slot] = {v[1], e};
-        }
-      });
+  common::for_each_range(num_edges, num_threads,
+                         [&edge_vertices, &increment, &pos,
+                          &edges](std::int32_t e0, std::int32_t e1)
+                         {
+                           for (std::int32_t e = e0; e < e1; ++e)
+                           {
+                             const auto [v0, v1] = edge_vertices(e);
+                             edges[increment(pos[v0])] = {v1, e};
+                           }
+                         });
   pos = std::vector<std::int32_t>();
 
   // Number of edges for a tri/quad is the same as number of vertices so

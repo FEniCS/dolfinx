@@ -283,7 +283,7 @@ TEST_CASE("Threaded connectivity matches serial", "[mesh][threading]")
   auto connectivity = [&base, &pairs](int num_threads)
   {
     mesh::Topology topology = *base;
-    std::vector<std::vector<std::int32_t>> c;
+    std::vector<graph::AdjacencyList<std::int32_t>> c;
     for (std::array<int, 2> p : pairs)
     {
       topology.create_connectivity(p[0], p[1], num_threads);
@@ -293,17 +293,16 @@ TEST_CASE("Threaded connectivity matches serial", "[mesh][threading]")
         {
           std::shared_ptr<const graph::AdjacencyList<std::int32_t>> a
               = topology.connectivity({p[0], int(i0)}, {p[1], int(i1)});
-          if (!a)
-            continue;
-          c.emplace_back(a->array().begin(), a->array().end());
-          c.emplace_back(a->offsets().begin(), a->offsets().end());
+          if (a)
+            c.push_back(*a);
         }
       }
     }
     return c;
   };
 
-  const std::vector<std::vector<std::int32_t>> serial = connectivity(1);
+  const std::vector<graph::AdjacencyList<std::int32_t>> serial
+      = connectivity(1);
   for (int num_threads : {2, 3, 7, 64})
   {
     INFO("num_threads = " << num_threads);
