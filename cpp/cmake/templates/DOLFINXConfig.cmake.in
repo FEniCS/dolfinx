@@ -6,6 +6,11 @@
 # FIXME: Check that naming conforms to CMake standards
 
 @PACKAGE_INIT@
+
+# find_dependency records the policy settings in effect when it is defined.
+if(POLICY CMP0144)
+  cmake_policy(SET CMP0144 NEW)
+endif()
 include(CMakeFindDependencyMacro)
 
 # PETSc/SLEPc pkg-config discovery helpers, shared with the DOLFINx build
