@@ -5,7 +5,6 @@
 // SPDX-License-Identifier:    LGPL-3.0-or-later
 
 #include <catch2/catch_test_macros.hpp>
-#include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/MPI.h>
@@ -45,14 +44,14 @@ TEST_CASE("Identity partitioner sends cells to the parent cell owner",
       std::vector<std::int32_t>(parent_cell.size() + 1, 0));
 
   const graph::partition_fn partitioner
-      = refinement::create_identity_partitioner(m, std::span(parent_cell));
+      = refinement::create_identity_partitioner(m, parent_cell);
   const graph::AdjacencyList<std::int32_t> dest
       = partitioner(MPI_COMM_WORLD, dolfinx::MPI::size(MPI_COMM_WORLD),
                     dual_graph, std::nullopt, std::nullopt, false);
-  REQUIRE(dest.num_nodes() == static_cast<std::int32_t>(parent_cell.size()));
-  const int rank = dolfinx::MPI::rank(MPI_COMM_WORLD);
-  for (std::int32_t c = 0; c < num_owned; ++c)
-    CHECK(dest.links(c).front() == rank);
-  for (std::size_t g = 0; g < owners.size(); ++g)
-    CHECK(dest.links(num_owned + g).front() == owners[g]);
+
+  // Owned cells stay on this rank, ghosts go to their owner
+  std::vector<std::int32_t> expected(num_owned,
+                                     dolfinx::MPI::rank(MPI_COMM_WORLD));
+  expected.insert(expected.end(), owners.begin(), owners.end());
+  CHECK(dest.array() == expected);
 }
