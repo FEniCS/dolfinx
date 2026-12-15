@@ -1073,14 +1073,15 @@ compute_from_transpose(const graph::AdjacencyList<std::int32_t>& c_d1_d0,
   if (num_threads == 1 or num_entities_d0 == 0)
   {
     for (std::int32_t e0 : c_d1_d0.array())
-      ++offsets[e0 + 1];
+      ++offsets[e0];
     std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
 
-    std::vector<std::int32_t> pos(offsets.begin(), std::prev(offsets.end()));
+    // Fill each row from its end, which turns the end offsets into start
+    // offsets
     std::vector<std::int32_t> connections(offsets.back());
-    for (std::int32_t e1 = 0; e1 < num_entities_d1; ++e1)
+    for (std::int32_t e1 = num_entities_d1 - 1; e1 >= 0; --e1)
       for (std::int32_t e0 : c_d1_d0.links(e1))
-        connections[pos[e0]++] = e1;
+        connections[--offsets[e0]] = e1;
     return graph::AdjacencyList(std::move(connections), std::move(offsets));
   }
 
@@ -1182,38 +1183,39 @@ compute_from_map(const graph::AdjacencyList<std::int32_t>& c_d0_0,
     return std::minmax(v[0], v[1]);
   };
 
-  // Post-increment, atomic if threaded
-  auto increment = [num_threads](std::int32_t& c) -> std::int32_t
+  // Add to a counter and return its new value, atomic if threaded
+  auto add = [num_threads](std::int32_t& c, std::int32_t a) -> std::int32_t
   {
-    return num_threads == 1 ? c++
+    return num_threads == 1 ? c += a
                             : std::atomic_ref<std::int32_t>(c).fetch_add(
-                                  1, std::memory_order_relaxed);
+                                  a, std::memory_order_relaxed)
+                                  + a;
   };
 
-  // (upper vertex, edge) of each edge, grouped by lower vertex
+  // (upper vertex, edge) of each edge, grouped by lower vertex. Each
+  // group is filled from its end, which turns the end offsets into start
+  // offsets. The order within a group is arbitrary.
   std::vector<std::int32_t> offsets(num_vertices + 1, 0);
   common::for_each_range(
       num_edges, num_threads,
-      [&edge_vertices, &increment, &offsets](std::int32_t e0, std::int32_t e1)
+      [&edge_vertices, &add, &offsets](std::int32_t e0, std::int32_t e1)
       {
         for (std::int32_t e = e0; e < e1; ++e)
-          increment(offsets[edge_vertices(e).first + 1]);
+          add(offsets[edge_vertices(e).first], 1);
       });
   std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
 
-  std::vector<std::int32_t> pos(offsets.begin(), std::prev(offsets.end()));
   std::vector<std::array<std::int32_t, 2>> edges(num_edges);
-  common::for_each_range(num_edges, num_threads,
-                         [&edge_vertices, &increment, &pos,
-                          &edges](std::int32_t e0, std::int32_t e1)
-                         {
-                           for (std::int32_t e = e0; e < e1; ++e)
-                           {
-                             const auto [v0, v1] = edge_vertices(e);
-                             edges[increment(pos[v0])] = {v1, e};
-                           }
-                         });
-  pos = std::vector<std::int32_t>();
+  common::for_each_range(
+      num_edges, num_threads,
+      [&edge_vertices, &add, &offsets, &edges](std::int32_t e0, std::int32_t e1)
+      {
+        for (std::int32_t e = e0; e < e1; ++e)
+        {
+          const auto [v0, v1] = edge_vertices(e);
+          edges[add(offsets[v0], -1)] = {v1, e};
+        }
+      });
 
   // Number of edges for a tri/quad is the same as number of vertices so
   // AdjacencyList will have same offset pattern
