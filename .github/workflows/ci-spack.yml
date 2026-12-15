@@ -2,6 +2,8 @@ name: "CI (RHEL clone: gcc, oneAPI)"
 
 on:
   push:
+    branches:
+      - schnellerhase/ghosted-meshtags
     tags:
       - "v*"
   pull_request:
