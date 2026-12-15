@@ -44,10 +44,9 @@ extern "C"
 
 using namespace dolfinx;
 
-template <typename T, typename U>
-graph::AdjacencyList<int> dolfinx::graph::compute_destination_ranks(
+graph::AdjacencyList<int> graph::compute_destination_ranks(
     MPI_Comm comm, const graph::AdjacencyList<std::int64_t>& graph,
-    const std::vector<T>& node_disp, const std::vector<U>& part)
+    std::span<const std::int64_t> node_disp, std::span<const int> part)
 {
   common::Timer timer("Extend graph destination ranks for halo");
 
@@ -70,12 +69,10 @@ graph::AdjacencyList<int> dolfinx::graph::compute_destination_ranks(
       {
         auto it = std::ranges::upper_bound(node_disp, node1);
         int remote_rank = std::ranges::distance(node_disp.begin(), it) - 1;
-        node_to_dest.push_back(
-            {remote_rank, node1, static_cast<std::int64_t>(part[node0])});
+        node_to_dest.push_back({remote_rank, node1, part[node0]});
       }
       else
-        node_to_dest.push_back(
-            {rank, node1, static_cast<std::int64_t>(part[node0])});
+        node_to_dest.push_back({rank, node1, part[node0]});
     }
   }
 
@@ -171,10 +168,10 @@ graph::AdjacencyList<int> dolfinx::graph::compute_destination_ranks(
   // then add the received data, and the make unique.
   std::vector<std::array<int, 2>> local_node_to_dest;
   local_node_to_dest.reserve(2 * part.size() + 2 * recv_buffer.size());
-  for (auto d : part)
+  for (int d : part)
   {
     local_node_to_dest.push_back(
-        {static_cast<int>(local_node_to_dest.size()), static_cast<int>(d)});
+        {static_cast<int>(local_node_to_dest.size()), d});
   }
   for (std::size_t i = 0; i < recv_buffer.size(); i += 2)
   {
@@ -236,21 +233,6 @@ graph::AdjacencyList<int> dolfinx::graph::compute_destination_ranks(
 
   return g;
 }
-
-/// @cond
-template graph::AdjacencyList<int> dolfinx::graph::compute_destination_ranks(
-    MPI_Comm comm, const graph::AdjacencyList<std::int64_t>& graph,
-    const std::vector<int>& node_disp, const std::vector<int>& part);
-
-template graph::AdjacencyList<int> dolfinx::graph::compute_destination_ranks(
-    MPI_Comm comm, const graph::AdjacencyList<std::int64_t>& graph,
-    const std::vector<std::int64_t>& node_disp, const std::vector<int>& part);
-
-template graph::AdjacencyList<int> dolfinx::graph::compute_destination_ranks(
-    MPI_Comm comm, const graph::AdjacencyList<std::int64_t>& graph,
-    const std::vector<unsigned long long>& node_disp,
-    const std::vector<unsigned long long>& part);
-/// @endcond
 
 //-----------------------------------------------------------------------------
 #ifdef HAS_PTSCOTCH
@@ -544,11 +526,14 @@ finalise_partition(MPI_Comm pcomm, bool ghosting,
                    const std::vector<idx_t>& node_disp,
                    const std::vector<idx_t>& part)
 {
+  std::vector<int> owners(part.begin(), part.end());
   graph::AdjacencyList<int> dest
       = (ghosting and pcomm != MPI_COMM_NULL)
-            ? graph::compute_destination_ranks(pcomm, graph, node_disp, part)
-            : graph::regular_adjacency_list(
-                  std::vector<int>(part.begin(), part.end()), 1);
+            ? graph::compute_destination_ranks(
+                  pcomm, graph,
+                  std::vector<std::int64_t>(node_disp.begin(), node_disp.end()),
+                  owners)
+            : graph::regular_adjacency_list(std::move(owners), 1);
   if (pcomm != MPI_COMM_NULL)
     MPI_Comm_free(&pcomm);
   return dest;
@@ -918,13 +903,16 @@ graph::partition_fn graph::kahip::partitioner(int mode, int seed,
                         &comm);
     timer2.stop();
 
+    std::vector<int> owners(part.begin(), part.end());
     if (ghosting)
-      return graph::compute_destination_ranks(comm, graph, node_disp, part);
-    else
     {
-      return regular_adjacency_list(std::vector<int>(part.begin(), part.end()),
-                                    1);
+      return graph::compute_destination_ranks(
+          comm, graph,
+          std::vector<std::int64_t>(node_disp.begin(), node_disp.end()),
+          owners);
     }
+    else
+      return regular_adjacency_list(std::move(owners), 1);
   };
 }
 //----------------------------------------------------------------------------

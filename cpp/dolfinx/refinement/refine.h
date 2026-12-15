@@ -23,6 +23,7 @@
 #include <concepts>
 #include <cstdint>
 #include <dolfinx/common/log.h>
+#include <iterator>
 #include <memory>
 #include <mpi.h>
 #include <numeric>
@@ -49,9 +50,6 @@ namespace dolfinx::refinement
 /// The returned function is collective on the communicator it is called
 /// with. For MPI_COMM_NULL it returns the owner ranks only.
 ///
-/// @pre The graph passed to the returned function has one node per
-/// entry in `parent_cell`.
-///
 /// @note The returned function may outlive `parent_mesh` and
 /// `parent_cell`.
 ///
@@ -60,7 +58,8 @@ namespace dolfinx::refinement
 /// i.e. the coarse mesh.
 /// @param[in] parent_cell Local index (owned or ghost) of the cell in
 /// `parent_mesh` that is the parent of each cell to be partitioned,
-/// usually output of refinement::refine.
+/// usually output of refinement::refine. Has one entry per node of the
+/// graph passed to the returned function.
 /// @return The created cell partition function.
 template <std::floating_point T>
 graph::partition_fn
@@ -73,23 +72,24 @@ create_identity_partitioner(const mesh::Mesh<T>& parent_mesh,
       = topology->index_map(topology->dim());
   assert(cell_map);
 
+  const std::int32_t num_owned = cell_map->size_local();
+
 #ifndef NDEBUG
-  if (std::ranges::any_of(parent_cell,
-                          [num_cells = cell_map->size_local()
-                                       + cell_map->num_ghosts()](std::int32_t c)
-                          { return c < 0 or c >= num_cells; }))
+  const std::int32_t num_local = num_owned + cell_map->num_ghosts();
+  if (std::ranges::any_of(parent_cell, [&num_local](std::int32_t c)
+                          { return c < 0 or c >= num_local; }))
   {
     throw std::out_of_range("Parent cell index out of range.");
   }
 #endif
 
   // Destination of each cell is the owner of its parent
+  const int rank = dolfinx::MPI::rank(cell_map->comm());
+  const std::span<const int> owners = cell_map->owners();
   std::vector<int> destinations(parent_cell.size());
   std::ranges::transform(
       parent_cell, destinations.begin(),
-      [rank = dolfinx::MPI::rank(cell_map->comm()),
-       num_owned = cell_map->size_local(),
-       owners = cell_map->owners()](std::int32_t c) -> int
+      [&rank, &num_owned, &owners](std::int32_t c)
       { return c < num_owned ? rank : owners[c - num_owned]; });
 
   return [destinations = std::move(destinations)](
@@ -100,7 +100,7 @@ create_identity_partitioner(const mesh::Mesh<T>& parent_mesh,
              bool /* ghosting */) -> graph::AdjacencyList<std::int32_t>
   {
     const std::int64_t num_cells = dual_graph.num_nodes();
-    if (num_cells != static_cast<std::int64_t>(destinations.size()))
+    if (num_cells != std::ssize(destinations))
     {
       throw std::invalid_argument(
           "Number of cells to partition does not match number of parent "
@@ -108,7 +108,7 @@ create_identity_partitioner(const mesh::Mesh<T>& parent_mesh,
     }
 
     if (comm == MPI_COMM_NULL)
-      return graph::regular_adjacency_list(std::vector(destinations), 1);
+      return graph::regular_adjacency_list(destinations, 1);
 
     // Global offsets, which can exceed the 32-bit range
     std::vector<std::int64_t> node_disp(dolfinx::MPI::size(comm) + 1, 0);
@@ -130,7 +130,8 @@ struct IdentityPartitionerPlaceholder
 ///
 /// The refined mesh can be optionally re-partitioned across processes.
 /// With the default `partitioner`, refined cells will be on the same
-/// process as the parent cell and the ghost layer is updated.
+/// process as the parent cell and the refined mesh always includes
+/// ghost cells.
 ///
 /// Parent-child relationships can be optionally computed. Parent-child
 /// relationships can be used to create MeshTags on the refined mesh
@@ -151,7 +152,7 @@ struct IdentityPartitionerPlaceholder
 /// cells.
 /// @param[in] ghost_mode Ghost mode of the refined mesh, passed to
 /// `partitioner` when it is a graph::partition_fn. Has no effect for
-/// the default partitioner, which always includes ghost cells.
+/// the default partitioner.
 /// @return New mesh, and optional parent cell indices and parent facet
 /// indices.
 template <std::floating_point T>

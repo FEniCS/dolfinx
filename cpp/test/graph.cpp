@@ -15,7 +15,6 @@
 #include <mpi.h>
 #include <numeric>
 #include <stdexcept>
-#include <utility>
 #include <vector>
 
 using namespace dolfinx;
@@ -91,36 +90,23 @@ TEST_CASE("Invalid adjacency list arrays", "[graph]")
 
 TEST_CASE("Destination ranks with 64-bit node offsets", "[graph]")
 {
-  // One node per rank, connected in a chain, with global indices beyond
-  // the 32-bit range
+  // One node per rank, each with an edge to the node on the next rank
+  // (cyclic), with global indices beyond the 32-bit range
   const int rank = dolfinx::MPI::rank(MPI_COMM_WORLD);
   const int size = dolfinx::MPI::size(MPI_COMM_WORLD);
   constexpr std::int64_t offset = std::int64_t(1) << 33;
   std::vector<std::int64_t> node_disp(size + 1);
   std::iota(node_disp.begin(), node_disp.end(), offset);
+  const graph::AdjacencyList<std::int64_t> graph
+      = graph::regular_adjacency_list(
+          std::vector<std::int64_t>{offset + (rank + 1) % size}, 1);
 
-  // The owner comes first, then the neighbours in any order
-  std::vector<std::int64_t> edges;
+  // Each node goes to its owner, then to the previous rank
   std::vector<int> expected{rank};
-  for (int r : {rank - 1, rank + 1})
-  {
-    if (r >= 0 and r < size)
-    {
-      edges.push_back(offset + r);
-      expected.push_back(r);
-    }
-  }
+  if (size > 1)
+    expected.push_back((rank + size - 1) % size);
 
-  const std::vector<std::int32_t> offsets
-      = {0, static_cast<std::int32_t>(edges.size())};
-  const graph::AdjacencyList<std::int64_t> graph(std::move(edges), offsets);
-  std::vector<int> dest
-      = graph::compute_destination_ranks(MPI_COMM_WORLD, graph, node_disp,
-                                         std::vector<int>{rank})
-            .array();
-  REQUIRE(!dest.empty());
-  CHECK(dest.front() == rank);
-  std::ranges::sort(dest);
-  std::ranges::sort(expected);
-  CHECK(dest == expected);
+  const graph::AdjacencyList<int> dest = graph::compute_destination_ranks(
+      MPI_COMM_WORLD, graph, node_disp, std::vector<int>{rank});
+  CHECK(dest.array() == expected);
 }
