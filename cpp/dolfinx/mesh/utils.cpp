@@ -10,6 +10,7 @@
 #include "cell_types.h"
 #include "graphbuild.h"
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/log.h>
@@ -305,10 +306,17 @@ bool mesh::is_vertex_dof_layout(CellType cell_type,
 std::vector<std::int32_t> mesh::exterior_facet_indices(const Topology& topology,
                                                        int facet_type_idx)
 {
+  const int tdim = topology.dim();
+  if (facet_type_idx < 0
+      or static_cast<std::size_t>(facet_type_idx)
+             >= topology.entity_types(tdim - 1).size())
+  {
+    throw std::out_of_range(
+        "facet_type_idx out of range for Topology::entity_types(tdim - 1).");
+  }
+
   // Facet-to-cell connectivity for each cell type that has the facet
   // type, so a facet's cells are the union of its links
-  const int tdim = topology.dim();
-  auto facet_map = topology.index_maps(tdim - 1).at(facet_type_idx);
   std::vector<std::shared_ptr<const graph::AdjacencyList<std::int32_t>>> f_to_c;
   const int num_cell_types = topology.entity_types(tdim).size();
   for (int j = 0; j < num_cell_types; ++j)
@@ -323,6 +331,7 @@ std::vector<std::int32_t> mesh::exterior_facet_indices(const Topology& topology,
   }
 
   // Find all owned facets (not ghost) with only one attached cell
+  auto facet_map = topology.index_maps(tdim - 1).at(facet_type_idx);
   std::vector<std::int32_t> facets;
   for (std::int32_t f = 0; f < facet_map->size_local(); ++f)
   {

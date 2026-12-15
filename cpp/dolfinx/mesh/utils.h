@@ -808,7 +808,10 @@ template <std::floating_point T, MarkerFn<T> U>
 std::vector<std::int32_t> locate_entities_boundary(const Mesh<T>& mesh, int dim,
                                                    U marker)
 {
-  if (mesh.topology()->entity_types(dim).size() > 1)
+  // Cells (dim == tdim) are rejected by the called overload
+  auto topology = mesh.topology();
+  assert(topology);
+  if (dim != topology->dim() and topology->entity_types(dim).size() > 1)
   {
     throw std::runtime_error(
         "Multiple entity types of this dimension. Specify entity type index");

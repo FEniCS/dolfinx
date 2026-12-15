@@ -9,7 +9,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <cstdint>
+#include <dolfinx/common/IndexMap.h>
+#include <dolfinx/fem/CoordinateElement.h>
 #include <dolfinx/graph/AdjacencyList.h>
+#include <dolfinx/graph/partition.h>
 #include <dolfinx/mesh/Mesh.h>
 #include <dolfinx/mesh/Topology.h>
 #include <dolfinx/mesh/cell_types.h>
@@ -110,4 +113,52 @@ TEST_CASE("Boundary entities of a mesh with two facet types", "[mesh]")
                   std::runtime_error);
   CHECK_THROWS_AS(mesh::locate_entities_boundary(mesh, tdim - 1, left, 2),
                   std::out_of_range);
+}
+
+TEST_CASE("Boundary entities of a mesh with two cell types", "[mesh]")
+{
+  using mdspan3x_t
+      = md::mdspan<const double,
+                   md::extents<std::size_t, 3, md::dynamic_extent>>;
+  auto right = [](mdspan3x_t x)
+  {
+    std::vector<std::int8_t> m(x.extent(1));
+    for (std::size_t i = 0; i < x.extent(1); ++i)
+      m[i] = x(0, i) > 2 - 1e-10;
+    return m;
+  };
+
+  // Two triangles on [0, 1]^2 and a quadrilateral on [1, 2]x[0, 1]
+  const std::vector<std::int64_t> triangles{0, 1, 2, 1, 2, 3};
+  const std::vector<std::int64_t> quads{1, 4, 3, 5};
+  const std::vector<double> x{0, 0, 1, 0, 0, 1, 1, 1, 2, 0, 2, 1};
+  const std::vector<fem::CoordinateElement<double>> elements{
+      fem::CoordinateElement<double>(mesh::CellType::triangle, 1),
+      fem::CoordinateElement<double>(mesh::CellType::quadrilateral, 1)};
+  mesh::Mesh<double> mesh = mesh::create_mesh(
+      MPI_COMM_SELF, MPI_COMM_SELF, {triangles, quads}, elements, MPI_COMM_SELF,
+      x, {x.size() / 2, 2},
+      graph::Partitioner{.fn = graph::partition_fn(nullptr)},
+      mesh::GhostMode::none, 2, 1);
+  std::shared_ptr<const mesh::Topology> topology = mesh.topology();
+  REQUIRE(topology->entity_types(2).size() == 2);
+  REQUIRE(topology->entity_types(1).size() == 1);
+
+  // Connectivity not yet computed, and invalid facet type
+  CHECK_THROWS_AS(mesh::exterior_facet_indices(*topology), std::runtime_error);
+  CHECK_THROWS_AS(mesh::exterior_facet_indices(*topology, 1),
+                  std::out_of_range);
+
+  // 8 facets, of which 2 are interior: one between the triangles and
+  // one between a triangle and the quadrilateral
+  mesh.topology_mutable()->create_connectivity(1, 2);
+  CHECK(topology->index_map(1)->size_local() == 8);
+  CHECK(mesh::exterior_facet_indices(*topology).size() == 6);
+
+  CHECK(mesh::locate_entities_boundary(mesh, 1, right).size() == 1);
+  CHECK(mesh::locate_entities_boundary(mesh, 0, right).size() == 2);
+
+  // Cells are not supported, whatever the number of cell types
+  CHECK_THROWS_AS(mesh::locate_entities_boundary(mesh, 2, right),
+                  std::invalid_argument);
 }
