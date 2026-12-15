@@ -21,6 +21,7 @@
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
@@ -547,13 +548,24 @@ TEST_CASE("Threaded cell centroids match serial", "[mesh][threading]")
     }
   }
 
-  for (int num_threads : {1, 2, 3, 7, 64})
+  const std::vector<double> serial = mesh::impl::compute_cell_centroids(
+      MPI_COMM_SELF, std::span<const int>(num_vertices), cells, MPI_COMM_SELF,
+      std::span<const double>(x), 3, 1);
+  REQUIRE(serial.size() == ref.size());
+  // The compiler can fuse multiply-adds differently in the reference loop.
+  for (std::size_t i = 0; i < ref.size(); ++i)
+  {
+    CAPTURE(i);
+    CHECK_THAT(serial[i], Catch::Matchers::WithinRel(ref[i], 1e-15));
+  }
+
+  for (int num_threads : {2, 3, 7, 64})
   {
     INFO("num_threads = " << num_threads);
     CHECK(mesh::impl::compute_cell_centroids(
               MPI_COMM_SELF, std::span<const int>(num_vertices), cells,
               MPI_COMM_SELF, std::span<const double>(x), 3, num_threads)
-          == ref);
+          == serial);
   }
   CHECK_THROWS_AS(mesh::impl::compute_cell_centroids(
                       MPI_COMM_SELF, std::span<const int>(num_vertices), cells,
