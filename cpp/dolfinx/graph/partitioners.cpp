@@ -894,31 +894,34 @@ graph::partition_fn graph::kahip::partitioner(int mode, int seed,
       adjcwgt.assign(edge_weights->begin(), edge_weights->end());
 
     // Build adjacency list data
-    common::Timer timer1("KaHIP: build adjacency data");
     std::vector<T> node_disp(dolfinx::MPI::size(comm) + 1, 0);
-    const T num_local_nodes = graph.num_nodes();
+    std::vector<T> array, offsets;
+    {
+      common::Timer timer1("KaHIP: build adjacency data");
+      const T num_local_nodes = graph.num_nodes();
 
-    // KaHIP internally relies on an unsigned long long int type, which is not
-    // easily convertible to a general mpi type due to platform specific
-    // differences. So we can not rely on the general mpi_t<> mapping and do it
-    // by hand in this sole occurrence.
-    MPI_Allgather(&num_local_nodes, 1, MPI_UNSIGNED_LONG_LONG,
-                  node_disp.data() + 1, 1, MPI_UNSIGNED_LONG_LONG, comm);
-    std::partial_sum(node_disp.begin(), node_disp.end(), node_disp.begin());
-    std::vector<T> array(graph.array().begin(), graph.array().end());
-    std::vector<T> offsets(graph.offsets().begin(), graph.offsets().end());
-    timer1.stop();
+      // KaHIP internally relies on an unsigned long long int type, which is
+      // not easily convertible to a general mpi type due to platform specific
+      // differences. So we can not rely on the general mpi_t<> mapping and do
+      // it by hand in this sole occurrence.
+      MPI_Allgather(&num_local_nodes, 1, MPI_UNSIGNED_LONG_LONG,
+                    node_disp.data() + 1, 1, MPI_UNSIGNED_LONG_LONG, comm);
+      std::partial_sum(node_disp.begin(), node_disp.end(), node_disp.begin());
+      array.assign(graph.array().begin(), graph.array().end());
+      offsets.assign(graph.offsets().begin(), graph.offsets().end());
+    }
 
     // Call KaHIP to partition graph
-    common::Timer timer2("KaHIP: call ParHIPPartitionKWay");
     std::vector<T> part(graph.num_nodes());
-    int edgecut = 0;
-    double _imbalance = imbalance;
-    ParHIPPartitionKWay(node_disp.data(), offsets.data(), array.data(),
-                        vwgt.data(), adjcwgt.data(), &nparts, &_imbalance,
-                        suppress_output, seed, mode, &edgecut, part.data(),
-                        &comm);
-    timer2.stop();
+    {
+      common::Timer timer1("KaHIP: call ParHIPPartitionKWay");
+      int edgecut = 0;
+      double _imbalance = imbalance;
+      ParHIPPartitionKWay(node_disp.data(), offsets.data(), array.data(),
+                          vwgt.data(), adjcwgt.data(), &nparts, &_imbalance,
+                          suppress_output, seed, mode, &edgecut, part.data(),
+                          &comm);
+    }
 
     std::vector<int> owners(part.begin(), part.end());
     if (ghosting)
