@@ -334,6 +334,7 @@ TEST_CASE("Distributed dual graph matches serial", "[mesh][threading]")
   const std::vector<std::int64_t> all_cells
       = test::cube(MPI_COMM_SELF, n).first;
   const std::int64_t num_cells = all_cells.size() / 4;
+  const std::array types{mesh::CellType::tetrahedron};
 
   for (bool shuffle : {false, true})
   {
@@ -347,22 +348,43 @@ TEST_CASE("Distributed dual graph matches serial", "[mesh][threading]")
 
     std::array<std::int64_t, 2> range
         = common::local_range(rank, num_cells, size);
-    std::vector<std::int64_t> cells;
-    for (std::int64_t c = range[0]; c < range[1]; ++c)
+    std::vector<std::int64_t> ordered_cells;
+    for (std::int64_t c : order)
     {
-      std::span cell(all_cells.data() + 4 * order[c], 4);
-      cells.insert(cells.end(), cell.begin(), cell.end());
+      std::span cell(all_cells.data() + 4 * c, 4);
+      ordered_cells.insert(ordered_cells.end(), cell.begin(), cell.end());
     }
+    const std::vector<std::span<const std::int64_t>> input{
+        std::span<const std::int64_t>(ordered_cells)
+            .subspan(4 * range[0], 4 * (range[1] - range[0]))};
 
-    const std::array types{mesh::CellType::tetrahedron};
-    const std::vector<std::span<const std::int64_t>> input{cells};
-    const graph::AdjacencyList<std::int64_t> serial
-        = mesh::build_dual_graph(comm, types, input, 2, 1);
-    for (int num_threads : {2, 3, 7, 64})
+    // Graph of the whole mesh, built without communication
+    const graph::AdjacencyList<std::int64_t> reference
+        = mesh::build_dual_graph(MPI_COMM_SELF, types, {ordered_cells}, 2, 1);
+
+    // With no bound on the cells per facet, every facet goes to a post
+    // office, so each local edge is also returned as a duplicate
+    for (std::optional<std::int32_t> max_links :
+         {std::optional<std::int32_t>(2), std::optional<std::int32_t>()})
     {
-      const graph::AdjacencyList<std::int64_t> threaded
-          = mesh::build_dual_graph(comm, types, input, 2, num_threads);
-      CHECK(threaded == serial);
+      const graph::AdjacencyList<std::int64_t> serial
+          = mesh::build_dual_graph(comm, types, input, max_links, 1);
+      REQUIRE(serial.num_nodes() == range[1] - range[0]);
+      for (std::int32_t c = 0; c < serial.num_nodes(); ++c)
+      {
+        // Links are unsorted if the graph is built on one rank
+        std::span<const std::int64_t> e = serial.links(c);
+        std::span<const std::int64_t> e_ref = reference.links(range[0] + c);
+        CHECK(std::ranges::is_permutation(e, e_ref));
+      }
+
+      for (int num_threads : {2, 3, 7, 64})
+      {
+        const graph::AdjacencyList<std::int64_t> threaded
+            = mesh::build_dual_graph(comm, types, input, max_links,
+                                     num_threads);
+        CHECK(threaded == serial);
+      }
     }
   }
 }

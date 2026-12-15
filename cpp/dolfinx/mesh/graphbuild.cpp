@@ -10,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/common/Timer.h>
@@ -19,7 +20,6 @@
 #include <dolfinx/common/threading.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <iterator>
-#include <limits>
 #include <memory>
 #include <mpi.h>
 #include <numeric>
@@ -312,7 +312,8 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
     assert(vertex_range[0] <= vertex_range[1]);
   }
   logger().debug("Max. vertices per facet={}", max_vertices_per_facet);
-  const std::int32_t buffer_shape1 = max_vertices_per_facet + 1;
+  // 64-bit, as the buffer sizes (facets * columns) can exceed 2^31
+  const std::size_t buffer_shape1 = max_vertices_per_facet + 1;
 
   // Build list of dest ranks (post offices), and the number and
   // displacement of the facets to send to each
