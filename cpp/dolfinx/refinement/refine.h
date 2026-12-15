@@ -58,9 +58,12 @@ namespace dolfinx::refinement
 /// @param[in] parent_mesh Mesh indicating the partition to maintain,
 /// i.e. the coarse mesh.
 /// @param[in] parent_cell Local index (owned or ghost) of the cell in
-/// `parent_mesh` that is the parent of each cell to be partitioned,
-/// usually output of refinement::refine. Has one entry per node of the
-/// graph passed to the returned function.
+/// `parent_mesh` that is the parent of each cell to be partitioned, e.g.
+/// from plaza::compute_refinement_data or
+/// interval::compute_refinement_data. Must have one entry per node of
+/// the graph passed to the returned function, in the same order. The
+/// parent cells returned by refinement::refine follow the cell order
+/// before distribution, not the order of the cells in the refined mesh.
 /// @return The created cell partition function.
 template <std::floating_point T>
 graph::partition_fn
