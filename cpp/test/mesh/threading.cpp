@@ -395,20 +395,18 @@ TEST_CASE("Threaded geometry utilities match serial", "[mesh][threading]")
   using mdspan3x_t
       = md::mdspan<const double,
                    md::extents<std::size_t, 3, md::dynamic_extent>>;
-  auto half = [](mdspan3x_t x)
+  auto x_below = [](double a)
   {
-    std::vector<std::int8_t> m(x.extent(1));
-    for (std::size_t i = 0; i < x.extent(1); ++i)
-      m[i] = x(0, i) < 0.5 + 1e-10;
-    return m;
+    return [a](mdspan3x_t x)
+    {
+      std::vector<std::int8_t> m(x.extent(1));
+      for (std::size_t i = 0; i < x.extent(1); ++i)
+        m[i] = x(0, i) < a + 1e-10;
+      return m;
+    };
   };
-  auto left = [](mdspan3x_t x)
-  {
-    std::vector<std::int8_t> m(x.extent(1));
-    for (std::size_t i = 0; i < x.extent(1); ++i)
-      m[i] = x(0, i) < 1e-10;
-    return m;
-  };
+  const auto half = x_below(0.5);
+  const auto left = x_below(0);
 
   // A one-cube mesh has fewer boundary facets than the largest thread
   // count
@@ -501,6 +499,10 @@ TEST_CASE("Threaded geometry utilities match serial", "[mesh][threading]")
         }
         for (int dim = 0; dim < tdim; ++dim)
         {
+          CHECK(mesh::compute_incident_entities(*mesh.topology(), ext_ref,
+                                                tdim - 1, dim, num_threads)
+                == mesh::compute_incident_entities(*mesh.topology(), ext_ref,
+                                                   tdim - 1, dim, 1));
           CHECK(mesh::locate_entities_boundary(mesh, dim, left, 0, num_threads)
                 == boundary_ref[dim]);
         }
@@ -518,9 +520,11 @@ TEST_CASE("Threaded geometry utilities match serial", "[mesh][threading]")
 
 TEST_CASE("Threaded cell centroids match serial", "[mesh][threading]")
 {
-  // Two cell types over 50 random points, with every point on every
-  // rank so the coordinate exchange is local
-  constexpr int num_points = 50;
+  // Two cell types over random points, with every point on every rank so
+  // the coordinate exchange is local. Cell vertices are looked up in a
+  // table for few points, and in a hash map for many.
+  const int num_points = GENERATE(50, 5000);
+  CAPTURE(num_points);
   std::mt19937 engine;
   std::uniform_real_distribution<double> xdist(0, 1);
   std::uniform_int_distribution<std::int64_t> vdist(0, num_points - 1);

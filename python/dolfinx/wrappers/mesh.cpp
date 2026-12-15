@@ -443,7 +443,7 @@ void mesh(nb::module_& m)
         std::vector<double> centroid
             = dolfinx::mesh::impl::compute_cell_centroids(
                 comm.get(), num_vertices_per_cell, cells, commg.get(),
-                std::span<const double>(x.data(), x.size()), gdim);
+                std::span<const double>(x.data(), x.size()), gdim, 1);
         std::array<std::size_t, 2> cshape
             = {centroid.size() / static_cast<std::size_t>(gdim),
                static_cast<std::size_t>(gdim)};

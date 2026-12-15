@@ -607,19 +607,16 @@ std::vector<T> sorted_union(const std::vector<std::span<const T>>& lists,
     }
 
     // Read marked values in order
-    std::vector<std::vector<T>> values_t(
-        common::num_sub_ranges(marked.size(), num_threads));
-    common::for_each_range(
-        marked.size(), num_threads,
-        [&marked, &values_t, vmin](int t, std::int64_t i0, std::int64_t i1)
-        {
-          for (std::int64_t i = i0; i < i1; ++i)
-          {
-            if (marked[i])
-              values_t[t].push_back(vmin + i);
-          }
-        });
-    return common::concatenate(std::move(values_t));
+    return common::collect<T>(marked.size(), num_threads,
+                              [&marked, vmin](std::int64_t i0, std::int64_t i1,
+                                              std::vector<T>& values)
+                              {
+                                for (std::int64_t i = i0; i < i1; ++i)
+                                {
+                                  if (marked[i])
+                                    values.push_back(vmin + i);
+                                }
+                              });
   }
   else
   {
