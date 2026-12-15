@@ -1044,7 +1044,8 @@ def test_create_connectivity_num_threads() -> None:
     pairs = ((0, 3), (1, 3), (2, 1), (1, 2))
 
     def connectivity(num_threads: int) -> list[graph.AdjacencyList]:
-        topology = create_unit_cube(MPI.COMM_WORLD, 3, 3, 3).topology
+        # Partitioners may not be deterministic, so use one rank per mesh
+        topology = create_unit_cube(MPI.COMM_SELF, 3, 3, 3).topology
         for d0, d1 in pairs:
             topology.create_connectivity(d0, d1, num_threads=num_threads)
         return [topology.connectivity(d0, d1) for d0, d1 in pairs]
