@@ -2,7 +2,10 @@ include_guard(GLOBAL)
 
 # Generate the C implementation and header of a UFL form.
 function(dolfinx_generate_form form output)
-  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  # Reuse the caller's interpreter: each search runs several subprocesses.
+  if(NOT Python3_Interpreter_FOUND)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  endif()
   get_filename_component(stem "${form}" NAME_WE)
   set(source "${CMAKE_CURRENT_BINARY_DIR}/${stem}.c")
   add_custom_command(

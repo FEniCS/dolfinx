@@ -140,17 +140,15 @@ function(dolfinx_add_demo name)
 
   # Test targets (used by the DOLFINx testing system). To select one
   # number of processes use, e.g.: ctest -R demo_poisson_np_3
-  if(BUILD_TESTING)
-    foreach(N 1 2 3)
-      add_test(
-        NAME ${_target}_np_${N}
-        COMMAND
-          ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${N} ${MPIEXEC_PREFLAGS}
-          $<TARGET_FILE:${_target}> ${MPIEXEC_POSTFLAGS}
-      )
-      # Tells ctest how many physical cores (i.e., ${N}) are needed for each
-      # test, preventing oversubscription when using e.g. `ctest -j2`.
-      set_tests_properties(${_target}_np_${N} PROPERTIES PROCESSORS ${N})
-    endforeach()
-  endif()
+  foreach(N 1 2 3)
+    add_test(
+      NAME ${_target}_np_${N}
+      COMMAND
+        ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${N} ${MPIEXEC_PREFLAGS}
+        $<TARGET_FILE:${_target}> ${MPIEXEC_POSTFLAGS}
+    )
+    # Tells ctest how many physical cores (i.e., ${N}) are needed for each
+    # test, preventing oversubscription when using e.g. `ctest -j2`.
+    set_tests_properties(${_target}_np_${N} PROPERTIES PROCESSORS ${N})
+  endforeach()
 endfunction()

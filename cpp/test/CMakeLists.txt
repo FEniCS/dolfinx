@@ -5,8 +5,10 @@ project(dolfinx-tests LANGUAGES C CXX)
 if(PROJECT_IS_TOP_LEVEL)
   include(CTest) # enables testing
   find_package(DOLFINX REQUIRED)
-  include("${DOLFINX_DIR}/DolfinxDeveloperCompilerFlags.cmake")
+  list(APPEND CMAKE_MODULE_PATH "${DOLFINX_DIR}")
+  include(DolfinxDeveloperCompilerFlags)
 endif()
+include(DolfinxFFCx)
 
 find_package(Catch2 3 REQUIRED)
 
@@ -64,10 +66,6 @@ if(_gpu_language)
   enable_language(${_gpu_language})
 endif()
 
-if(PROJECT_IS_TOP_LEVEL)
-  set(DOLFINX_CMAKE_MODULE_DIR "${DOLFINX_DIR}")
-endif()
-include("${DOLFINX_CMAKE_MODULE_DIR}/DolfinxFFCx.cmake")
 dolfinx_generate_form(fem/expr.py _expr_source)
 dolfinx_generate_form(poisson.py _poisson_source)
 

@@ -31,24 +31,26 @@ find_dependency(
 )
 unset(_dolfinx_boost_hints)
 
-# Scope the module path even when find_dependency returns early.
-function(_dolfinx_find_module found)
-  list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
-  find_dependency(${ARGN} MODULE)
-  if(ARGV1 STREQUAL "UFCxPython")
-    set(UFCX_VERSION "${UFCX_VERSION}" PARENT_SCOPE)
-    set(UFCX_SIGNATURE "${UFCX_SIGNATURE}" PARENT_SCOPE)
-  endif()
-  set(${found} TRUE PARENT_SCOPE)
-endfunction()
+# Macros, so that return() leaves this file.
+macro(_dolfinx_not_found message)
+  set(DOLFINX_FOUND FALSE)
+  set(DOLFINX_NOT_FOUND_MESSAGE "${message}")
+  return()
+endmacro()
 
+# Find a package using a module installed alongside this file. Not
+# find_dependency(), which returns before CMAKE_MODULE_PATH is restored.
 macro(_dolfinx_require_module name)
-  set(_dolfinx_module_found FALSE)
-  _dolfinx_find_module(_dolfinx_module_found ${name} ${ARGN})
-  if(NOT _dolfinx_module_found)
-    set(DOLFINX_FOUND FALSE)
-    set(DOLFINX_NOT_FOUND_MESSAGE "DOLFINX requires ${name}.")
-    return()
+  set(_dolfinx_quiet "")
+  if(DOLFINX_FIND_QUIETLY)
+    set(_dolfinx_quiet QUIET)
+  endif()
+  list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}")
+  find_package(${name} ${ARGN} MODULE ${_dolfinx_quiet})
+  list(POP_FRONT CMAKE_MODULE_PATH)
+  unset(_dolfinx_quiet)
+  if(NOT ${name}_FOUND)
+    _dolfinx_not_found("DOLFINX requires ${name}.")
   endif()
 endmacro()
 
@@ -98,12 +100,7 @@ if("@HDF5_FOUND@")
     set(HDF5_PREFER_PARALLEL TRUE)
     find_dependency(HDF5 COMPONENTS C)
     if(NOT (HDF5_IS_PARALLEL OR HDF5_PROVIDES_PARALLEL))
-      set(DOLFINX_FOUND FALSE)
-      set(
-        DOLFINX_NOT_FOUND_MESSAGE
-        "DOLFINX requires an MPI-enabled HDF5 build."
-      )
-      return()
+      _dolfinx_not_found("DOLFINX requires an MPI-enabled HDF5 build.")
     endif()
   endif()
 endif()
@@ -115,21 +112,24 @@ if("@PETSC_FOUND@")
       dolfinx_python_prefix_hint(petsc PETSC_DIR)
     endif()
     dolfinx_prepend_pkgconfig_path(PETSC_DIR)
-    pkg_search_module(PETSC QUIET IMPORTED_TARGET PETSc>=3.15 petsc>=3.15)
+    pkg_search_module(
+      PETSC
+      QUIET
+      IMPORTED_TARGET
+      PETSc>=@DOLFINX_PETSC_VERSION@
+      petsc>=@DOLFINX_PETSC_VERSION@
+    )
     if(NOT TARGET PkgConfig::PETSC)
-      set(DOLFINX_FOUND FALSE)
-      set(
-        DOLFINX_NOT_FOUND_MESSAGE
-        "DOLFINX requires PETSc >= 3.15 (pkg-config)."
+      _dolfinx_not_found(
+        "DOLFINX requires PETSc >= @DOLFINX_PETSC_VERSION@ (pkg-config)."
       )
-      return()
     endif()
   endif()
 
   # As when building DOLFINx: PETSc commonly bundles the libraries it was
   # built with (graph partitioners, SuperLU_DIST), so its prefix is a
   # search hint for them.
-  if(DEFINED PETSC_PREFIX AND PETSC_PREFIX)
+  if(PETSC_PREFIX)
     list(APPEND CMAKE_PREFIX_PATH ${PETSC_PREFIX})
   endif()
 endif()
@@ -144,14 +144,16 @@ if("@SLEPC_FOUND@")
     # above if PkgConfig::PETSC was already defined by the consumer.
     dolfinx_prepend_pkgconfig_path(PETSC_DIR)
     dolfinx_prepend_pkgconfig_path(SLEPC_DIR)
-    pkg_search_module(SLEPC QUIET IMPORTED_TARGET slepc>=3.15)
+    pkg_search_module(
+      SLEPC
+      QUIET
+      IMPORTED_TARGET
+      slepc>=@DOLFINX_SLEPC_VERSION@
+    )
     if(NOT TARGET PkgConfig::SLEPC)
-      set(DOLFINX_FOUND FALSE)
-      set(
-        DOLFINX_NOT_FOUND_MESSAGE
-        "DOLFINX requires SLEPc >= 3.15 (pkg-config)."
+      _dolfinx_not_found(
+        "DOLFINX requires SLEPc >= @DOLFINX_SLEPC_VERSION@ (pkg-config)."
       )
-      return()
     endif()
   endif()
 endif()
@@ -159,7 +161,7 @@ endif()
 if("@ADIOS2_FOUND@")
   find_dependency(
     ADIOS2
-    2.8.1
+    @DOLFINX_ADIOS2_VERSION@
     COMPONENTS
     CXX
     MPI
@@ -171,17 +173,17 @@ endif()
 # consumer has to be able to resolve them too.
 if(NOT @BUILD_SHARED_LIBS@)
   if("@SCOTCH_FOUND@")
-    find_dependency(SCOTCH 7.0.1 CONFIG)
+    find_dependency(SCOTCH @DOLFINX_SCOTCH_VERSION@ CONFIG)
   endif()
   if("@ParMETIS_FOUND@")
-    _dolfinx_require_module(ParMETIS 4.0.2)
+    _dolfinx_require_module(ParMETIS @DOLFINX_PARMETIS_VERSION@)
   endif()
   if("@KaHIP_FOUND@")
     _dolfinx_require_module(KaHIP)
   endif()
   if("@SuperLU_DIST_FOUND@")
     dolfinx_prepend_pkgconfig_path(PETSC_DIR)
-    _dolfinx_require_module(SuperLU_DIST 9.4.0)
+    _dolfinx_require_module(SuperLU_DIST @DOLFINX_SUPERLU_DIST_VERSION@)
   endif()
 endif()
 

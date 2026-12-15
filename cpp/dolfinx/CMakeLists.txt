@@ -291,48 +291,48 @@ install(
 # Dependencies that ship pkg-config metadata.
 set(PKG_REQUIRES spdlog basix pugixml)
 if(_DOLFINX_USE_PETSC AND TARGET PkgConfig::PETSC)
-  list(APPEND PKG_REQUIRES "${PETSC_MODULE_NAME} >= 3.15")
+  list(APPEND PKG_REQUIRES "${PETSC_MODULE_NAME} >= ${DOLFINX_PETSC_VERSION}")
 endif()
 if(_DOLFINX_USE_SLEPC AND TARGET PkgConfig::SLEPC)
-  list(APPEND PKG_REQUIRES "${SLEPC_MODULE_NAME} >= 3.15")
+  list(APPEND PKG_REQUIRES "${SLEPC_MODULE_NAME} >= ${DOLFINX_SLEPC_VERSION}")
 endif()
 set(PKG_REQUIRES_PRIVATE "")
 if(_DOLFINX_USE_SUPERLU_DIST AND SuperLU_DIST_FOUND)
-  set(PKG_REQUIRES_PRIVATE "superlu_dist >= 9.4.0")
+  set(PKG_REQUIRES_PRIVATE "superlu_dist >= ${DOLFINX_SUPERLU_DIST_VERSION}")
 endif()
 list(JOIN PKG_REQUIRES ", " PKG_REQUIRES)
 
 # Use the selected MPI, HDF5 and ADIOS2 artifacts. These dependencies
-# can be provided by packages without suitable .pc files.
+# can be provided by packages without suitable .pc files. Libraries are
+# listed in link order, dependents first.
 set(_pkg_libs "")
-foreach(_library IN LISTS MPI_CXX_LIBRARIES)
-  list(APPEND _pkg_libs "\"${_library}\"")
-endforeach()
-if(MPI_CXX_LINK_FLAGS)
-  list(APPEND _pkg_libs "${MPI_CXX_LINK_FLAGS}")
-endif()
 set(_pkg_include_targets Boost::headers)
 if(TARGET UFCxPython::UFCxPython)
   list(APPEND _pkg_include_targets UFCxPython::UFCxPython)
 elseif(TARGET ufcx::ufcx)
   list(APPEND _pkg_include_targets ufcx::ufcx)
 endif()
+if(_DOLFINX_USE_ADIOS2 AND ADIOS2_FOUND)
+  string(REPLACE "_mpi" "" _adios2_target "${_adios2_mpi_target}")
+  foreach(_target ${_adios2_mpi_target} ${_adios2_target})
+    if(TARGET ${_target})
+      list(APPEND _pkg_libs "\"$<TARGET_LINKER_FILE:${_target}>\"")
+    endif()
+  endforeach()
+  list(APPEND _pkg_include_targets ${_adios2_mpi_target})
+endif()
 if(_DOLFINX_USE_HDF5 AND HDF5_FOUND)
   get_target_property(_hdf5_target_type hdf5::hdf5 TYPE)
   if(NOT _hdf5_target_type STREQUAL "INTERFACE_LIBRARY")
-    list(PREPEND _pkg_libs "\"$<TARGET_LINKER_FILE:hdf5::hdf5>\"")
+    list(APPEND _pkg_libs "\"$<TARGET_LINKER_FILE:hdf5::hdf5>\"")
   endif()
   list(APPEND _pkg_include_targets hdf5::hdf5)
 endif()
-if(_DOLFINX_USE_ADIOS2 AND ADIOS2_FOUND)
-  list(PREPEND _pkg_libs "\"$<TARGET_LINKER_FILE:${_adios2_mpi_target}>\"")
-  foreach(_target adios2::cxx adios2::cxx11)
-    if(TARGET ${_target})
-      list(INSERT _pkg_libs 1 "\"$<TARGET_LINKER_FILE:${_target}>\"")
-      break()
-    endif()
-  endforeach()
-  list(APPEND _pkg_include_targets "${_adios2_mpi_target}")
+foreach(_library IN LISTS MPI_CXX_LIBRARIES)
+  list(APPEND _pkg_libs "\"${_library}\"")
+endforeach()
+if(MPI_CXX_LINK_FLAGS)
+  list(APPEND _pkg_libs "${MPI_CXX_LINK_FLAGS}")
 endif()
 list(JOIN _pkg_libs " " PKG_LIBS)
 
@@ -399,20 +399,16 @@ endforeach()
 list(JOIN _pkg_cflags " " PKG_CFLAGS)
 
 # Locate our own headers and library relative to the installed .pc file.
-file(
-  RELATIVE_PATH
-  _pkg_to_prefix
-  "${CMAKE_INSTALL_FULL_LIBDIR}/pkgconfig"
-  "${CMAKE_INSTALL_PREFIX}"
+cmake_path(
+  RELATIVE_PATH CMAKE_INSTALL_PREFIX
+  BASE_DIRECTORY "${CMAKE_INSTALL_FULL_LIBDIR}/pkgconfig"
+  OUTPUT_VARIABLE _pkg_to_prefix
 )
-string(REGEX REPLACE "/$" "" _pkg_to_prefix "${_pkg_to_prefix}")
 set(PKG_PREFIX "\${pcfiledir}/${_pkg_to_prefix}")
+# APPEND discards the prefix if the directory is absolute.
 foreach(_dir LIBDIR INCLUDEDIR)
-  if(IS_ABSOLUTE "${CMAKE_INSTALL_${_dir}}")
-    set(PKG_${_dir} "${CMAKE_INSTALL_${_dir}}")
-  else()
-    set(PKG_${_dir} "\${prefix}/${CMAKE_INSTALL_${_dir}}")
-  endif()
+  set(PKG_${_dir} "\${prefix}")
+  cmake_path(APPEND PKG_${_dir} "${CMAKE_INSTALL_${_dir}}")
 endforeach()
 configure_file(
   ${DOLFINX_SOURCE_DIR}/cmake/templates/dolfinx.pc.in
