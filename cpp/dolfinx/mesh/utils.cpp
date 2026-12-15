@@ -20,6 +20,7 @@
 #include <dolfinx/graph/partition.h>
 #include <format>
 #include <iterator>
+#include <memory>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -304,21 +305,33 @@ bool mesh::is_vertex_dof_layout(CellType cell_type,
 std::vector<std::int32_t> mesh::exterior_facet_indices(const Topology& topology,
                                                        int facet_type_idx)
 {
+  // Facet-to-cell connectivity for each cell type that has the facet
+  // type, so a facet's cells are the union of its links
   const int tdim = topology.dim();
-  auto f_to_c = topology.connectivity(tdim - 1, tdim);
-  if (!f_to_c)
+  auto facet_map = topology.index_maps(tdim - 1).at(facet_type_idx);
+  std::vector<std::shared_ptr<const graph::AdjacencyList<std::int32_t>>> f_to_c;
+  for (std::size_t j = 0; j < topology.entity_types(tdim).size(); ++j)
+  {
+    if (auto c = topology.connectivity({tdim - 1, facet_type_idx},
+                                       {tdim, static_cast<int>(j)}))
+    {
+      f_to_c.push_back(c);
+    }
+  }
+  if (f_to_c.empty())
   {
     throw std::runtime_error(
         "Facet to cell connectivity has not been computed.");
   }
 
   // Find all owned facets (not ghost) with only one attached cell
-  auto facet_map = topology.index_maps(tdim - 1).at(facet_type_idx);
-
   std::vector<std::int32_t> facets;
   for (std::int32_t f = 0; f < facet_map->size_local(); ++f)
   {
-    if (f_to_c->num_links(f) == 1)
+    std::int32_t num_cells = 0;
+    for (const auto& c : f_to_c)
+      num_cells += c->num_links(f);
+    if (num_cells == 1)
       facets.push_back(f);
   }
 
