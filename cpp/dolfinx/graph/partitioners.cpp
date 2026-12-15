@@ -6,7 +6,9 @@
 
 #include "partitioners.h"
 #include <algorithm>
+#include <array>
 #include <boost/unordered/unordered_flat_set.hpp>
+#include <cassert>
 #include <cstdint>
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/common/Timer.h>
@@ -14,10 +16,12 @@
 #include <dolfinx/common/sort.h>
 #include <format>
 #include <functional>
+#include <iterator>
 #include <numeric>
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #ifdef HAS_PTSCOTCH

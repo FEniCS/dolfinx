@@ -1208,7 +1208,8 @@ def refine(
             distributing the refined mesh. If ``None`` is passed no
             redistribution will happen.
         option: Controls whether parent cells and/or parent facets are
-            computed.
+            computed. Must include parent cells if ``partitioner`` is an
+            :py:class:`IdentityPartitionerPlaceholder` (default).
         ghost_mode: Ghost mode used in the mesh partitioning, passed to
             ``partitioner`` at call time if it is a callable. Has no
             effect if ``partitioner`` is an

@@ -12,7 +12,9 @@
 #include <dolfinx/graph/partition.h>
 #include <dolfinx/mesh/Mesh.h>
 #include <dolfinx/mesh/Topology.h>
+#include <dolfinx/mesh/cell_types.h>
 #include <dolfinx/mesh/generation.h>
+#include <dolfinx/mesh/types.h>
 #include <dolfinx/refinement/refine.h>
 #include <memory>
 #include <mpi.h>

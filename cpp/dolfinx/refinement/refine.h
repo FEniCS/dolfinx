@@ -73,13 +73,23 @@ create_identity_partitioner(const mesh::Mesh<T>& parent_mesh,
       = topology->index_map(topology->dim());
   assert(cell_map);
 
+#ifndef NDEBUG
+  if (std::ranges::any_of(parent_cell,
+                          [num_cells = cell_map->size_local()
+                                       + cell_map->num_ghosts()](std::int32_t c)
+                          { return c < 0 or c >= num_cells; }))
+  {
+    throw std::out_of_range("Parent cell index out of range.");
+  }
+#endif
+
   // Destination of each cell is the owner of its parent
-  std::vector<std::int32_t> destinations(parent_cell.size());
+  std::vector<int> destinations(parent_cell.size());
   std::ranges::transform(
       parent_cell, destinations.begin(),
       [rank = dolfinx::MPI::rank(cell_map->comm()),
        num_owned = cell_map->size_local(),
-       owners = cell_map->owners()](std::int32_t c) -> std::int32_t
+       owners = cell_map->owners()](std::int32_t c) -> int
       { return c < num_owned ? rank : owners[c - num_owned]; });
 
   return [destinations = std::move(destinations)](
