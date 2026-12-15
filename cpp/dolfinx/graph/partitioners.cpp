@@ -9,6 +9,7 @@
 #include <array>
 #include <boost/unordered/unordered_flat_set.hpp>
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/common/Timer.h>
@@ -51,9 +52,26 @@ graph::AdjacencyList<int> graph::compute_destination_ranks(
   common::Timer timer("Extend graph destination ranks for halo");
 
   const int rank = dolfinx::MPI::rank(comm);
+  const std::size_t size = dolfinx::MPI::size(comm);
+  if (node_disp.size() != size + 1)
+  {
+    throw std::invalid_argument(
+        "Size of node_disp must be the communicator size plus one.");
+  }
+
   const std::int64_t range0 = node_disp[rank];
   const std::int64_t range1 = node_disp[rank + 1];
-  assert(static_cast<std::int32_t>(range1 - range0) == graph.num_nodes());
+  if (range1 - range0 != graph.num_nodes())
+  {
+    throw std::invalid_argument(
+        "Number of graph nodes does not match node_disp.");
+  }
+
+  if (std::ssize(part) != graph.num_nodes())
+  {
+    throw std::invalid_argument(
+        "Size of part does not match the number of graph nodes.");
+  }
 
   // Wherever an owned 'node' goes, so must the nodes connected to it by
   // an edge ('node1'). Task is to let the owner of node1 know the extra
@@ -145,7 +163,7 @@ graph::AdjacencyList<int> graph::compute_destination_ranks(
                                  MPI_INFO_NULL, false, &neigh_comm);
 
   // Determine receives sizes
-  std::vector<int> recv_sizes(dest.size());
+  std::vector<int> recv_sizes(src.size());
   send_sizes.reserve(1);
   recv_sizes.reserve(1);
   MPI_Neighbor_alltoall(send_sizes.data(), 1, MPI_INT, recv_sizes.data(), 1,

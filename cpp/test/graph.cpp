@@ -110,3 +110,51 @@ TEST_CASE("Destination ranks with 64-bit node offsets", "[graph]")
       MPI_COMM_WORLD, graph, node_disp, std::vector<int>{rank});
   CHECK(dest.array() == expected);
 }
+
+TEST_CASE("Destination ranks for a directed graph", "[graph]")
+{
+  // One node per rank. All nodes except node 0 have an edge to node 0, so
+  // the number of ranks sent to and received from differ
+  const int rank = dolfinx::MPI::rank(MPI_COMM_WORLD);
+  const int size = dolfinx::MPI::size(MPI_COMM_WORLD);
+  std::vector<std::int64_t> node_disp(size + 1);
+  std::iota(node_disp.begin(), node_disp.end(), 0);
+  const graph::AdjacencyList<std::int64_t> graph
+      = rank == 0
+            ? graph::AdjacencyList<std::int64_t>(1)
+            : graph::regular_adjacency_list(std::vector<std::int64_t>{0}, 1);
+
+  // Node 0 goes to all ranks, with its owner first
+  std::vector<int> expected{rank};
+  if (rank == 0)
+  {
+    expected.resize(size);
+    std::iota(expected.begin(), expected.end(), 0);
+  }
+
+  const graph::AdjacencyList<int> dest = graph::compute_destination_ranks(
+      MPI_COMM_WORLD, graph, node_disp, std::vector<int>{rank});
+  std::vector<int> ranks = dest.array();
+  REQUIRE(!ranks.empty());
+  CHECK(ranks.front() == rank);
+  std::ranges::sort(ranks);
+  CHECK(ranks == expected);
+}
+
+TEST_CASE("Invalid destination rank arguments", "[graph]")
+{
+  const graph::AdjacencyList<std::int64_t> graph(1);
+  const std::vector<std::int64_t> node_disp{0, 1};
+  const std::vector<int> part{0};
+
+  CHECK_THROWS_AS(graph::compute_destination_ranks(
+                      MPI_COMM_SELF, graph, std::vector<std::int64_t>{0}, part),
+                  std::invalid_argument);
+  CHECK_THROWS_AS(
+      graph::compute_destination_ranks(MPI_COMM_SELF, graph,
+                                       std::vector<std::int64_t>{0, 2}, part),
+      std::invalid_argument);
+  CHECK_THROWS_AS(graph::compute_destination_ranks(
+                      MPI_COMM_SELF, graph, node_disp, std::vector<int>{}),
+                  std::invalid_argument);
+}

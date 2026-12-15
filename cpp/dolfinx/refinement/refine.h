@@ -14,6 +14,7 @@
 #include "dolfinx/mesh/Mesh.h"
 #include "dolfinx/mesh/Topology.h"
 #include "dolfinx/mesh/cell_types.h"
+#include "dolfinx/mesh/types.h"
 #include "dolfinx/mesh/utils.h"
 #include "interval.h"
 #include "option.h"
