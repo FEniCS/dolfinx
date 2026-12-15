@@ -13,11 +13,11 @@
 #include <cstdint>
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/common/Timer.h>
+#include <dolfinx/common/local_range.h>
 #include <dolfinx/common/log.h>
 #include <dolfinx/common/sort.h>
 #include <dolfinx/common/threading.h>
 #include <dolfinx/graph/AdjacencyList.h>
-#include <functional>
 #include <iterator>
 #include <limits>
 #include <memory>
@@ -36,6 +36,143 @@ using namespace dolfinx;
 namespace
 {
 //-----------------------------------------------------------------------------
+/// @brief Merge edges to cells matched by a post office into the local
+/// dual graph.
+///
+/// @param[in] local_dual_graph Dual graph of the cells on this rank,
+/// with local cell indices.
+/// @param[in] cells Local cell attached to each facet sent to a post
+/// office. A cell can appear more than once.
+/// @param[in] nonlocal_offsets Offsets into `nonlocal_edges` of the
+/// edges for each facet. Size is `cells.size() + 1`.
+/// @param[in] nonlocal_edges Global indices of the matched cells.
+/// @param[in] cell_offset Global index of local cell 0.
+/// @param[in] num_threads Number of threads to use.
+/// @return Dual graph with global cell indices. The links of each node
+/// are sorted and unique.
+graph::AdjacencyList<std::int64_t>
+merge_dual_graph(const graph::AdjacencyList<std::int32_t>& local_dual_graph,
+                 std::span<const std::int32_t> cells,
+                 std::span<const std::int32_t> nonlocal_offsets,
+                 std::span<const std::int64_t> nonlocal_edges,
+                 std::int64_t cell_offset, int num_threads)
+{
+  common::Timer timer("Compute non-local part of mesh dual graph: build graph");
+
+  // Add v to x and return the old value of x. Atomic if threaded, as
+  // facets on different threads can share a cell.
+  auto fetch_add = [num_threads](std::int32_t& x, std::int32_t v)
+  {
+    if (num_threads == 1)
+      return std::exchange(x, x + v);
+    else
+    {
+      return std::atomic_ref<std::int32_t>(x).fetch_add(
+          v, std::memory_order_relaxed);
+    }
+  };
+
+  // Count edges per node: local, then non-local
+  const std::int32_t num_nodes = local_dual_graph.num_nodes();
+  std::vector<std::int32_t> offsets(num_nodes + 1, 0);
+  common::for_each_range(
+      num_nodes, num_threads,
+      [&local_dual_graph, &offsets](std::int32_t n0, std::int32_t n1)
+      {
+        for (std::int32_t n = n0; n < n1; ++n)
+          offsets[n + 1] = local_dual_graph.num_links(n);
+      });
+  common::for_each_range(cells.size(), num_threads,
+                         [cells, nonlocal_offsets, &fetch_add,
+                          &offsets](std::size_t f0, std::size_t f1)
+                         {
+                           for (std::size_t f = f0; f < f1; ++f)
+                           {
+                             const std::int32_t count = nonlocal_offsets[f + 1]
+                                                        - nonlocal_offsets[f];
+                             if (count > 0)
+                               fetch_add(offsets[cells[f] + 1], count);
+                           }
+                         });
+  std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
+
+  // Fill: local edges, then non-local edges in arbitrary order (each
+  // node is sorted below). `pos` is the next free position of each node.
+  std::vector<std::int64_t> edges(offsets.back());
+  std::vector<std::int32_t> pos(num_nodes);
+  common::for_each_range(
+      num_nodes, num_threads,
+      [&local_dual_graph, &offsets, &pos, &edges, cell_offset](std::int32_t n0,
+                                                               std::int32_t n1)
+      {
+        for (std::int32_t n = n0; n < n1; ++n)
+        {
+          std::span<const std::int32_t> e = local_dual_graph.links(n);
+          std::ranges::transform(e, edges.data() + offsets[n],
+                                 [cell_offset](std::int32_t x)
+                                 { return x + cell_offset; });
+          pos[n] = offsets[n] + e.size();
+        }
+      });
+  common::for_each_range(
+      cells.size(), num_threads,
+      [cells, nonlocal_offsets, nonlocal_edges, &fetch_add, &pos,
+       &edges](std::size_t f0, std::size_t f1)
+      {
+        for (std::size_t f = f0; f < f1; ++f)
+        {
+          const std::int32_t count
+              = nonlocal_offsets[f + 1] - nonlocal_offsets[f];
+          if (count > 0)
+          {
+            std::ranges::copy(
+                nonlocal_edges.subspan(nonlocal_offsets[f], count),
+                edges.data() + fetch_add(pos[cells[f]], count));
+          }
+        }
+      });
+
+  // Local connections are possibly introduced again by remote -> remove
+  // duplicates. Each thread range is compacted in place.
+  std::vector<std::int32_t> unique_offsets(num_nodes + 1, 0);
+  common::for_each_range(
+      num_nodes, num_threads,
+      [&offsets, &edges, &unique_offsets](std::int32_t n0, std::int32_t n1)
+      {
+        std::int64_t* out = edges.data() + offsets[n0];
+        for (std::int32_t n = n0; n < n1; ++n)
+        {
+          std::span<std::int64_t> links(edges.data() + offsets[n],
+                                        offsets[n + 1] - offsets[n]);
+          std::ranges::sort(links);
+          auto last = std::ranges::unique(links).begin();
+          unique_offsets[n + 1] = std::ranges::distance(links.begin(), last);
+          if (out == links.data())
+            out += unique_offsets[n + 1];
+          else
+            out = std::copy(links.begin(), last, out);
+        }
+      });
+  std::partial_sum(unique_offsets.begin(), unique_offsets.end(),
+                   unique_offsets.begin());
+
+  // Close the gaps between thread ranges
+  const int num_ranges = common::num_sub_ranges(num_nodes, num_threads);
+  for (int t = 1; t < num_ranges; ++t)
+  {
+    auto [n0, n1] = common::local_range(t, num_nodes, num_ranges);
+    if (unique_offsets[n0] != offsets[n0])
+    {
+      std::copy_n(edges.data() + offsets[n0],
+                  unique_offsets[n1] - unique_offsets[n0],
+                  edges.data() + unique_offsets[n0]);
+    }
+  }
+  edges.resize(unique_offsets.back());
+
+  return graph::AdjacencyList(std::move(edges), std::move(unique_offsets));
+}
+//-----------------------------------------------------------------------------
 /// @brief Build nonlocal part of dual graph for mesh and return number
 /// of non-local edges.
 ///
@@ -51,7 +188,8 @@ namespace
 /// data has the form `[v0, ..., v_{n-1}, -1, -1]`, where `v_i` are the
 /// sorted vertex global indices of the facets and `-1` is a padding
 /// value for the mixed topology case where facets can have differing
-/// number of vertices.
+/// number of vertices. Rows must be ordered by first vertex, as returned
+/// by mesh::build_local_dual_graph.
 /// @param[in] local_max_vertices_per_facet Number of columns for `facets`.
 /// @param[in] cells Attached cell (local index) for each facet in
 /// `facet`.
@@ -111,6 +249,14 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
   //  e) combine local dual graph and remote edges into parallel aware dual
   //     graph.
 
+  // Facets are ordered by first vertex, so they are also ordered by
+  // post office
+  const std::int32_t num_facets = cells.size();
+  auto first_vertex = [facets, local_max_vertices_per_facet](std::size_t f)
+  { return facets[f * local_max_vertices_per_facet]; };
+  assert(std::ranges::is_sorted(std::views::iota(0, num_facets), {},
+                                first_vertex));
+
   assert(local_max_vertices_per_facet == 0
          or facets.size() % local_max_vertices_per_facet == 0);
 #ifndef NDEBUG
@@ -144,33 +290,10 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
   std::int32_t max_vertices_per_facet = -1;
   std::array<std::int64_t, 2> vertex_range;
   {
-    // Compute local quantities, per thread range
-    const std::size_t num_facets = cells.size();
-    std::vector<std::array<std::int64_t, 2>> range_t(
-        common::num_sub_ranges(num_facets, num_threads),
-        {std::numeric_limits<std::int64_t>::max(), 0});
-    common::for_each_range(num_facets, num_threads,
-                           [facets, local_max_vertices_per_facet,
-                            &range_t](int t, std::size_t f0, std::size_t f1)
-                           {
-                             for (std::size_t f = f0; f < f1; ++f)
-                             {
-                               const std::int64_t v0
-                                   = facets[f * local_max_vertices_per_facet];
-                               range_t[t] = {std::min(range_t[t][0], v0),
-                                             std::max(range_t[t][1], v0)};
-                             }
-                           });
-    vertex_range
-        = {num_facets > 0 ? std::numeric_limits<std::int64_t>::max() : 0, 0};
+    // Compute local quantities
+    vertex_range = {0, 0};
     if (num_facets > 0)
-    {
-      for (const std::array<std::int64_t, 2>& r : range_t)
-      {
-        vertex_range = {std::min(vertex_range[0], r[0]),
-                        std::max(vertex_range[1], r[1])};
-      }
-    }
+      vertex_range = {first_vertex(0), first_vertex(num_facets - 1)};
 
     // Exchange.
     // Note: to allow for single reduction we store -min_vertex_index,
@@ -191,51 +314,26 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
   logger().debug("Max. vertices per facet={}", max_vertices_per_facet);
   const std::int32_t buffer_shape1 = max_vertices_per_facet + 1;
 
-  common::Timer timer_dest(
-      "Compute non-local part of mesh dual graph: destination ranks");
-
-  // Post office (destination rank) of each facet, from its first
-  // vertex
-  const std::size_t facet_count = cells.size();
-  std::vector<std::int32_t> facet_dest(facet_count);
+  // Build list of dest ranks (post offices), and the number and
+  // displacement of the facets to send to each
+  auto facet_dest = [first_vertex, vertex_range, comm_size](std::size_t f)
   {
-    const std::int64_t range = vertex_range[1] - vertex_range[0];
-    const std::int64_t v_min = vertex_range[0];
-    common::for_each_range(
-        facet_count, num_threads,
-        [facets, local_max_vertices_per_facet, v_min, range, comm_size,
-         &facet_dest](std::size_t f0, std::size_t f1)
-        {
-          for (std::size_t f = f0; f < f1; ++f)
-          {
-            const std::int64_t v0
-                = facets[f * local_max_vertices_per_facet] - v_min;
-            facet_dest[f] = dolfinx::MPI::index_owner(comm_size, v0, range);
-          }
-        });
-  }
-
-  // Facets grouped by destination rank, in facet order within a rank
-  // (stable sort). This is the send buffer order.
-  const std::vector<std::int32_t> send_indx_to_pos = dolfinx::sort_by_perm(
-      std::array{std::span<const std::int32_t>(facet_dest)}, num_threads);
-
-  // Destination ranks and the number of facets sent to each
+    return dolfinx::MPI::index_owner(comm_size,
+                                     first_vertex(f) - vertex_range[0],
+                                     vertex_range[1] - vertex_range[0]);
+  };
   std::vector<int> dest;
   std::vector<std::int32_t> num_items_per_dest;
-  for (std::int32_t f : send_indx_to_pos)
+  std::vector<std::int32_t> send_disp{0};
+  while (send_disp.back() < num_facets)
   {
-    if (dest.empty() or dest.back() != facet_dest[f])
-    {
-      dest.push_back(facet_dest[f]);
-      num_items_per_dest.push_back(0);
-    }
-    ++num_items_per_dest.back();
+    dest.push_back(facet_dest(send_disp.back()));
+    auto remaining = std::views::iota(send_disp.back(), num_facets);
+    num_items_per_dest.push_back(std::ranges::distance(
+        remaining.begin(),
+        std::ranges::upper_bound(remaining, dest.back(), {}, facet_dest)));
+    send_disp.push_back(send_disp.back() + num_items_per_dest.back());
   }
-
-  assert(num_items_per_dest.size() == dest.size());
-  timer_dest.stop();
-  timer_dest.flush();
 
   // Determine source ranks
   const std::vector<int> src
@@ -254,11 +352,6 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
                                  dest.size(), dest.data(), MPI_UNWEIGHTED,
                                  MPI_INFO_NULL, false, &comm_po_post);
 
-  // Compute send displacements
-  std::vector<std::int32_t> send_disp(num_items_per_dest.size() + 1, 0);
-  std::partial_sum(num_items_per_dest.begin(), num_items_per_dest.end(),
-                   std::next(send_disp.begin()));
-
   // Wait for the MPI_Iexscan to complete (before using cell_offset)
   MPI_Wait(&request_cell_offset, MPI_STATUS_IGNORE);
 
@@ -268,18 +361,17 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
       "Compute non-local part of mesh dual graph: pack facets");
   std::unique_ptr<std::int64_t[]> send_buffer
       = std::make_unique_for_overwrite<std::int64_t[]>(buffer_shape1
-                                                       * facet_count);
+                                                       * num_facets);
   common::for_each_range(
-      facet_count, num_threads,
-      [&send_indx_to_pos, facets, local_max_vertices_per_facet, buffer_shape1,
-       &cells, cell_offset, &send_buffer](std::size_t p0, std::size_t p1)
+      num_facets, num_threads,
+      [facets, local_max_vertices_per_facet, buffer_shape1, cells, cell_offset,
+       &send_buffer](std::size_t f0, std::size_t f1)
       {
-        for (std::size_t pos = p0; pos < p1; ++pos)
+        for (std::size_t f = f0; f < f1; ++f)
         {
-          const std::int32_t f = send_indx_to_pos[pos];
           std::span<const std::int64_t> fdata = facets.subspan(
               f * local_max_vertices_per_facet, local_max_vertices_per_facet);
-          std::span<std::int64_t> row(send_buffer.get() + buffer_shape1 * pos,
+          std::span<std::int64_t> row(send_buffer.get() + buffer_shape1 * f,
                                       buffer_shape1);
           std::ranges::fill(std::ranges::copy(fdata, row.begin()).out,
                             std::prev(row.end()), -1);
@@ -329,7 +421,7 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
     // Compute sort permutation for received data. The leading
     // max_vertices_per_facet entries of each row are the key, copied
     // into columns for the column-major sort.
-    const std::size_t num_recv_facets = recv_buffer.size() / buffer_shape1;
+    const std::size_t num_recv_facets = recv_disp.back();
     std::unique_ptr<std::int64_t[]> key_storage
         = std::make_unique_for_overwrite<std::int64_t[]>(
             num_recv_facets * max_vertices_per_facet);
@@ -356,61 +448,53 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
     common::Timer timer_match(
         "Compute non-local part of mesh dual graph: match received facets");
 
-    // Equal facets are consecutive in `sort_order`. Each facet of a run
-    // is matched with every other facet of the run, i.e. its cell gets a
-    // dual edge to each other cell of the run, in run order. Runs are
-    // disjoint, so thread ranges of runs write disjoint entries.
-    auto same_facet = [&keys](std::int32_t a, std::int32_t b)
+    // Equal facets are consecutive in `sort_order`. Apply f(first, last)
+    // to the positions of each run of equal facets. Runs are disjoint,
+    // so calls for different runs write disjoint entries.
+    auto for_each_facet_run = [&sort_order, &keys, num_threads](const auto& f)
     {
-      return dolfinx::rows_equal(
-          std::span<const std::span<const std::int64_t>>(keys), a, b);
+      common::for_each_range(
+          sort_order.size(), num_threads,
+          [&sort_order, &keys, &f](std::size_t p0, std::size_t p1)
+          {
+            dolfinx::for_each_run(
+                sort_order, p0, p1, [&keys](std::int32_t a, std::int32_t b)
+                { return dolfinx::rows_equal(keys, a, b); }, f);
+          });
     };
-    common::for_each_range(num_recv_facets, num_threads,
-                           [&sort_order, &same_facet,
-                            &dedge_send_count](std::size_t p0, std::size_t p1)
-                           {
-                             dolfinx::for_each_run(
-                                 sort_order, p0, p1, same_facet,
-                                 [&sort_order, &dedge_send_count](
-                                     std::size_t first, std::size_t last)
-                                 {
-                                   for (std::size_t p = first; p < last; ++p)
-                                     dedge_send_count[sort_order[p]]
-                                         = last - first - 1;
-                                 });
-                           });
+
+    // Each facet of a run is matched with every other facet of the run,
+    // i.e. its cell gets a dual edge to each other cell of the run, in
+    // run order
+    for_each_facet_run(
+        [&sort_order, &dedge_send_count](std::size_t first, std::size_t last)
+        {
+          for (std::size_t p = first; p < last; ++p)
+            dedge_send_count[sort_order[p]] = last - first - 1;
+        });
 
     std::partial_sum(dedge_send_count.begin(), dedge_send_count.end(),
                      std::next(dedge_send_displs.begin()));
     dedge_send_data.resize(dedge_send_displs.back());
 
-    common::for_each_range(
-        num_recv_facets, num_threads,
-        [&sort_order, &same_facet, &dedge_send_displs, &dedge_send_data,
-         &recv_buffer, buffer_shape1,
-         max_vertices_per_facet](std::size_t p0, std::size_t p1)
+    for_each_facet_run(
+        [&sort_order, &dedge_send_displs, &dedge_send_data, &recv_buffer,
+         buffer_shape1](std::size_t first, std::size_t last)
         {
-          dolfinx::for_each_run(
-              sort_order, p0, p1, same_facet,
-              [&sort_order, &dedge_send_displs, &dedge_send_data, &recv_buffer,
-               buffer_shape1,
-               max_vertices_per_facet](std::size_t first, std::size_t last)
+          for (std::size_t a = first; a < last; ++a)
+          {
+            std::int32_t pos = dedge_send_displs[sort_order[a]];
+            for (std::size_t b = first; b < last; ++b)
+            {
+              // Attached cell is the last entry of a row
+              const std::size_t row = sort_order[b];
+              if (b != a)
               {
-                for (std::size_t a = first; a < last; ++a)
-                {
-                  std::int32_t pos = dedge_send_displs[sort_order[a]];
-                  for (std::size_t b = first; b < last; ++b)
-                  {
-                    if (b != a)
-                    {
-                      dedge_send_data[pos++]
-                          = recv_buffer[static_cast<std::size_t>(sort_order[b])
-                                            * buffer_shape1
-                                        + max_vertices_per_facet];
-                    }
-                  }
-                }
-              });
+                dedge_send_data[pos++]
+                    = recv_buffer[(row + 1) * buffer_shape1 - 1];
+              }
+            }
+          }
         });
   }
 
@@ -429,40 +513,34 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
                           num_items_per_dest.data(), send_disp.data(), MPI_INT,
                           comm_po_receive, &dedge_recv_count_request);
 
-  // Collapse per-facet-slot counts into per-neighbour-rank totals and
-  // the corresponding displacements. `counts` is indexed by facet
-  // slot (flat across all neighbours' facets); `group_sizes[i]` is
-  // the number of facet slots sent to/received from neighbour `i`.
+  // Per-neighbour counts and displacements of the dual edges, from the
+  // edge offsets of each facet and the first facet of each neighbour.
   // Note: pp in variable names is short for per-process.
-  auto collapse_counts_to_pp
-      = [](std::span<const int> counts, const auto& group_sizes)
+  auto edges_per_process = [](std::span<const std::int32_t> edge_offsets,
+                              std::span<const std::int32_t> facet_disp)
       -> std::pair<std::vector<int>, std::vector<std::int32_t>>
   {
-    std::vector<int> pp_count(group_sizes.size(), 0);
-    std::vector<std::int32_t> pp_displs(pp_count.size() + 1, 0);
-    int index = 0;
-    for (std::size_t i = 0; i < group_sizes.size(); i++)
-    {
-      for (int j = 0; j < group_sizes[i]; j++)
-        pp_count[i] += counts[index++];
-    }
-
-    std::partial_sum(pp_count.begin(), pp_count.end(),
-                     std::next(pp_displs.begin()));
-    return {std::move(pp_count), std::move(pp_displs)};
+    std::vector<std::int32_t> displs(facet_disp.size());
+    std::ranges::transform(facet_disp, displs.begin(),
+                           [edge_offsets](std::int32_t f)
+                           { return edge_offsets[f]; });
+    std::vector<int> count(displs.size() - 1);
+    for (std::size_t i = 0; i < count.size(); ++i)
+      count[i] = displs[i + 1] - displs[i];
+    return {std::move(count), std::move(displs)};
   };
 
-  // Prepare send data for matched facets. Note, we have prepared
-  // adjacency information for all cells. Here we retrieve the offset
-  // and displacement data corresponding to the per process adjacency
-  // lists.
   auto [dedge_send_count_pp, dedge_send_displs_pp]
-      = collapse_counts_to_pp(dedge_send_count, num_items_recv);
+      = edges_per_process(dedge_send_displs, recv_disp);
 
-  // Compute matched facet receive counts and displacements.
+  // Compute matched facet receive counts and displacements
   MPI_Wait(&dedge_recv_count_request, MPI_STATUS_IGNORE);
+  std::vector<std::int32_t> dedge_recv_displs(dedge_recv_count.size() + 1, 0);
+  std::partial_sum(dedge_recv_count.begin(), dedge_recv_count.end(),
+                   std::next(dedge_recv_displs.begin()));
   auto [dedge_recv_count_pp, dedge_recv_displs_pp]
-      = collapse_counts_to_pp(dedge_recv_count, num_items_per_dest);
+      = edges_per_process(dedge_recv_displs, send_disp);
+
   // Exchange flattened list of matched facets
   std::vector<std::int64_t> recv_dual_edges(dedge_recv_displs_pp.back());
   MPI_Neighbor_alltoallv(dedge_send_data.data(), dedge_send_count_pp.data(),
@@ -474,132 +552,8 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
 
   MPI_Comm_free(&comm_po_receive);
 
-  // --- Build global dual graph
-
-  common::Timer timer_build(
-      "Compute non-local part of mesh dual graph: build graph");
-
-  const std::int32_t num_nodes = local_dual_graph.num_nodes();
-
-  // Offset of each received facet's dual edges in recv_dual_edges
-  std::vector<std::int32_t> recv_offset(dedge_recv_count.size() + 1, 0);
-  std::partial_sum(dedge_recv_count.begin(), dedge_recv_count.end(),
-                   std::next(recv_offset.begin()));
-
-  // Count adjacency list edges per node: local edges, then non-local
-  // edges. A cell can own several sent facets, so non-local counts are
-  // added atomically.
-  std::vector<std::int32_t> num_edges(num_nodes);
-  common::for_each_range(
-      num_nodes, num_threads,
-      [&local_dual_graph, &num_edges](std::int32_t n0, std::int32_t n1)
-      {
-        for (std::int32_t n = n0; n < n1; ++n)
-          num_edges[n] = local_dual_graph.num_links(n);
-      });
-  common::for_each_range(
-      dedge_recv_count.size(), num_threads,
-      [&dedge_recv_count, &send_indx_to_pos, cells, &num_edges](std::size_t i0,
-                                                                std::size_t i1)
-      {
-        for (std::size_t i = i0; i < i1; ++i)
-        {
-          if (dedge_recv_count[i] > 0)
-          {
-            std::atomic_ref<std::int32_t>(num_edges[cells[send_indx_to_pos[i]]])
-                .fetch_add(dedge_recv_count[i], std::memory_order_relaxed);
-          }
-        }
-      });
-  std::vector<std::int32_t> offsets(num_nodes + 1, 0);
-  std::partial_sum(num_edges.begin(), num_edges.end(),
-                   std::next(offsets.begin()));
-
-  // Fill: local edges with the cell offset added, then non-local edges
-  // after them. Non-local edges are placed in arbitrary order within a
-  // node, as each node is sorted below. `num_edges` becomes the next
-  // free position of each node.
-  std::vector<std::int64_t> edges(offsets.back());
-  common::for_each_range(
-      num_nodes, num_threads,
-      [&local_dual_graph, &offsets, &num_edges, &edges,
-       cell_offset](std::int32_t n0, std::int32_t n1)
-      {
-        for (std::int32_t n = n0; n < n1; ++n)
-        {
-          std::span<const std::int32_t> e = local_dual_graph.links(n);
-          std::ranges::transform(e, edges.data() + offsets[n],
-                                 [cell_offset](std::int32_t x)
-                                 { return x + cell_offset; });
-          num_edges[n] = offsets[n] + e.size();
-        }
-      });
-  common::for_each_range(
-      dedge_recv_count.size(), num_threads,
-      [&dedge_recv_count, &send_indx_to_pos, cells, &num_edges, &edges,
-       &recv_offset, &recv_dual_edges](std::size_t i0, std::size_t i1)
-      {
-        for (std::size_t i = i0; i < i1; ++i)
-        {
-          if (dedge_recv_count[i] > 0)
-          {
-            const std::int32_t pos = std::atomic_ref<std::int32_t>(
-                                         num_edges[cells[send_indx_to_pos[i]]])
-                                         .fetch_add(dedge_recv_count[i],
-                                                    std::memory_order_relaxed);
-            std::copy_n(std::next(recv_dual_edges.begin(), recv_offset[i]),
-                        dedge_recv_count[i], edges.data() + pos);
-          }
-        }
-      });
-
-  // Local connections are possibly introduced again by remote ->
-  // remove duplicates. Sort and make unique each node's links, then
-  // compact.
-  std::vector<std::int32_t> unique_count(num_nodes);
-  common::for_each_range(
-      num_nodes, num_threads,
-      [&offsets, &edges, &unique_count](std::int32_t n0, std::int32_t n1)
-      {
-        for (std::int32_t n = n0; n < n1; ++n)
-        {
-          std::span<std::int64_t> links(edges.data() + offsets[n],
-                                        offsets[n + 1] - offsets[n]);
-          std::ranges::sort(links);
-          unique_count[n] = std::ranges::distance(
-              links.begin(), std::ranges::unique(links).begin());
-        }
-      });
-  std::vector<std::int32_t> compact_offsets(num_nodes + 1, 0);
-  std::partial_sum(unique_count.begin(), unique_count.end(),
-                   std::next(compact_offsets.begin()));
-
-  // Nodes rarely gain duplicate links, in which case the edges are
-  // already compact
-  if (compact_offsets.back() == offsets.back())
-  {
-    timer_build.stop();
-    timer_build.flush();
-    return graph::AdjacencyList(std::move(edges), std::move(offsets));
-  }
-
-  std::vector<std::int64_t> data(compact_offsets.back());
-  common::for_each_range(num_nodes, num_threads,
-                         [&offsets, &edges, &compact_offsets, &unique_count,
-                          &data](std::int32_t n0, std::int32_t n1)
-                         {
-                           for (std::int32_t n = n0; n < n1; ++n)
-                           {
-                             std::copy_n(
-                                 edges.data() + offsets[n], unique_count[n],
-                                 std::next(data.begin(), compact_offsets[n]));
-                           }
-                         });
-  offsets = std::move(compact_offsets);
-  timer_build.stop();
-  timer_build.flush();
-
-  return graph::AdjacencyList(std::move(data), std::move(offsets));
+  return merge_dual_graph(local_dual_graph, cells, dedge_recv_displs,
+                          recv_dual_edges, cell_offset, num_threads);
 }
 //-----------------------------------------------------------------------------
 
