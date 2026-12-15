@@ -16,36 +16,45 @@ find_dependency(MPI 3 COMPONENTS CXX)
 find_dependency(spdlog)
 find_dependency(pugixml)
 
-if(POLICY CMP0167)
-  cmake_policy(SET CMP0167 NEW) # Boost CONFIG mode
-endif()
-if(POLICY CMP0144)
-  cmake_policy(SET CMP0144 NEW) # https://cmake.org/cmake/help/latest/policy/CMP0144.html
-endif()
+include("${CMAKE_CURRENT_LIST_DIR}/DolfinxBoostHints.cmake")
+find_dependency(
+  Boost
+  @DOLFINX_BOOST_VERSION@
+  CONFIG
+  HINTS
+  ${_dolfinx_boost_hints}
+)
+unset(_dolfinx_boost_hints)
 
-# Check for Boost
-if(DEFINED ENV{BOOST_ROOT} OR DEFINED BOOST_ROOT)
-  set(Boost_NO_SYSTEM_PATHS on)
-endif()
-if(DEFINED ENV{BOOST_USE_MULTITHREADED})
-  set(Boost_USE_MULTITHREADED $ENV{BOOST_USE_MULTITHREADED})
-endif()
-# find_package() rather than find_dependency(): the latter defers to a
-# function defined in CMakeFindDependencyMacro.cmake, which captured the
-# policy stack at its own definition and so would not see the CMP0167
-# setting above (Boost would be searched for with the removed FindBoost
-# module rather than in CONFIG mode).
-find_package(Boost 1.81 REQUIRED)
+# Scope the module path even when find_dependency returns early.
+function(_dolfinx_find_module found)
+  list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
+  find_dependency(${ARGN} MODULE)
+  if(ARGV1 STREQUAL "UFCxPython")
+    set(UFCX_VERSION "${UFCX_VERSION}" PARENT_SCOPE)
+    set(UFCX_SIGNATURE "${UFCX_SIGNATURE}" PARENT_SCOPE)
+  endif()
+  set(${found} TRUE PARENT_SCOPE)
+endfunction()
+
+macro(_dolfinx_require_module name)
+  set(_dolfinx_module_found FALSE)
+  _dolfinx_find_module(_dolfinx_module_found ${name} ${ARGN})
+  if(NOT _dolfinx_module_found)
+    set(DOLFINX_FOUND FALSE)
+    set(DOLFINX_NOT_FOUND_MESSAGE "DOLFINX requires ${name}.")
+    return()
+  endif()
+endmacro()
 
 if("@ufcx_FOUND@")
-  find_dependency(ufcx CONFIG)
+  find_dependency(ufcx @DOLFINX_UFCX_VERSION@ CONFIG)
 elseif("@UFCxPython_FOUND@")
-  list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}")
-  find_dependency(UFCxPython MODULE)
-  list(REMOVE_ITEM CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}")
+  _dolfinx_require_module(UFCxPython @DOLFINX_UFCX_PYTHON_VERSION@)
 endif()
 
 # Basix
+set(_dolfinx_basix_hint "")
 if("@DOLFINX_BASIX_PYTHON@")
   find_package(Python3 COMPONENTS Interpreter QUIET)
 
@@ -55,56 +64,74 @@ if("@DOLFINX_BASIX_PYTHON@")
       COMMAND
         ${Python3_EXECUTABLE} -c
         "import basix, os, sys; sys.stdout.write(os.path.dirname(basix.__file__))"
-      OUTPUT_VARIABLE BASIX_PY_DIR
-      RESULT_VARIABLE BASIX_PY_COMMAND_RESULT
+      OUTPUT_VARIABLE _dolfinx_basix_hint
       ERROR_QUIET
       OUTPUT_STRIP_TRAILING_WHITESPACE
     )
   endif()
 
-  if(BASIX_PY_DIR)
+  if(_dolfinx_basix_hint)
     # file(TO_CMAKE_PATH) rather than cmake_path(), because this file is
     # parsed under the consuming project's cmake_minimum_required().
-    file(TO_CMAKE_PATH "${BASIX_PY_DIR}" BASIX_PY_DIR)
-    message(STATUS "Adding ${BASIX_PY_DIR} to Basix search hints")
+    file(TO_CMAKE_PATH "${_dolfinx_basix_hint}" _dolfinx_basix_hint)
+    message(STATUS "Adding ${_dolfinx_basix_hint} to Basix search hints")
   else()
     message(STATUS "No Basix hint was found.")
   endif()
 endif()
 
-find_dependency(Basix CONFIG HINTS ${BASIX_PY_DIR})
+find_dependency(
+  Basix
+  @DOLFINX_BASIX_VERSION@
+  CONFIG
+  HINTS
+  ${_dolfinx_basix_hint}
+)
 
 if("@HDF5_FOUND@")
   if(NOT TARGET hdf5::hdf5)
     set(HDF5_PREFER_PARALLEL TRUE)
     find_dependency(HDF5 COMPONENTS C)
     if(NOT (HDF5_IS_PARALLEL OR HDF5_PROVIDES_PARALLEL))
-      message(FATAL_ERROR "Found serial HDF5 build, MPI HDF5 build required")
+      set(DOLFINX_FOUND FALSE)
+      set(
+        DOLFINX_NOT_FOUND_MESSAGE
+        "DOLFINX requires an MPI-enabled HDF5 build."
+      )
+      return()
     endif()
   endif()
 endif()
 
 if("@PETSC_FOUND@")
   if(NOT TARGET PkgConfig::PETSC)
-    find_package(PkgConfig REQUIRED)
+    find_dependency(PkgConfig)
     if("@DOLFINX_PETSC_PYTHON@")
       dolfinx_python_prefix_hint(petsc PETSC_DIR)
     endif()
     dolfinx_prepend_pkgconfig_path(PETSC_DIR)
-    pkg_search_module(PETSC REQUIRED IMPORTED_TARGET PETSc>=3.15 petsc>=3.15)
+    pkg_search_module(PETSC QUIET IMPORTED_TARGET PETSc>=3.15 petsc>=3.15)
+    if(NOT TARGET PkgConfig::PETSC)
+      set(DOLFINX_FOUND FALSE)
+      set(
+        DOLFINX_NOT_FOUND_MESSAGE
+        "DOLFINX requires PETSc >= 3.15 (pkg-config)."
+      )
+      return()
+    endif()
   endif()
 
   # As when building DOLFINx: PETSc commonly bundles the libraries it was
   # built with (graph partitioners, SuperLU_DIST), so its prefix is a
   # search hint for them.
-  if(PETSC_PREFIX)
+  if(DEFINED PETSC_PREFIX AND PETSC_PREFIX)
     list(APPEND CMAKE_PREFIX_PATH ${PETSC_PREFIX})
   endif()
 endif()
 
 if("@SLEPC_FOUND@")
   if(NOT TARGET PkgConfig::SLEPC)
-    find_package(PkgConfig REQUIRED)
+    find_dependency(PkgConfig)
     if("@DOLFINX_SLEPC_PYTHON@")
       dolfinx_python_prefix_hint(slepc SLEPC_DIR)
     endif()
@@ -112,7 +139,15 @@ if("@SLEPC_FOUND@")
     # above if PkgConfig::PETSC was already defined by the consumer.
     dolfinx_prepend_pkgconfig_path(PETSC_DIR)
     dolfinx_prepend_pkgconfig_path(SLEPC_DIR)
-    pkg_search_module(SLEPC REQUIRED IMPORTED_TARGET slepc>=3.15)
+    pkg_search_module(SLEPC QUIET IMPORTED_TARGET slepc>=3.15)
+    if(NOT TARGET PkgConfig::SLEPC)
+      set(DOLFINX_FOUND FALSE)
+      set(
+        DOLFINX_NOT_FOUND_MESSAGE
+        "DOLFINX requires SLEPc >= 3.15 (pkg-config)."
+      )
+      return()
+    endif()
   endif()
 endif()
 
@@ -134,20 +169,14 @@ if(NOT @BUILD_SHARED_LIBS@)
     find_dependency(SCOTCH 7.0.1 CONFIG)
   endif()
   if("@ParMETIS_FOUND@")
-    list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}")
-    find_dependency(ParMETIS 4.0.2 MODULE)
-    list(REMOVE_ITEM CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}")
+    _dolfinx_require_module(ParMETIS 4.0.2)
   endif()
   if("@KaHIP_FOUND@")
-    list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}")
-    find_dependency(KaHIP MODULE)
-    list(REMOVE_ITEM CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}")
+    _dolfinx_require_module(KaHIP)
   endif()
   if("@SuperLU_DIST_FOUND@")
     dolfinx_prepend_pkgconfig_path(PETSC_DIR)
-    list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}")
-    find_dependency(SuperLU_DIST 9.4.0 MODULE)
-    list(POP_BACK CMAKE_MODULE_PATH)
+    _dolfinx_require_module(SuperLU_DIST 9.4.0)
   endif()
 endif()
 

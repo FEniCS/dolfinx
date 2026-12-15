@@ -64,25 +64,12 @@ if(_gpu_language)
   enable_language(${_gpu_language})
 endif()
 
-# FFCx compile: expr.py -> expr.c
-add_custom_command(
-  OUTPUT expr.c
-  COMMAND ffcx ${CMAKE_CURRENT_SOURCE_DIR}/fem/expr.py
-  VERBATIM
-  DEPENDS fem/expr.py
-  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
-  COMMENT "Compile expr.py using FFCx"
-)
-
-# FFCx compile: poisson.py -> poisson.c
-add_custom_command(
-  OUTPUT poisson.c
-  COMMAND ffcx ${CMAKE_CURRENT_SOURCE_DIR}/poisson.py
-  VERBATIM
-  DEPENDS poisson.py
-  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
-  COMMENT "Compile poisson.py using FFCx"
-)
+if(PROJECT_IS_TOP_LEVEL)
+  set(DOLFINX_CMAKE_MODULE_DIR "${DOLFINX_DIR}")
+endif()
+include("${DOLFINX_CMAKE_MODULE_DIR}/DolfinxFFCx.cmake")
+dolfinx_generate_form(fem/expr.py _expr_source)
+dolfinx_generate_form(poisson.py _poisson_source)
 
 add_executable(
   unittests
@@ -117,8 +104,8 @@ add_executable(
   mesh/refinement/rectangle.cpp
   mesh/refinement/mark.cpp
   nls/snessolver.cpp
-  ${CMAKE_CURRENT_BINARY_DIR}/expr.c
-  ${CMAKE_CURRENT_BINARY_DIR}/poisson.c
+  "${_expr_source}"
+  "${_poisson_source}"
 )
 target_link_libraries(unittests PRIVATE Catch2::Catch2 dolfinx::dolfinx)
 target_compile_features(unittests PRIVATE cxx_std_20 c_std_17)

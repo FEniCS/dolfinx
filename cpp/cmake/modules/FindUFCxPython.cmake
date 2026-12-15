@@ -37,26 +37,36 @@
 #=============================================================================
 
 include(FindPackageHandleStandardArgs)
-find_package(Python3 COMPONENTS Interpreter REQUIRED)
+find_package(Python3 COMPONENTS Interpreter QUIET)
 
 if(NOT UFCxPython_FIND_QUIETLY)
   message(STATUS "Asking Python module FFCx for location of ufcx.h...")
 endif()
 
 # Get include path
-execute_process(
-  COMMAND
-    ${Python3_EXECUTABLE} -c
-    "import ffcx.codegeneration, sys; sys.stdout.write(ffcx.codegeneration.get_include_path())"
-  OUTPUT_VARIABLE _UFCX_INCLUDE_DIR
-)
-# Converts os native to cmake native path type
-cmake_path(SET _UFCX_INCLUDE_DIR "${_UFCX_INCLUDE_DIR}")
+if(Python3_Interpreter_FOUND)
+  execute_process(
+    COMMAND
+      ${Python3_EXECUTABLE} -c
+      "import ffcx.codegeneration, sys; sys.stdout.write(ffcx.codegeneration.get_include_path())"
+    OUTPUT_VARIABLE _UFCX_INCLUDE_DIR
+    RESULT_VARIABLE _UFCX_RESULT
+    ERROR_QUIET
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+  )
+  # Converts os native to cmake native path type
+  file(TO_CMAKE_PATH "${_UFCX_INCLUDE_DIR}" _UFCX_INCLUDE_DIR)
+else()
+  set(_UFCX_RESULT 1)
+  set(_UFCX_INCLUDE_DIR "")
+endif()
 
 # Compute hash of ufcx.h and read its version, which need not match the
 # FFCx version
-find_file(_UFCX_HEADER "ufcx.h" PATHS ${_UFCX_INCLUDE_DIR} NO_DEFAULT_PATH)
-if(_UFCX_HEADER)
+set(UFCX_SIGNATURE "")
+set(UFCX_VERSION "")
+set(_UFCX_HEADER "${_UFCX_INCLUDE_DIR}/ufcx.h")
+if(_UFCX_RESULT EQUAL 0 AND _UFCX_INCLUDE_DIR AND EXISTS "${_UFCX_HEADER}")
   file(SHA1 ${_UFCX_HEADER} UFCX_SIGNATURE)
   file(
     STRINGS ${_UFCX_HEADER}

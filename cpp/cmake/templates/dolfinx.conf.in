@@ -1,10 +1,10 @@
-# Helper file for setting non-default DOLFINx environment variables
+# Source this file in Bash to add DOLFINx to the environment.
 
-# Common Unix variables
-export @OS_LIBRARY_PATH_NAME@=@CMAKE_INSTALL_PREFIX@/@CMAKE_INSTALL_LIBDIR@:${@OS_LIBRARY_PATH_NAME@:-}
-export PATH=@CMAKE_INSTALL_PREFIX@/@CMAKE_INSTALL_BINDIR@:${PATH:-}
-export PKG_CONFIG_PATH=@CMAKE_INSTALL_PREFIX@/@CMAKE_INSTALL_LIBDIR@/pkgconfig:${PKG_CONFIG_PATH:-}
-export CMAKE_PREFIX_PATH=@CMAKE_INSTALL_PREFIX@/@CMAKE_INSTALL_LIBDIR@/cmake:${CMAKE_PREFIX_PATH:-}
+_dolfinx_prefix="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/@DOLFINX_CONF_TO_PREFIX@" && pwd)"
+export @OS_LIBRARY_PATH_NAME@="@DOLFINX_CONF_LIBDIR@:${@OS_LIBRARY_PATH_NAME@:-}"
+export PATH="@DOLFINX_CONF_BINDIR@:${PATH:-}"
+export PKG_CONFIG_PATH="@DOLFINX_CONF_LIBDIR@/pkgconfig:${PKG_CONFIG_PATH:-}"
+export CMAKE_PREFIX_PATH="@DOLFINX_CONF_LIBDIR@/cmake:${_dolfinx_prefix}:${CMAKE_PREFIX_PATH:-}"
+unset _dolfinx_prefix
 
-# Special macOS variables
-export DYLD_FRAMEWORK_PATH=/opt/local/Library/Frameworks:${DYLD_FRAMEWORK_PATH:-}
+export DYLD_FRAMEWORK_PATH="/opt/local/Library/Frameworks:${DYLD_FRAMEWORK_PATH:-}"

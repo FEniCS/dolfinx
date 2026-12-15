@@ -2,9 +2,6 @@
 # Top level CMakeLists.txt file for DOLFINx
 cmake_minimum_required(VERSION 3.26)
 
-if(POLICY CMP0167)
-  cmake_policy(SET CMP0167 NEW) # Boost CONFIG mode
-endif()
 if(POLICY CMP0144)
   cmake_policy(SET CMP0144 NEW) # https://cmake.org/cmake/help/latest/policy/CMP0144.html
 endif()
@@ -55,7 +52,8 @@ endif()
 # General configuration
 
 # Set location of our FindFoo.cmake modules
-list(APPEND CMAKE_MODULE_PATH "${DOLFINX_SOURCE_DIR}/cmake/modules")
+set(DOLFINX_CMAKE_MODULE_DIR "${DOLFINX_SOURCE_DIR}/cmake/modules")
+list(APPEND CMAKE_MODULE_PATH "${DOLFINX_CMAKE_MODULE_DIR}")
 
 # PETSc/SLEPc pkg-config discovery helpers, shared with DOLFINXConfig.cmake
 include(DolfinxPkgConfigHelpers)
@@ -342,17 +340,16 @@ include(DolfinxDeveloperCompilerFlags)
 find_package(pugixml REQUIRED)
 find_package(spdlog REQUIRED)
 
-# Note: When updating Boost version, also update DOLFINXConfig.cmake.in
-if(DEFINED ENV{BOOST_ROOT} OR DEFINED BOOST_ROOT)
-  set(Boost_NO_SYSTEM_PATHS on)
-endif()
-
-if(DEFINED ENV{BOOST_USE_MULTITHREADED})
-  set(Boost_USE_MULTITHREADED $ENV{BOOST_USE_MULTITHREADED})
-endif()
-# 1.81 is required for boost/unordered/unordered_flat_set.hpp, used by
-# dolfinx::graph::partitioners.
-find_package(Boost 1.81 REQUIRED)
+# 1.81 is required for boost/unordered/unordered_flat_set.hpp.
+set(DOLFINX_BOOST_VERSION 1.81)
+include(DolfinxBoostHints)
+find_package(
+  Boost
+  ${DOLFINX_BOOST_VERSION}
+  CONFIG
+  REQUIRED
+  HINTS ${_dolfinx_boost_hints}
+)
 set_package_properties(
   Boost
   PROPERTIES
@@ -398,7 +395,8 @@ if(DOLFINX_BASIX_PYTHON)
   endif()
 endif()
 
-find_package(Basix 0.13 REQUIRED CONFIG)
+set(DOLFINX_BASIX_VERSION 0.13)
+find_package(Basix ${DOLFINX_BASIX_VERSION} REQUIRED CONFIG)
 set_package_properties(
   basix
   PROPERTIES
@@ -407,16 +405,18 @@ set_package_properties(
     URL "https://github.com/fenics/basix"
 )
 
-# Check for UFC
+# Keep the UFCx discovery constraints in the installed config.
+set(DOLFINX_UFCX_VERSION 0.12)
+set(DOLFINX_UFCX_PYTHON_VERSION "${DOLFINX_UFCX_VERSION}...<0.13")
 if(NOT DOLFINX_UFCX_PYTHON)
   # Check in CONFIG mode, i.e. look for installed ufcxConfig.cmake
-  find_package(ufcx 0.12 REQUIRED CONFIG)
+  find_package(ufcx ${DOLFINX_UFCX_VERSION} REQUIRED CONFIG)
 else()
   # Check in MODULE mode (using FindUFCxPython.cmake) using Python
   # interpreter
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
   # A find module accepts any newer version, so cap at the next minor
-  find_package(UFCxPython 0.12...<0.13 REQUIRED MODULE)
+  find_package(UFCxPython ${DOLFINX_UFCX_PYTHON_VERSION} REQUIRED MODULE)
 endif()
 
 set_package_properties(
@@ -578,7 +578,11 @@ add_subdirectory(dolfinx)
 
 # ------------------------------------------------------------------------------
 # Unit testing
-option(BUILD_TESTING "Build DOLFINx unit tests and create test target." OFF)
+option(
+  BUILD_TESTING
+  "Build DOLFINx unit tests and enable CTest registration."
+  OFF
+)
 include(CTest)
 if(BUILD_TESTING)
   add_subdirectory(test)
@@ -588,7 +592,7 @@ endif()
 # Demos
 option(
   DOLFINX_BUILD_DEMOS
-  "Build DOLFINx C++ demos and create demo test targets."
+  "Build DOLFINx C++ demos. Register them with CTest when BUILD_TESTING is enabled."
   OFF
 )
 if(DOLFINX_BUILD_DEMOS)
@@ -605,8 +609,20 @@ else()
   set(OS_LIBRARY_PATH_NAME "LD_LIBRARY_PATH")
 endif()
 
-# FIXME: not cross-platform compatible
-# Create and install dolfinx.conf file
+# Resolve relative install directories from the sourced file.
+file(
+  RELATIVE_PATH
+  DOLFINX_CONF_TO_PREFIX
+  "${CMAKE_INSTALL_FULL_LIBDIR}/dolfinx"
+  "${CMAKE_INSTALL_PREFIX}"
+)
+foreach(_dir BINDIR LIBDIR)
+  if(IS_ABSOLUTE "${CMAKE_INSTALL_${_dir}}")
+    set(DOLFINX_CONF_${_dir} "${CMAKE_INSTALL_${_dir}}")
+  else()
+    set(DOLFINX_CONF_${_dir} "\${_dolfinx_prefix}/${CMAKE_INSTALL_${_dir}}")
+  endif()
+endforeach()
 configure_file(
   ${DOLFINX_SOURCE_DIR}/cmake/templates/dolfinx.conf.in
   ${PROJECT_BINARY_DIR}/dolfinx.conf
