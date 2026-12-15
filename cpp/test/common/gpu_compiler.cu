@@ -37,7 +37,7 @@ using namespace dolfinx;
 #define DOLFINX_TEST_INSTANTIATE(T)                                            \
   template class mesh::Mesh<T>;                                                \
   template class mesh::Geometry<T>;                                            \
-  template class fem::CoordinateElement<T>;                                    \
+  template class mesh::CoordinateElement<T>;                                   \
   template class fem::FiniteElement<T>;                                        \
   template class fem::FunctionSpace<T>;                                        \
   template class fem::Function<T>;                                             \

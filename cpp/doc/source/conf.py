@@ -137,6 +137,7 @@ _EXTERNAL_TYPES = [
     r"pugi(::xml_node)?",
     r"adios2(::(Dims|IO|Engine|Variable<\w+>|Attribute<\w+>))?",
     r"boost(::multiprecision(::cpp_bin_float_double_extended)?|::unordered_flat_map<.*>)?",
+    r"basix::element(::lagrange_variant(::unset)?)?",
     r"ufcx_(form|expression)",
     r"md::\w+",  # mdspan implementation
 ]

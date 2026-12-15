@@ -2,6 +2,18 @@
 
 ## v0.13.0 (draft)
 
+### `CoordinateElement` and `ElementDofLayout` moved to `mesh`
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+In C++, `fem::CoordinateElement`, `fem::ElementDofLayout` and
+`fem::build_dofmap_data` have moved to the `mesh` namespace, with headers
+`dolfinx/mesh/CoordinateElement.h`, `dolfinx/mesh/ElementDofLayout.h` and
+`dolfinx/mesh/dofmapbuilder.h`. The `fem` names are deprecated and will be
+removed in a later release. The move removes the dependency of `mesh` and
+`geometry` on `fem` ([\#4675](https://github.com/FEniCS/dolfinx/issues/4675)).
+The Python interface is unchanged.
+
 ## v0.12.0
 
 Since v0.11.0 we have merged 371 pull requests into DOLFINx, with contributions from 17 people.

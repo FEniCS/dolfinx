@@ -69,9 +69,7 @@ Degree-of-freedom maps
    :project: DOLFINx
    :members:
 
-.. doxygenclass:: dolfinx::fem::ElementDofLayout
-   :project: DOLFINx
-   :members:
+See :cpp:class:`dolfinx::mesh::ElementDofLayout` for the reference-cell layout.
 
 Assembly
 --------
