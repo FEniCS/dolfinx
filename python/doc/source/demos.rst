@@ -170,12 +170,12 @@ Structural mechanics
 
 * :doc:`demos/demo_elasticity` -- solve three-dimensional linear
   elasticity using algebraic multigrid.
-* :doc:`demos/demo_shell` -- solve linear Naghdi shell problems with
-  displacement and director unknowns, including membrane, bending and
-  transverse shear deformation, with partial selective reduced
-  integration to alleviate locking. Use an analytic cylindrical
-  parametrisation, and an embedded Gmsh mesh of a flared, perforated
-  panel with local refinement (requires Gmsh).
+* :doc:`demos/demo_shell` -- solve a parametrised cylindrical shell
+  with the linear Naghdi and TDNNS formulations and verify the Naghdi
+  solution against a manufactured displacement.
+* :doc:`demos/demo_shell_gmsh` -- solve a flared, perforated shell on an
+  embedded mesh using drilling stabilisation in the displacement
+  formulation and Regge interpolation in TDNNS (requires Gmsh).
 
 
 Electromagnetics
@@ -251,6 +251,7 @@ PETSc scalars.
 
    demos/demo_elasticity.md
    demos/demo_shell.md
+   demos/demo_shell_gmsh.md
    demos/demo_pyamg.md
    demos/demo_dd-solvers.md
    demos/demo_poisson-matrix-free.md
