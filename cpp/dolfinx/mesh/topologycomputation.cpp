@@ -1374,7 +1374,7 @@ mesh::compute_connectivity(const Topology& topology, std::array<int, 2> d0,
   }
 
   // Start timer
-  common::Timer timer(std::format("Compute connectivity {}-{}", d0[0], d1[1]));
+  common::Timer timer(std::format("Compute connectivity {}-{}", d0[0], d1[0]));
 
   std::shared_ptr<const common::IndexMap> vertex_map = topology.index_map(0);
   assert(vertex_map);

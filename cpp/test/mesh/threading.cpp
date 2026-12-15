@@ -282,19 +282,28 @@ TEST_CASE("Threaded connectivity matches serial", "[mesh][threading]")
       {{0, 3}, {1, 3}, {2, 3}, {0, 1}, {0, 2}, {2, 1}, {1, 2}, {3, 3}}};
   auto connectivity = [&base, &pairs](int num_threads)
   {
-    mesh::Topology topology = *base;
     std::vector<graph::AdjacencyList<std::int32_t>> c;
-    for (std::array<int, 2> p : pairs)
+    // Edge-to-facet is computed differently if facet-to-edge exists, so
+    // create the pairs in both orders
+    for (bool reverse : {false, true})
     {
-      topology.create_connectivity(p[0], p[1], num_threads);
-      for (std::size_t i0 = 0; i0 < topology.entity_types(p[0]).size(); ++i0)
+      mesh::Topology topology = *base;
+      std::array<std::array<int, 2>, 8> order = pairs;
+      if (reverse)
+        std::ranges::reverse(order);
+      for (std::array<int, 2> p : order)
       {
-        for (std::size_t i1 = 0; i1 < topology.entity_types(p[1]).size(); ++i1)
+        topology.create_connectivity(p[0], p[1], num_threads);
+        for (std::size_t i0 = 0; i0 < topology.entity_types(p[0]).size(); ++i0)
         {
-          std::shared_ptr<const graph::AdjacencyList<std::int32_t>> a
-              = topology.connectivity({p[0], int(i0)}, {p[1], int(i1)});
-          if (a)
-            c.push_back(*a);
+          for (std::size_t i1 = 0; i1 < topology.entity_types(p[1]).size();
+               ++i1)
+          {
+            std::shared_ptr<const graph::AdjacencyList<std::int32_t>> a
+                = topology.connectivity({p[0], int(i0)}, {p[1], int(i1)});
+            if (a)
+              c.push_back(*a);
+          }
         }
       }
     }
