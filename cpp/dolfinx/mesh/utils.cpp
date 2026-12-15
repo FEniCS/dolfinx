@@ -310,13 +310,11 @@ std::vector<std::int32_t> mesh::exterior_facet_indices(const Topology& topology,
   const int tdim = topology.dim();
   auto facet_map = topology.index_maps(tdim - 1).at(facet_type_idx);
   std::vector<std::shared_ptr<const graph::AdjacencyList<std::int32_t>>> f_to_c;
-  for (std::size_t j = 0; j < topology.entity_types(tdim).size(); ++j)
+  const int num_cell_types = topology.entity_types(tdim).size();
+  for (int j = 0; j < num_cell_types; ++j)
   {
-    if (auto c = topology.connectivity({tdim - 1, facet_type_idx},
-                                       {tdim, static_cast<int>(j)}))
-    {
+    if (auto c = topology.connectivity({tdim - 1, facet_type_idx}, {tdim, j}))
       f_to_c.push_back(c);
-    }
   }
   if (f_to_c.empty())
   {

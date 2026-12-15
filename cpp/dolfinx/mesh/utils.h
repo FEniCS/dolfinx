@@ -83,10 +83,42 @@ void reorder_list(std::span<T> list, std::span<const std::int32_t> nodemap)
   }
 }
 
+/// @brief Compute the geometry node of each vertex in a mesh.
+/// @param[in] mesh Mesh to compute the vertex nodes for.
+/// @return Geometry node index for each vertex (owned and ghost).
+template <std::floating_point T>
+std::vector<std::int32_t> compute_vertex_to_node(const mesh::Mesh<T>& mesh)
+{
+  auto topology = mesh.topology();
+  assert(topology);
+  const int tdim = topology->dim();
+
+  auto vertex_map = topology->index_map(0);
+  assert(vertex_map);
+  std::vector<std::int32_t> vertex_to_node(vertex_map->size_local()
+                                           + vertex_map->num_ghosts());
+  const int num_cell_types = topology->entity_types(tdim).size();
+  for (int cell_type_idx = 0; cell_type_idx < num_cell_types; ++cell_type_idx)
+  {
+    auto x_dofmap = mesh.geometry().dofmaps().at(cell_type_idx);
+    auto c_to_v = topology->connectivity({tdim, cell_type_idx}, {0, 0});
+    assert(c_to_v);
+    for (int c = 0; c < c_to_v->num_nodes(); ++c)
+    {
+      auto x_dofs = md::submdspan(x_dofmap, c, md::full_extent);
+      auto vertices = c_to_v->links(c);
+      for (std::size_t i = 0; i < vertices.size(); ++i)
+        vertex_to_node[vertices[i]] = x_dofs[i];
+    }
+  }
+
+  return vertex_to_node;
+}
+
 /// @brief Compute the coordinates of the vertices of boundary facets,
 /// and the entities of a given type attached to the facets.
 ///
-/// Meshes with more than one facet or cell type are supported.
+/// Facets of a type that has no entities of the given type are skipped.
 ///
 /// @pre The facets must be on the boundary of the mesh.
 ///
@@ -124,27 +156,23 @@ compute_vertex_coords_boundary(
   std::vector<std::int32_t> vertices, entities;
   for (int i = 0; i < num_facet_types; ++i)
   {
+    // Null when the entities are facets of another type
+    auto f_to_e = topology->connectivity({tdim - 1, i}, {dim, entity_type_idx});
+    if (!f_to_e)
+      continue;
+
     auto f_to_v = topology->connectivity({tdim - 1, i}, {0, 0});
     assert(f_to_v);
     for (std::int32_t f : facets[i])
     {
       auto v = f_to_v->links(f);
       vertices.insert(vertices.end(), v.begin(), v.end());
-    }
-
-    // Null when the entities are facets of another type
-    if (auto f_to_e
-        = topology->connectivity({tdim - 1, i}, {dim, entity_type_idx}))
-    {
-      for (std::int32_t f : facets[i])
-      {
-        auto e = f_to_e->links(f);
-        entities.insert(entities.end(), e.begin(), e.end());
-      }
+      auto e = f_to_e->links(f);
+      entities.insert(entities.end(), e.begin(), e.end());
     }
   }
 
-  // Build vector of boundary vertices
+  // Sort and remove duplicates
   {
     std::ranges::sort(vertices);
     auto [unique_end, range_end] = std::ranges::unique(vertices);
@@ -157,43 +185,21 @@ compute_vertex_coords_boundary(
     entities.erase(unique_end, range_end);
   }
 
-  // Get vertex coordinates from the first attached cell, of the first
-  // cell type that has one
+  // Not used here, but callers may rely on it, e.g. to pass located
+  // vertices to fem::locate_dofs_topological
   mesh.topology_mutable()->create_connectivity(0, tdim);
-  mesh.topology_mutable()->create_connectivity(tdim, 0);
+
+  // Pack coordinates of the boundary vertices
+  const std::vector<std::int32_t> vertex_to_node = compute_vertex_to_node(mesh);
   std::span<const T> x_nodes = mesh.geometry().x();
-  auto vertex_map = topology->index_map(0);
-  assert(vertex_map);
-  std::vector<T> x_vertices(3 * vertices.size(), -1.0);
-  std::vector<std::int32_t> vertex_to_pos(
-      vertex_map->size_local() + vertex_map->num_ghosts(), -1);
-  const int num_cell_types = topology->entity_types(tdim).size();
-  for (int cell_type_idx = 0; cell_type_idx < num_cell_types; ++cell_type_idx)
+  std::vector<T> x_vertices(3 * vertices.size());
+  std::vector<std::int32_t> vertex_to_pos(vertex_to_node.size(), -1);
+  for (std::size_t i = 0; i < vertices.size(); ++i)
   {
-    auto x_dofmap = mesh.geometry().dofmaps().at(cell_type_idx);
-    auto v_to_c = topology->connectivity({0, 0}, {tdim, cell_type_idx});
-    assert(v_to_c);
-    auto c_to_v = topology->connectivity({tdim, cell_type_idx}, {0, 0});
-    assert(c_to_v);
-    for (std::size_t i = 0; i < vertices.size(); ++i)
-    {
-      const std::int32_t v = vertices[i];
-      if (vertex_to_pos[v] >= 0 or v_to_c->num_links(v) == 0)
-        continue;
-
-      // Find position of vertex in cell
-      const std::int32_t c = v_to_c->links(v).front();
-      auto cell_vertices = c_to_v->links(c);
-      auto it = std::ranges::find(cell_vertices, v);
-      assert(it != cell_vertices.end());
-      const std::size_t local_pos
-          = std::ranges::distance(cell_vertices.begin(), it);
-
-      auto dofs = md::submdspan(x_dofmap, c, md::full_extent);
-      for (std::size_t j = 0; j < 3; ++j)
-        x_vertices[j * vertices.size() + i] = x_nodes[3 * dofs[local_pos] + j];
-      vertex_to_pos[v] = i;
-    }
+    const std::int32_t v = vertices[i];
+    for (std::size_t j = 0; j < 3; ++j)
+      x_vertices[j * vertices.size() + i] = x_nodes[3 * vertex_to_node[v] + j];
+    vertex_to_pos[v] = i;
   }
 
   return {std::move(entities), std::move(x_vertices), std::move(vertex_to_pos)};
@@ -559,32 +565,7 @@ template <std::floating_point T>
 std::pair<std::vector<T>, std::array<std::size_t, 2>>
 compute_vertex_coords(const mesh::Mesh<T>& mesh)
 {
-  auto topology = mesh.topology();
-  assert(topology);
-  const int tdim = topology->dim();
-
-  // Create entities and connectivities
-
-  // Get all vertex 'node' indices
-  const std::int32_t num_vertices = topology->index_map(0)->size_local()
-                                    + topology->index_map(0)->num_ghosts();
-
-  std::vector<std::int32_t> vertex_to_node(num_vertices);
-  for (int cell_type_idx = 0,
-           num_cell_types = topology->entity_types(tdim).size();
-       cell_type_idx < num_cell_types; ++cell_type_idx)
-  {
-    auto x_dofmap = mesh.geometry().dofmaps().at(cell_type_idx);
-    auto c_to_v = topology->connectivity({tdim, cell_type_idx}, {0, 0});
-    assert(c_to_v);
-    for (int c = 0; c < c_to_v->num_nodes(); ++c)
-    {
-      auto x_dofs = md::submdspan(x_dofmap, c, md::full_extent);
-      auto vertices = c_to_v->links(c);
-      for (std::size_t i = 0; i < vertices.size(); ++i)
-        vertex_to_node[vertices[i]] = x_dofs[i];
-    }
-  }
+  const std::vector<std::int32_t> vertex_to_node = compute_vertex_to_node(mesh);
 
   // Pack coordinates of vertices
   std::span<const T> x_nodes = mesh.geometry().x();

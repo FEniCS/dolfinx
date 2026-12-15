@@ -18,6 +18,7 @@
 #include <iterator>
 #include <memory>
 #include <mpi.h>
+#include <set>
 #include <stdexcept>
 #include <vector>
 
@@ -45,14 +46,15 @@ TEST_CASE("Boundary entities of a mesh with two facet types", "[mesh]")
   const int tdim = topology->dim();
   const std::vector<mesh::CellType>& facet_types
       = topology->entity_types(tdim - 1);
-  REQUIRE(facet_types.size() == 2);
+  const int num_facet_types = facet_types.size();
+  REQUIRE(num_facet_types == 2);
   mesh.topology_mutable()->create_entities(tdim - 1);
   mesh.topology_mutable()->create_connectivity(tdim - 1, tdim);
 
   // The box boundary has 4n^2 triangles (top and bottom) and 4n^2
   // quadrilaterals (sides)
-  std::vector<std::vector<std::int32_t>> ext(facet_types.size());
-  for (std::size_t i = 0; i < facet_types.size(); ++i)
+  std::vector<std::vector<std::int32_t>> ext(num_facet_types);
+  for (int i = 0; i < num_facet_types; ++i)
   {
     ext[i] = mesh::exterior_facet_indices(*topology, i);
     std::int64_t num_ext = ext[i].size();
@@ -61,50 +63,37 @@ TEST_CASE("Boundary entities of a mesh with two facet types", "[mesh]")
     CHECK(num_ext == 4 * n * n);
   }
 
-  // Marked vertices, from the coordinates of all vertices
-  const auto [x, xshape] = mesh::impl::compute_vertex_coords(mesh);
-  const std::vector<std::int8_t> marked = left(mdspan3x_t(x.data(), xshape[1]));
-
   for (int dim = 0; dim < tdim; ++dim)
   {
-    mesh.topology_mutable()->create_connectivity(dim, 0);
-    for (std::size_t e = 0; e < topology->entity_types(dim).size(); ++e)
+    mesh.topology_mutable()->create_connectivity(tdim - 1, dim);
+    const int num_entity_types = topology->entity_types(dim).size();
+    for (int e = 0; e < num_entity_types; ++e)
     {
       INFO("dim = " << dim << ", entity type = " << e);
-      const int ei = static_cast<int>(e);
 
-      // Entities of type (dim, e) on the boundary facets with all
-      // vertices marked
-      std::vector<std::int32_t> expected;
-      auto e_to_v = topology->connectivity({dim, ei}, {0, 0});
-      auto is_marked = [&e_to_v, &marked](std::int32_t entity)
+      // Entities of type (dim, e) attached to the boundary facets
+      std::set<std::int32_t> attached;
+      for (int i = 0; i < num_facet_types; ++i)
       {
-        return std::ranges::all_of(e_to_v->links(entity),
-                                   [&marked](std::int32_t v)
-                                   { return marked[v] != 0; });
-      };
-      if (dim == tdim - 1)
-        std::ranges::copy_if(ext[e], std::back_inserter(expected), is_marked);
-      else
-      {
-        mesh.topology_mutable()->create_connectivity(tdim - 1, dim);
-        for (std::size_t i = 0; i < facet_types.size(); ++i)
+        // Null when the entities are facets of another type
+        auto f_to_e = topology->connectivity({tdim - 1, i}, {dim, e});
+        if (!f_to_e)
+          continue;
+        for (std::int32_t f : ext[i])
         {
-          auto f_to_e = topology->connectivity({tdim - 1, static_cast<int>(i)},
-                                               {dim, ei});
-          for (std::int32_t f : ext[i])
-          {
-            std::ranges::copy_if(f_to_e->links(f), std::back_inserter(expected),
-                                 is_marked);
-          }
+          auto entities = f_to_e->links(f);
+          attached.insert(entities.begin(), entities.end());
         }
-        std::ranges::sort(expected);
-        auto [unique_end, range_end] = std::ranges::unique(expected);
-        expected.erase(unique_end, range_end);
       }
 
-      CHECK(mesh::locate_entities_boundary(mesh, dim, left, ei) == expected);
-      if (topology->entity_types(dim).size() == 1)
+      // Attached entities with all vertices marked
+      std::vector<std::int32_t> expected;
+      std::ranges::set_intersection(attached,
+                                    mesh::locate_entities(mesh, dim, left, e),
+                                    std::back_inserter(expected));
+
+      CHECK(mesh::locate_entities_boundary(mesh, dim, left, e) == expected);
+      if (num_entity_types == 1)
         CHECK(mesh::locate_entities_boundary(mesh, dim, left) == expected);
     }
   }
