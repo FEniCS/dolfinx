@@ -1,4 +1,4 @@
-# Copyright (C) 2026 DOLFINx contributors
+# Copyright (C) 2026 Garth N. Wells
 #
 # This file is part of DOLFINx (https://www.fenicsproject.org)
 #
