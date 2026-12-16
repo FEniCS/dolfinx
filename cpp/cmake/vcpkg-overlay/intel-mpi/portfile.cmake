@@ -13,7 +13,25 @@ set(SOURCE_DEBUG_LIB_PATH "${SDK_SOURCE_MPI_DIR}/lib/mpi/debug")
 set(SOURCE_BIN_PATH "${SDK_SOURCE_MPI_DIR}/bin")
 set(SOURCE_DEBUG_BIN_PATH "${SDK_SOURCE_MPI_DIR}/bin/mpi/debug")
 set(SOURCE_TOOLS_PATH "${SDK_SOURCE_MPI_DIR}/bin")
-set(SOURCE_LIBFABRIC_PATH "${SDK_SOURCE_MPI_DIR}/opt/mpi/libfabric/bin")
+
+# Intel MPI 2021.19 ships libfabric as a separate oneAPI component.
+find_file(
+  SOURCE_LIBFABRIC_DLL
+  NAMES libfabric.dll
+  PATHS
+    "${SDK_SOURCE_MPI_DIR}/opt/mpi/libfabric/bin"
+    "${SDK_SOURCE_DIR}/libfabric/latest/bin"
+  NO_DEFAULT_PATH
+  NO_CACHE
+)
+if(NOT SOURCE_LIBFABRIC_DLL)
+  file(GLOB_RECURSE libfabric_files "${SDK_SOURCE_DIR}/libfabric.dll")
+  if(NOT libfabric_files)
+    message(FATAL_ERROR "libfabric.dll not found under ${SDK_SOURCE_DIR}")
+  endif()
+  list(GET libfabric_files 0 SOURCE_LIBFABRIC_DLL)
+endif()
+message(STATUS "Using libfabric at ${SOURCE_LIBFABRIC_DLL}")
 
 # Get files in include directory
 file(
@@ -63,12 +81,12 @@ file(
 # 'libfabric.dll' is not needed for the compilation but it is needed for the
 # runtime and should be in the PATH for 'mpiexec' to work
 file(
-  INSTALL "${SOURCE_LIBFABRIC_PATH}/libfabric.dll" "${SOURCE_BIN_PATH}/impi.dll"
+  INSTALL "${SOURCE_LIBFABRIC_DLL}" "${SOURCE_BIN_PATH}/impi.dll"
   DESTINATION "${CURRENT_PACKAGES_DIR}/bin"
 )
 
 file(
-  INSTALL "${SOURCE_LIBFABRIC_PATH}/libfabric.dll" "${SOURCE_BIN_PATH}/impi.dll"
+  INSTALL "${SOURCE_LIBFABRIC_DLL}" "${SOURCE_BIN_PATH}/impi.dll"
   DESTINATION "${CURRENT_PACKAGES_DIR}/debug/bin"
 )
 
