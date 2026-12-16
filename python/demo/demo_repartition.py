@@ -158,9 +158,20 @@ print(
 # cells1 = dolfinx.graph.distribute(comm, cells, dest)[0]
 # vertices = np.unique(cells1)
 
-
 # Step 4 - construct
-# TODO: build a topology purely from c->v and im_0
+# TODO: build a (non-ghosted) topology purely from c->v and im_0
 
-# (Step 5 - ghosted mesh)
-# TODO:
+# Step 5 - ghosted mesh
+# TODO: build a ghosted topology from non-ghosted topology
+#   a) a ghost mode is just a switch in this abstraction, add @chris's
+#      shared vertex code
+#   b) critical operation is the extension of indexmaps by ghosts. simple,
+#      right?
+
+
+# mix, repeat and cycle:
+#   - enable ghosting on demand, not be default in mesh generation
+#   - redistribute a fully constructed mesh/topology (without ever needing
+#     a post-office, matching step)
+#   - N->M process distribution of meshes (for N<M this is just extending
+#     the im with empty space, do we care about N>=M? figour out im if so)
