@@ -24,9 +24,6 @@ precision ([#3836](https://github.com/FEniCS/dolfinx/issues/3836)).
   reached.
 - In C++, `compute_distance_gjk` and `compute_distances_gjk` return
   pairs and take no explicit template arguments.
-- In C++, `compute_first_colliding_cell` takes the point as
-  `std::span<const T, 3>` instead of `std::array<T, 3>`, so a braced
-  list such as `{x, y, z}` is no longer accepted.
 - `determine_point_ownership` treats a point as inside a cell if its
   distance is within the rounding level of the mesh coordinates,
   relative to the largest coordinate magnitude. Previously the

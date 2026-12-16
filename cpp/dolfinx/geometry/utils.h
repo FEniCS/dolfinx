@@ -664,12 +664,10 @@ compute_collisions(const BoundingBoxTree<T>& tree, std::span<const T> points)
 /// per-call allocation. Its contents on return are unspecified.
 /// @return Local cell index, -1 if not found.
 template <std::floating_point T>
-std::int32_t
-compute_first_colliding_cell(const mesh::Mesh<T>& mesh,
-                             std::span<const std::int32_t> cells,
-                             std::type_identity_t<std::span<const T, 3>> point,
-                             std::type_identity_t<T> tol,
-                             std::type_identity_t<std::span<T>> coordinate_dofs)
+std::int32_t compute_first_colliding_cell(const mesh::Mesh<T>& mesh,
+                                          std::span<const std::int32_t> cells,
+                                          std::array<T, 3> point, T tol,
+                                          std::span<T> coordinate_dofs)
 {
   if (cells.empty())
     return -1;
@@ -1042,10 +1040,12 @@ determine_point_ownership(const mesh::Mesh<T>& mesh,
   for (std::size_t p = 0; p < received_points.size(); p += 3)
   {
     // Find first colliding cell among the cells with colliding bounding boxes
-    const std::int32_t colliding_cell = geometry::compute_first_colliding_cell(
-        mesh, candidate_collisions.links(p / 3),
-        std::span<const T, 3>(std::next(received_points.begin(), p), 3),
-        collision_tol * collision_tol, coordinate_dofs);
+    const std::int32_t colliding_cell
+        = geometry::compute_first_colliding_cell<T>(
+            mesh, candidate_collisions.links(p / 3),
+            {received_points[p], received_points[p + 1],
+             received_points[p + 2]},
+            collision_tol * collision_tol, coordinate_dofs);
     // If a collding cell is found, store the rank of the current process
     // which will be sent back to the owner of the point
     cell_indicator[p / 3] = (colliding_cell >= 0) ? rank : -1;
