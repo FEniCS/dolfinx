@@ -88,6 +88,7 @@ add_executable(
   unittests
   main.cpp
   graph.cpp
+  graph_ordering.cpp
   vector.cpp
   matrix.cpp
   petsc.cpp
