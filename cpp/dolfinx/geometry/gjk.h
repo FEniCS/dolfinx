@@ -338,9 +338,10 @@ concept FloatingPointRange
 /// upper bound on the distance, up to floating-point rounding.
 /// @tparam P Sized contiguous range of floating-point values.
 /// @tparam Q Sized contiguous range with the same value type as `P`.
-/// @note The arithmetic and returned vector use the input type. For
-/// `float` inputs with extreme coordinate magnitudes, the coordinates
-/// are scaled by a power of two to protect intermediate products.
+/// @note The arithmetic and returned vector use the input type.
+/// For very small or large coordinates, pass both point ranges as
+/// `double` if intermediate products may underflow or overflow in
+/// `float`, even when the distance itself is representable.
 template <FloatingPointRange P, FloatingPointRange Q>
   requires std::same_as<std::ranges::range_value_t<P>,
                         std::ranges::range_value_t<Q>>
@@ -348,33 +349,11 @@ std::pair<std::array<std::ranges::range_value_t<P>, 3>, bool>
 compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
 {
   using T = std::ranges::range_value_t<P>;
-  std::span<const T> p(std::ranges::data(p0), std::ranges::size(p0));
-  std::span<const T> q(std::ranges::data(q0), std::ranges::size(q0));
+  const std::span<const T> p(std::ranges::data(p0), std::ranges::size(p0));
+  const std::span<const T> q(std::ranges::data(q0), std::ranges::size(q0));
   assert(!p.empty() and p.size() % 3 == 0);
   assert(!q.empty() and q.size() % 3 == 0);
   assert(max_iterations > 0);
-
-  std::vector<T> scaled_p, scaled_q;
-  int exponent = 0;
-  if constexpr (std::same_as<T, float>)
-  {
-    const auto abs = [](T x) { return std::abs(x); };
-    const T magnitude = std::max(std::abs(std::ranges::max(p, {}, abs)),
-                                 std::abs(std::ranges::max(q, {}, abs)));
-    // The squared triangle normal is fourth order in the coordinates.
-    // Leave headroom for thin simplices and the convergence tolerance.
-    if (magnitude > 0 and (magnitude < 0x1p-16f or magnitude > 0x1p16f))
-    {
-      std::frexp(magnitude, &exponent);
-      const auto scale = [exponent](T x) { return std::ldexp(x, -exponent); };
-      scaled_p.resize(p.size());
-      scaled_q.resize(q.size());
-      std::ranges::transform(p, scaled_p.begin(), scale);
-      std::ranges::transform(q, scaled_q.begin(), scale);
-      p = scaled_p;
-      q = scaled_q;
-    }
-  }
 
   const T eps = 10 * std::numeric_limits<T>::epsilon();
 
@@ -514,14 +493,6 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
     x_norm2 = x_next_norm2;
   }
 
-  if constexpr (std::same_as<T, float>)
-  {
-    if (exponent != 0)
-    {
-      for (T& x : x_k)
-        x = std::ldexp(x, exponent);
-    }
-  }
   return {x_k, converged};
 }
 

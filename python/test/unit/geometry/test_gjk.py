@@ -102,15 +102,25 @@ def test_tetra_distance_3d(delta) -> None:
     assert np.isclose(distance, actual_distance, atol=1e-15)
 
 
-@pytest.mark.parametrize("scale", [1e23, 1e3, 1.0, 1e-3, 1e-6, 1e-23])
+@pytest.mark.parametrize("scale", [1e3, 1.0, 1e-3, 1e-6])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_tetra_distance_scale_invariant(scale, dtype) -> None:
     """GJK tolerances are relative to the size of the bodies."""
     tetra = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], dtype=dtype)
     p = (scale * tetra).astype(dtype)
     q = (scale * (tetra + 2)).astype(dtype)
-    distance = np.linalg.norm(gjk(p, q) / dtype(scale))
-    assert np.isclose(distance, 5 / np.sqrt(3), rtol=10 * np.finfo(dtype).eps, atol=0)
+    distance = np.linalg.norm(gjk(p, q))
+    assert np.isclose(distance, scale * 5 / np.sqrt(3), rtol=10 * np.finfo(dtype).eps, atol=0)
+
+
+@pytest.mark.parametrize("scale", [1e-23, 1e23])
+def test_gjk_extreme_float32_coordinates(scale) -> None:
+    """Cast both bodies to float64 at extreme coordinate magnitudes."""
+    segment = np.array([[2 * scale, 0, 0], [scale, 0, 0]], dtype=np.float32)
+    point = np.zeros(3, dtype=np.float32)
+    d = gjk(segment.astype(np.float64), point.astype(np.float64))
+    assert d.dtype == np.float64
+    np.testing.assert_array_equal(d, segment[1])
 
 
 @pytest.mark.parametrize("delta", [(-1) ** i * np.sqrt(2) * 0.1 ** (3 * i) for i in range(6)])

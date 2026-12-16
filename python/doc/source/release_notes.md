@@ -10,9 +10,9 @@ The GJK distance algorithm uses a new simplex solver that improves
 accuracy for high-aspect-ratio cells, such as those in boundary-layer
 meshes, and removes the Boost.Multiprecision dependency
 ([#3836](https://github.com/FEniCS/dolfinx/issues/3836)). The algorithm
-uses the input precision throughout. For `float32` inputs with extreme
-coordinate magnitudes, power-of-two scaling protects intermediate
-products from overflow and underflow.
+uses the input precision throughout. For very small or large
+coordinates, cast all point arrays to `float64` before calling if
+intermediate products could underflow or overflow in `float32`.
 
 **Breaking changes**
 

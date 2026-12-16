@@ -296,9 +296,10 @@ def compute_distance_gjk(
 
     Uses the Gilbert-Johnson-Keerthi (GJK) distance algorithm. Input
     arrays must have the same dtype, either ``float32`` or ``float64``.
-    GJK uses the input dtype throughout. For ``float32`` inputs with
-    extreme coordinate magnitudes, it rescales the coordinates by a
-    power of two to protect intermediate products.
+    GJK uses the input dtype throughout. With very small or large
+    coordinates, intermediate products can underflow or overflow in
+    ``float32`` even when the distance itself is representable. Cast
+    both arrays to ``float64`` before calling in those cases.
 
     Args:
         p: Points of the first body, shape ``(3,)`` or
@@ -335,6 +336,7 @@ def compute_distances_gjk(
     """Compute distances from several convex bodies to a reference body.
 
     All point arrays must have the same dtype, either ``float32`` or
+    ``float64``. See :func:`compute_distance_gjk` for when to use
     ``float64``.
 
     Args:
