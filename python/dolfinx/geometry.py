@@ -296,8 +296,9 @@ def compute_distance_gjk(
 
     Uses the Gilbert-Johnson-Keerthi (GJK) distance algorithm. Input
     arrays must have the same dtype, either ``float32`` or ``float64``.
-    For ``float32`` input, the support search uses ``float32`` and the
-    simplex calculations use ``float64``.
+    GJK uses the input dtype throughout. For ``float32`` inputs with
+    extreme coordinate magnitudes, it rescales the coordinates by a
+    power of two to protect intermediate products.
 
     Args:
         p: Points of the first body, shape ``(3,)`` or

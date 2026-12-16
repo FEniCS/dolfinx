@@ -22,7 +22,6 @@
 #include <span>
 #include <spdlog/spdlog.h>
 #include <stdexcept>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -31,13 +30,6 @@ namespace dolfinx::geometry
 
 namespace impl_gjk
 {
-
-/// @brief Scalar type for internal GJK computations: `T`, or `double`
-/// if `T` is less precise.
-template <std::floating_point T>
-using scalar_t = std::conditional_t<(std::numeric_limits<T>::digits
-                                     < std::numeric_limits<double>::digits),
-                                    double, T>;
 
 /// @brief Dot product of vectors a and b, both size 3.
 /// @param a Vector of size 3
@@ -346,9 +338,9 @@ concept FloatingPointRange
 /// upper bound on the distance, up to floating-point rounding.
 /// @tparam P Sized contiguous range of floating-point values.
 /// @tparam Q Sized contiguous range with the same value type as `P`.
-/// @note The support search uses the input precision. The simplex
-/// calculations use at least `double` precision. The returned vector
-/// uses the input type.
+/// @note The arithmetic and returned vector use the input type. For
+/// `float` inputs with extreme coordinate magnitudes, the coordinates
+/// are scaled by a power of two to protect intermediate products.
 template <FloatingPointRange P, FloatingPointRange Q>
   requires std::same_as<std::ranges::range_value_t<P>,
                         std::ranges::range_value_t<Q>>
@@ -356,30 +348,44 @@ std::pair<std::array<std::ranges::range_value_t<P>, 3>, bool>
 compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
 {
   using T = std::ranges::range_value_t<P>;
-  using U = impl_gjk::scalar_t<T>;
-  const std::span<const T> p(std::ranges::data(p0), std::ranges::size(p0));
-  const std::span<const T> q(std::ranges::data(q0), std::ranges::size(q0));
+  std::span<const T> p(std::ranges::data(p0), std::ranges::size(p0));
+  std::span<const T> q(std::ranges::data(q0), std::ranges::size(q0));
   assert(!p.empty() and p.size() % 3 == 0);
   assert(!q.empty() and q.size() % 3 == 0);
   assert(max_iterations > 0);
 
-  // Relative tolerance at the rounding level of the input type T, also
-  // when U is more precise (double for float input): iterating below
-  // the rounding of the input coordinates creates degenerate simplices.
-  // Tolerances are relative to |x_k| or to the coordinate magnitude
-  // s_max.
-  const U eps = 10 * static_cast<U>(std::numeric_limits<T>::epsilon());
+  std::vector<T> scaled_p, scaled_q;
+  int exponent = 0;
+  if constexpr (std::same_as<T, float>)
+  {
+    const auto abs = [](T x) { return std::abs(x); };
+    const T magnitude = std::max(std::abs(std::ranges::max(p, {}, abs)),
+                                 std::abs(std::ranges::max(q, {}, abs)));
+    // The squared triangle normal is fourth order in the coordinates.
+    // Leave headroom for thin simplices and the convergence tolerance.
+    if (magnitude > 0 and (magnitude < 0x1p-16f or magnitude > 0x1p16f))
+    {
+      std::frexp(magnitude, &exponent);
+      const auto scale = [exponent](T x) { return std::ldexp(x, -exponent); };
+      scaled_p.resize(p.size());
+      scaled_q.resize(q.size());
+      std::ranges::transform(p, scaled_p.begin(), scale);
+      std::ranges::transform(q, scaled_q.begin(), scale);
+      p = scaled_p;
+      q = scaled_q;
+    }
+  }
+
+  const T eps = 10 * std::numeric_limits<T>::epsilon();
 
   // Initialize distance vector x_k
-  std::array<U, 3> x_k = {static_cast<U>(p[0]) - static_cast<U>(q[0]),
-                          static_cast<U>(p[1]) - static_cast<U>(q[1]),
-                          static_cast<U>(p[2]) - static_cast<U>(q[2])};
+  std::array<T, 3> x_k = {p[0] - q[0], p[1] - q[1], p[2] - q[2]};
 
   // Largest coordinate magnitude of the support points (Minkowski
   // difference) found so far
-  U s_max = std::max({std::abs(x_k[0]), std::abs(x_k[1]), std::abs(x_k[2])});
+  T s_max = std::max({std::abs(x_k[0]), std::abs(x_k[1]), std::abs(x_k[2])});
   // Initialize simplex (max simplex is a tetrahedron)
-  std::array<U, 12> s = {x_k[0], x_k[1], x_k[2]};
+  std::array<T, 12> s = {x_k[0], x_k[1], x_k[2]};
   std::size_t simplex_size = 1;
 
   // Begin GJK iteration. Pass k = max_iterations only checks the last
@@ -389,35 +395,18 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
   // iteration. Recomputing it can round differently (e.g. FMA
   // contraction differs between call sites), so an unchanged x_k could
   // appear to decrease and defeat the monotonicity exit.
-  U x_norm2 = impl_gjk::dot3(x_k, x_k);
+  T x_norm2 = impl_gjk::dot3(x_k, x_k);
   for (int k = 0; k <= max_iterations; ++k)
   {
-    const U x_norm = std::sqrt(x_norm2);
+    const T x_norm = std::sqrt(x_norm2);
 
-    // Support search direction. Its length does not matter; normalize
-    // only when casting to a less precise T, so that x_k does not
-    // underflow.
-    std::array<U, 3> x_dir = x_k;
-    if (!std::is_same_v<T, U> and x_norm > 0)
-    {
-      U inv_norm = U(1.0) / x_norm;
-      x_dir[0] *= inv_norm;
-      x_dir[1] *= inv_norm;
-      x_dir[2] *= inv_norm;
-    }
-    // Compute support point in original precision
-    std::array<T, 3> dir_q
-        = {static_cast<T>(x_dir[0]), static_cast<T>(x_dir[1]),
-           static_cast<T>(x_dir[2])};
-    std::array<T, 3> dir_p = {-dir_q[0], -dir_q[1], -dir_q[2]};
+    std::array<T, 3> dir_p = {-x_k[0], -x_k[1], -x_k[2]};
     int ip = impl_gjk::support(p, dir_p);
-    int iq = impl_gjk::support(q, dir_q);
+    int iq = impl_gjk::support(q, x_k);
 
-    // Only cast the winning support points to U
-    std::array<U, 3> s_k
-        = {static_cast<U>(p[ip * 3]) - static_cast<U>(q[iq * 3]),
-           static_cast<U>(p[ip * 3 + 1]) - static_cast<U>(q[iq * 3 + 1]),
-           static_cast<U>(p[ip * 3 + 2]) - static_cast<U>(q[iq * 3 + 2])};
+    std::array<T, 3> s_k
+        = {p[ip * 3] - q[iq * 3], p[ip * 3 + 1] - q[iq * 3 + 1],
+           p[ip * 3 + 2] - q[iq * 3 + 2]};
 
     // Break if the newly found support point s_k is already in the simplex
     std::size_t m;
@@ -439,8 +428,8 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
 
     // 1st exit condition: (x_k - s_k).x_k = 0, to the rounding level of
     // (x_k - s_k).x_k
-    const U xs_diff = x_norm2 - impl_gjk::dot3(x_k, s_k);
-    const U xs_tol = eps * x_norm * std::max(x_norm, s_max);
+    const T xs_diff = x_norm2 - impl_gjk::dot3(x_k, s_k);
+    const T xs_tol = eps * x_norm * std::max(x_norm, s_max);
     if (xs_diff <= xs_tol)
     {
       converged = true;
@@ -461,18 +450,18 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
 
     // Find nearest point x_k in the simplex and the subset of the simplex
     // that supports it
-    const std::array<U, 3> x_prev = x_k;
-    impl_gjk::NearestPoint<U> nearest;
+    const std::array<T, 3> x_prev = x_k;
+    impl_gjk::NearestPoint<T> nearest;
     switch (simplex_size)
     {
     case 2:
-      nearest = impl_gjk::nearest_simplex<U, 2>(s);
+      nearest = impl_gjk::nearest_simplex<T, 2>(s);
       break;
     case 3:
-      nearest = impl_gjk::nearest_simplex<U, 3>(s);
+      nearest = impl_gjk::nearest_simplex<T, 3>(s);
       break;
     case 4:
-      nearest = impl_gjk::nearest_simplex<U, 4>(s);
+      nearest = impl_gjk::nearest_simplex<T, 4>(s);
       break;
     default:
       throw std::runtime_error("Invalid simplex size");
@@ -504,7 +493,7 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
     }
 
     // 2nd exit condition - strict monotonicity
-    const U x_next_norm2 = impl_gjk::dot3(x_k, x_k);
+    const T x_next_norm2 = impl_gjk::dot3(x_k, x_k);
     if (x_norm2 <= x_next_norm2)
     {
       // No progress: the previous iterate is optimal to rounding, so
@@ -525,9 +514,15 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
     x_norm2 = x_next_norm2;
   }
 
-  return {
-      {static_cast<T>(x_k[0]), static_cast<T>(x_k[1]), static_cast<T>(x_k[2])},
-      converged};
+  if constexpr (std::same_as<T, float>)
+  {
+    if (exponent != 0)
+    {
+      for (T& x : x_k)
+        x = std::ldexp(x, exponent);
+    }
+  }
+  return {x_k, converged};
 }
 
 /// @brief Compute the distance between a sequence of convex bodies `p0, ...,

@@ -102,15 +102,15 @@ def test_tetra_distance_3d(delta) -> None:
     assert np.isclose(distance, actual_distance, atol=1e-15)
 
 
-@pytest.mark.parametrize("scale", [1e3, 1.0, 1e-3, 1e-6])
+@pytest.mark.parametrize("scale", [1e23, 1e3, 1.0, 1e-3, 1e-6, 1e-23])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_tetra_distance_scale_invariant(scale, dtype) -> None:
     """GJK tolerances are relative to the size of the bodies."""
     tetra = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], dtype=dtype)
     p = (scale * tetra).astype(dtype)
     q = (scale * (tetra + 2)).astype(dtype)
-    distance = np.linalg.norm(gjk(p, q))
-    assert np.isclose(distance, scale * 5 / np.sqrt(3), rtol=10 * np.finfo(dtype).eps, atol=0)
+    distance = np.linalg.norm(gjk(p, q) / dtype(scale))
+    assert np.isclose(distance, 5 / np.sqrt(3), rtol=10 * np.finfo(dtype).eps, atol=0)
 
 
 @pytest.mark.parametrize("delta", [(-1) ** i * np.sqrt(2) * 0.1 ** (3 * i) for i in range(6)])
@@ -134,8 +134,7 @@ def test_point_enclosed_by_tetrahedron_simplex(dtype) -> None:
     residual above the exit tolerance. GJK used to keep iterating and write
     a fifth vertex past its simplex array.
 
-    The point is ~1.9e-6 inside the hull, which float32 arithmetic
-    cannot resolve; float32 input is computed internally in float64.
+    The point is about 1.9e-6 inside the hull.
     """
     nodes = np.array(
         [
