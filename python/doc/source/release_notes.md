@@ -2,6 +2,13 @@
 
 ## v0.13.0 (draft)
 
+### Intel macOS wheels
+
+DOLFINx has stopped building wheels for Intel Macs (`macosx_x86_64`).
+On Intel Macs, follow the [source installation
+instructions](https://github.com/FEniCS/dolfinx#from-source).
+See [#4757](https://github.com/FEniCS/dolfinx/issues/4757).
+
 ## v0.12.0
 
 Since v0.11.0 we have merged 371 pull requests into DOLFINx, with contributions from 17 people.

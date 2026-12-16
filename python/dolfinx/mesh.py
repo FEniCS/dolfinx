@@ -1203,20 +1203,24 @@ def refine(
         partitioner: Partitioner to distribute the refined mesh. If a
             :py:class:`IdentityPartitionerPlaceholder` is passed (default)
             no redistribution is performed, i.e. refined cells remain on
-            the same process as the parent cell, but the ghost layer is
-            updated. If a custom partitioner is passed, it will be used for
-            distributing the refined mesh. If ``None`` is passed no
-            redistribution will happen.
+            the same process as the parent cell, and the refined mesh
+            always includes ghost cells. If a custom partitioner is
+            passed, it will be used for distributing the refined mesh. If
+            ``None`` is passed no redistribution will happen.
         option: Controls whether parent cells and/or parent facets are
-            computed.
+            computed. Must include parent cells if ``partitioner`` is an
+            :py:class:`IdentityPartitionerPlaceholder` (default).
         ghost_mode: Ghost mode used in the mesh partitioning, passed to
             ``partitioner`` at call time if it is a callable. Has no
             effect if ``partitioner`` is an
-            :py:class:`IdentityPartitionerPlaceholder` (see the note
-            above).
+            :py:class:`IdentityPartitionerPlaceholder`.
 
     Returns:
-       Refined mesh, (optional) parent cells, (optional) parent facets
+       Refined mesh, (optional) parent cells, (optional) parent facets.
+       The parent data is in the order of the refined cells before
+       distribution, not the order of the cells in the refined mesh. The
+       two are related by ``original_cell_index`` of the refined mesh
+       topology.
     """
     mesh1, parent_cell, parent_facet = _cpp.refinement.refine(
         msh._cpp_object, edges, _wrap_partitioner(partitioner), option, ghost_mode
