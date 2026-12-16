@@ -17,15 +17,18 @@
 # three dimensions, generated and tagged with Gmsh.
 #
 # The displacement formulation uses Cartesian rotations with drilling
-# stabilisation. The TDNNS formulation uses an independent bending
-# moment, includes the curvature contribution from jumps in the mesh
-# normal, and interpolates the membrane strain into a Regge space.
+# stabilisation. The tangential-displacement normal-normal-stress (TDNNS)
+# formulation uses an independent bending moment and interpolates the
+# membrane strain into a Regge space.
 # See {doc}`Linear shell on a parametrised cylinder <demo_shell>` for
 # the shell model and its simpler form on a cylinder.
 #
 # Both formulations use an isotropic plane-stress material with Young's
-# modulus $E$, Poisson's ratio $\nu$, thickness $t$, and shear
-# correction factor $5/6$. This demo requires Gmsh.
+# modulus $E$, Poisson's ratio $\nu$, shear modulus $\mu$ and plane-stress
+# tensor $C$, as defined there. The thickness is $t$, the pressure is $p$
+# and the shear correction factor is $\kappa_s=5/6$. This demo requires
+# Gmsh. Running on multiple MPI ranks also requires PETSc with MUMPS or
+# SuperLU_DIST.
 
 # +
 from pathlib import Path
@@ -186,25 +189,30 @@ assert facet_tags is not None
 #
 # Rotation about $n$ does not change the director. Constrain this drilling
 # component to the in-plane displacement spin using
-# $d=\theta\cdot n-\tfrac12\operatorname{curl}_\Sigma u\cdot n$.
-# Add $\int_\Sigma (Et^3/h_K^2)d(u,\theta)\overline{d(v,\psi)}$
-# to the bilinear form, using full quadrature. This term vanishes for a
-# rigid rotation. The stabilisation follows the linear shell tour of
-# {cite:t}`bleyer2024tours`.
+# $d=\theta\cdot n-\tfrac12\operatorname{curl}_\Sigma u\cdot n$, which
+# vanishes for a rigid rotation. The stabilisation follows the linear
+# shell tour of {cite:t}`bleyer2024tours`. Find $(u,\theta)$ such that,
+# for all admissible $(v,\psi)$,
+#
+# $$
+# \begin{aligned}
+# \int_\Sigma\Big[&t\,C(e(u)):e(v)
+#   +\frac{t^3}{12}C(k(u,\theta)):k(v,\psi)
+#   +\kappa_s\mu t\,\gamma(u,\theta)\cdot\gamma(v,\psi)\\
+#   &+\frac{Et^3}{h_K^2}d(u,\theta)\,d(v,\psi)\Big]\,\mathrm{d}A
+#   =\int_\Sigma(-pn)\cdot v\,\mathrm{d}A,
+# \end{aligned}
+# $$
+#
+# where $h_K$ is the cell size.
 #
 # Use quadratic displacement enriched by a cubic cell bubble and
 # partial selective reduced integration (PSRI) to alleviate locking.
 # Integrate the fraction $\alpha=\min(1,(t/h_K)^2)$ of the membrane and
 # shear terms with the full rule and the rest with degree-two
 # quadrature. Compute $h_K$ using {py:meth}`Mesh.h <dolfinx.mesh.Mesh.h>`
-# and store it in a cellwise constant function.
-#
-# Ordering is undefined for complex numbers, so UFL rejects a comparison
-# unless it can see that both sides are real. Geometry and cell sizes are
-# real, but UFL cannot infer this through a square root or a coefficient,
-# so wrap those comparisons in `ufl.real`. The cell-size function itself
-# uses the form scalar type, since a form and its coefficients must agree.
-# The demo then also runs in a complex-scalar build.
+# and store it in a cellwise constant function. In the code, `ufl.real`
+# marks real quantities so that comparisons are valid in complex builds.
 
 # +
 X = ufl.SpatialCoordinate(surface)
@@ -278,13 +286,11 @@ def surface_stiffness(u, theta, v, psi):
     ) * membrane_shear * dx_surface_reduced
 
 
-# ## Displacement formulation
+# ## Verification
 #
-# Check surface area and a rigid rotation, including drilling. The wavy
-# profile has regions of positive and negative Gaussian curvature.
-# Clamp the tagged arc and apply inward pressure.
-# Compare the integrated mesh area with the CAD area to within 0.5%.
-# Report its work balance, and check it in double precision only.
+# Check that the mesh area matches the CAD area to within 0.5%, that the
+# surface has regions of positive and negative Gaussian curvature, and
+# that all strains, including drilling, vanish for a rigid rotation.
 
 # +
 surface_area = integral(1 * dx_surface).real
@@ -299,7 +305,15 @@ assert positive_curvature > 0 and negative_curvature > 0
 rigid_surface = surface_strains(ufl.cross(omega, X), omega)
 surface_rigid_norm = integral(sum(ufl.inner(e, e) for e in rigid_surface) * dx_surface).real
 assert surface_rigid_norm < 1000 * np.finfo(default_real_type).eps ** 2
+# -
 
+# ## Displacement formulation
+#
+# Clamp the tagged arc, apply inward pressure and solve. The balance of
+# energy and external work is checked in double precision only, since
+# round-off dominates in single precision.
+
+# +
 u_s, theta = ufl.TrialFunctions(W_surface)
 v_s, psi = ufl.TestFunctions(W_surface)
 clamped_surface = facet_tags.find(2)
@@ -351,72 +365,62 @@ if comm.rank == 0:
 
 # ## TDNNS formulation
 #
-# In the {doc}`cylinder demo <demo_shell>`, a parallel orthonormal
-# tangent frame simplifies the bending strain. On a general curved
-# surface, the mesh is only $C^0$ and the normal jumps across edges.
-# Measuring bending with the element-wise gradient alone then misses the
-# curvature carried by those kinks, and the computed response converges to
-# the wrong answer.
-#
-# {cite:t}`neunteufel2024shells` give a TDNNS shell that works on such a
-# mesh. Bending is driven by the rotation
-# induced by the displacement, $\nabla_\Sigma u^T n$, and
-# the tangential-continuous unknown that remains is the transverse shear
-# strain $\gamma$, which enters hierarchically on top of Kirchhoff--Love
-# kinematics. The TDNNS formulation carries the bending moment in
-# Hellan--Herrmann--Johnson elements, which is why the method is often
-# named after them; dropping $\gamma$ here would leave the HHJ method for
-# a Koiter shell.
-#
-# The second ingredient is a distributional Weingarten tensor, in which
-# the element-wise term is accompanied by the dihedral angle between the
-# normals of neighbouring elements. Linearising about the reference
-# configuration, the element-wise curvature is
+# On the cylinder, the tangential director change was an independent
+# unknown. Here we follow {cite:t}`neunteufel2024shells` and use the
+# transverse shear strain $\gamma$ instead, a tangential field with
+# continuous tangential component. The director change is then
 #
 # $$
-# H_n(u)=\nabla_\Sigma\!\left(\nabla_\Sigma u^T n\right)
-#        -\nabla_\Sigma u^T\nabla_\Sigma n,
+# \eta(u,\gamma)=\gamma-(\nabla_\Sigma u)^T n.
 # $$
 #
-# while the linearised change of dihedral angle on an edge is the sum of
-# the element-local values of $(\nabla_\Sigma u^T n)\cdot\mu$, each taken
-# with its own outward co-normal $\mu$. Pairing both with the bending
-# moment $\sigma$ gives the bending work
+# Setting $\gamma=0$ recovers the Hellan--Herrmann--Johnson (HHJ) method
+# for a Koiter shell.
+#
+# The displacement is only $C^0$, so $(\nabla_\Sigma u)^T n$, and hence
+# $\eta$, jumps between cells even where the surface is smooth. As on the
+# cylinder, the curvature is therefore paired with the bending moment
+# $\sigma$ in the distributional sense,
 #
 # $$
-# \langle\kappa,\sigma\rangle_h
-#   =\int_\Sigma(H_n(u)-\nabla_\Sigma\gamma):\sigma
-#   -\sum_E\int_E
-#     [\![(\nabla_\Sigma u^T n-\gamma)\cdot\mu]\!]\,\sigma_{\mu\mu}.
+# \begin{aligned}
+# b(\sigma;u,\gamma)=\sum_K\bigg[
+#   &\int_K\sigma:\left(\nabla_\Sigma\eta
+#   +(\nabla_\Sigma u)^T\nabla_\Sigma n\right)\mathrm{d}A\\
+#   &-\int_{\partial K}\sigma_{mm}\,\eta\cdot m\,\mathrm{d}\ell\bigg],
+# \end{aligned}
 # $$
 #
-# The bracket $[\![\cdot]\!]$ is that sum over the two elements meeting at
-# $E$, not a difference: the co-normals of the two sides point opposite
-# ways, so summing them is what measures the kink. Because $\gamma$ is
-# itself the shear strain, the shear energy is simply
-# $\kappa_s\mu t\|\gamma\|^2$.
+# where $m$ is the outward co-normal of cell $K$, the unit vector tangent
+# to the surface and normal to the cell edge, and
+# $\sigma_{mm}=\sigma m\cdot m$ is continuous. On an interior edge, the
+# two contributions $-\eta\cdot m$ sum to the linearised change in the
+# dihedral angle between the cells when $\gamma=0$. The moment has the
+# sign of $k$, which is opposite to that of {cite:t}`neunteufel2024shells`.
 #
-# Discretise $\sigma$ with Hellan--Herrmann--Johnson elements, whose
-# co-normal--co-normal component $\sigma_{\mu\mu}$ is continuous, and
-# $\gamma$ with Nédélec elements. On this embedded mesh both map into the
-# tangent plane automatically, so no tangent basis is needed for them.
+# With $C_b=(t^3/12)C$, find $(\sigma,\gamma,u)$ such that, for all
+# admissible $(\tau,\delta,v)$,
 #
-# Because the only rotational unknown is the tangential $\gamma$, there is
-# no drilling degree of freedom and the stabilisation term used above is
-# not needed. The essential conditions are $u$ and $\gamma$ on the clamped
-# arc; the openings and free edges carry $\sigma_{\mu\mu}=0$ instead.
+# $$
+# \begin{aligned}
+# -\int_\Sigma C_b^{-1}\sigma:\tau\,\mathrm{d}A+b(\tau;u,\gamma)&=0,\\
+# b(\sigma;v,\delta)+\int_\Sigma\left[\kappa_s\mu t\,\gamma\cdot\delta
+#   +t\,C(\mathcal{R}e(u)):\mathcal{R}e(v)\right]\mathrm{d}A
+#   &=\int_\Sigma(-pn)\cdot v\,\mathrm{d}A.
+# \end{aligned}
+# $$
 #
-# Use continuous quadratic Lagrange displacement with degree-one HHJ
-# moments and second-kind Nédélec shear. The displacement is isoparametric
-# with the quadratic geometry. On the reference triangle, the gradient
-# of each displacement component is linear and lies in the shear space.
-# A cubic bubble has a quadratic gradient. The quadratic displacement
-# is the degree pairing of {cite:t}`neunteufel2024shells`.
+# The operator $\mathcal{R}$ interpolates the membrane strain into
+# degree-one Regge elements to alleviate membrane locking. It preserves
+# the first two moments of the tangential-tangential component on each
+# edge and the cell mean of the pulled-back strain.
 #
-# To alleviate membrane locking, interpolate the membrane strain into
-# degree-one Regge elements before computing its energy. The interpolant
-# preserves the first two moments of the tangential strain on each edge
-# and the cell mean of the pulled-back strain.
+# Use quadratic displacement with degree-one HHJ moments and degree-one
+# second-kind Nédélec shear. The mapped moment and shear fields are
+# tangent to the surface, so they need neither a tangent basis nor
+# drilling stabilisation. On the clamped arc, set $u$ and the tangential
+# component of $\gamma$ to zero; the edge term weakly enforces
+# $\eta\cdot m=0$. On all other edges, set $\sigma_{mm}=0$.
 
 # +
 W_surface_tdnns = fem.functionspace(
@@ -440,66 +444,42 @@ ds_surface = ufl.Measure("ds", domain=surface, metadata={"quadrature_degree": 6}
 def compliance(moment):
     """Apply the inverse of the bending constitutive tensor."""
     trace_factor = lambda_ps / (2 * mu + 2 * lambda_ps)
-    deviator = moment - trace_factor * ufl.tr(moment) * ufl.Identity(2)
-    return 12 / thickness**3 * deviator / (2 * mu)
+    scaled_moment = 12 / thickness**3 * moment
+    return (scaled_moment - trace_factor * ufl.tr(scaled_moment) * ufl.Identity(2)) / (2 * mu)
 
 
-def induced_rotation(w):
-    """Return the rotation induced by a displacement, grad_S(w)^T n."""
-    return ufl.dot(ufl.grad(w).T, n_surface)
+def bending_pairing(moment, w, shear, *, moment_is_test):
+    """Pair a bending moment with the distributional curvature."""
 
+    def inner(a, b):
+        # ufl.inner conjugates its second argument, which must hold the
+        # test function.
+        return ufl.inner(a, b) if moment_is_test else ufl.inner(b, a)
 
-def element_curvature(w):
-    """Return the element-wise linearised curvature of a displacement."""
-    return ufl.grad(induced_rotation(w)) - ufl.grad(w).T * ufl.grad(n_surface)
-
-
-def bending_work(moment, w, shear, *, moment_is_test):
-    """Pair a bending moment with the distributional linearised curvature.
-
-    The element-wise Weingarten term is corrected on every edge by the
-    linearised change of dihedral angle, which is the sum of the
-    element-local values of ``(grad_S(w)^T n - shear) . mu``. ``ufl.inner``
-    conjugates its second argument, so the arguments are ordered by which
-    one carries the test function.
-    """
-    volume = element_curvature(w) - ufl.grad(shear)
-
-    # The normal is derived from the cell Jacobian, so it is discontinuous
-    # and has to be restricted per side rather than reusing the helper.
-    def angle(side):
-        rotation = ufl.dot(ufl.grad(w)(side).T, n_surface(side)) - shear(side)
-        return ufl.dot(rotation, co_normal(side))
-
-    def moment_nn(side):
-        return ufl.dot(ufl.dot(moment(side), co_normal(side)), co_normal(side))
-
-    edge = ufl.dot(induced_rotation(w) - shear, co_normal)
-    boundary_nn = ufl.dot(ufl.dot(moment, co_normal), co_normal)
-    if moment_is_test:
-        return (
-            ufl.inner(volume, moment) * dx_surface
-            # sigma_mumu is continuous, so either side will do.
-            - ufl.inner(angle("+") + angle("-"), moment_nn("+")) * dS_surface
-            - ufl.inner(edge, boundary_nn) * ds_surface
-        )
+    eta = shear - ufl.grad(w).T * n_surface
+    curvature = ufl.grad(eta) + ufl.grad(w).T * ufl.grad(n_surface)
+    eta_m = ufl.dot(eta, co_normal)
+    moment_mm = ufl.dot(ufl.dot(moment, co_normal), co_normal)
+    # moment_mm is continuous, so either side can be used. Each side uses
+    # its own outward co-normal, so the sum of eta_m is its jump.
     return (
-        ufl.inner(moment, volume) * dx_surface
-        - ufl.inner(moment_nn("+"), angle("+") + angle("-")) * dS_surface
-        - ufl.inner(boundary_nn, edge) * ds_surface
+        inner(curvature, moment) * dx_surface
+        - inner(eta_m("+") + eta_m("-"), moment_mm("+")) * dS_surface
+        - inner(eta_m, moment_mm) * ds_surface
     )
 
 
 # -
-#
-# For the quadratic geometry and displacement, the pulled-back membrane
-# strain $\operatorname{sym}(J^T D_\xi u)$ is quadratic in the reference
-# coordinates $\xi$. Regge interpolation preserves its affine part, so
-# only the three quadratic monomials need a correction. Precompute this
-# correction on the reference triangle. The Basix edge quadrature already
-# integrates these moments exactly. The cell moments use the exact
-# quadratic mean on the unit triangle. Finally, $J^\dagger T$ maps the
-# interpolated strain to the tangent frame used by the material law.
+
+# Degree-one Regge interpolation reproduces affine strains, so it is
+# implemented here by adding a correction for each quadratic monomial.
+# Let $J$ be the cell Jacobian and $D_\xi u$ the gradient of $u$ with
+# respect to the reference coordinates $\xi$. For quadratic geometry and
+# displacement, the pulled-back membrane strain
+# $\operatorname{sym}(J^T D_\xi u)$ is quadratic in $\xi$. The corrections
+# for $\xi_1^2$, $\xi_1\xi_2$ and $\xi_2^2$ are computed once on the
+# reference triangle. The pseudoinverse $J^\dagger$ then gives the map
+# $J^\dagger T$ from the interpolated strain to the tangent frame.
 
 # +
 regge = basix.create_element(basix.ElementFamily.Regge, surface.basix_cell(), 1)
@@ -563,25 +543,21 @@ tau_s, delta_s, v_s_tdnns = ufl.TestFunctions(W_surface_tdnns)
 membrane_only = thickness * ufl.inner(stress(regge_membrane(u_s_tdnns)), regge_membrane(v_s_tdnns))
 a_surface_tdnns = (
     -ufl.inner(compliance(T.T * sigma_s * T), T.T * tau_s * T) * dx_surface
-    + bending_work(tau_s, u_s_tdnns, gamma_s, moment_is_test=True)
-    + bending_work(sigma_s, v_s_tdnns, delta_s, moment_is_test=False)
+    + bending_pairing(tau_s, u_s_tdnns, gamma_s, moment_is_test=True)
+    + bending_pairing(sigma_s, v_s_tdnns, delta_s, moment_is_test=False)
     + shear_correction * mu * thickness * ufl.inner(gamma_s, delta_s) * dx_surface
     + membrane_only * dx_surface
 )
 # -
 
-# The moment degrees of freedom on a boundary facet are its
-# co-normal--co-normal moments, so constraining them on every edge that is
-# not clamped imposes $\sigma_{\mu\mu}=0$ there. The saddle-point system is
-# larger and more ill-conditioned than the displacement one, so MUMPS is
-# given extra working space when it is the solver in use. In single
-# precision the displacement solution compared against below loses its
-# own work balance entirely, so, like that balance, the comparison is
-# checked in double precision only.
+# Set the moment degrees of freedom to zero on the opening and free
+# edges, which imposes $\sigma_{mm}=0$. The system is indefinite, and
+# MUMPS is given extra working space to allow for pivoting. As for the
+# work balance, the two formulations are compared in double precision
+# only.
 
 # +
-surface.topology.create_connectivity(1, 2)
-unclamped = np.setdiff1d(mesh.exterior_facet_indices(surface.topology), clamped_surface)
+unclamped = np.concatenate((facet_tags.find(3), facet_tags.find(4)))
 bcs_surface_tdnns = [
     fem.dirichletbc(
         fem.Function(S_surface_tdnns, dtype=PETSc.ScalarType),

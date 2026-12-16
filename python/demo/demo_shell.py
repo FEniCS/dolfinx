@@ -16,8 +16,9 @@
 # clamped at one axial end, under inward normal pressure. It illustrates
 # an analytic surface parametrisation, a mixed displacement/director
 # space, and membrane, bending and transverse shear energies. The same
-# panel is then solved again with a TDNNS formulation of the bending
-# energy, which carries the bending moment as an independent unknown.
+# panel is then solved with the tangential-displacement
+# normal-normal-stress (TDNNS) method, in which the bending moment is an
+# independent unknown.
 # See {doc}`Shell on an embedded Gmsh surface <demo_shell_gmsh>` for
 # the formulation on a general curved mesh.
 #
@@ -26,8 +27,8 @@
 # selective reduced integration (PSRI) alleviate membrane and shear
 # locking. This demo uses the practical PSRI variant of
 # {cite:t}`hale2018shells`; it does not establish thickness-uniform
-# convergence for this geometry.
-# Running on multiple MPI ranks requires PETSc with MUMPS or SuperLU_DIST.
+# convergence for this geometry. Running on multiple MPI ranks requires
+# PETSc with MUMPS or SuperLU_DIST.
 #
 # ## Geometry and kinematics
 #
@@ -274,11 +275,8 @@ if comm.rank == 0:
 # ## Pressure-loaded panel
 #
 # Clamp the end $z=0$ and solve with the normal pressure load.
-# The work balance below uses the PSRI energy of the discrete problem.
-# It is an identity, so its residual measures the round-off of the
-# direct solve amplified by the conditioning of a thin shell. That
-# residual scales with the machine epsilon rather than its square root,
-# so use a tolerance proportional to machine epsilon.
+# The discrete PSRI energy balances the external work exactly, up to
+# round-off, so the tolerance is proportional to machine epsilon.
 
 # +
 clamped = mesh.locate_entities_boundary(msh, 1, lambda x: np.isclose(x[1], 0.0))
@@ -303,67 +301,62 @@ if comm.rank == 0:
     print(f"Relative work balance error: {abs(energy_twice - work) / energy_twice:.3e}")
 # -
 
-# ## A TDNNS formulation of the bending energy
+# ## TDNNS formulation
 #
-# The formulation above puts the bending energy in terms of the
-# curvature $k(u,\beta)$, so the director change must lie in $H^1$. The
-# tangential-displacement normal-normal-stress (TDNNS) method instead
-# carries the bending moment $\sigma$ as an independent unknown and
-# weakens both continuity requirements: $\sigma$ need only have a
-# continuous normal-normal component $\sigma_{nn}$, and $\beta$ only a
-# continuous tangential component $\beta_t$. See
-# {cite:t}`pechstein2017tdnns`.
+# The bending energy above contains $\nabla\beta$, so $\beta$ must lie in
+# $H^1$. The TDNNS method {cite}`pechstein2017tdnns` introduces the
+# bending moment $\sigma$ as an unknown with continuous normal-normal
+# component. In exchange, only the tangential component of $\beta$ needs
+# to be continuous.
 #
-# Because the tangent frame here is orthonormal and parallel along the
-# surface, $a_i\cdot\partial_j a_k=0$, so $A^T\nabla\eta=\nabla\beta$
-# and the curvature splits as
+# The tangent frame is orthonormal and parallel along the surface,
+# $a_i\cdot\partial_j a_k=0$, so $A^T\nabla\eta=\nabla\beta$ and
 #
 # $$
-# k(u,\beta)=\operatorname{sym}(\nabla\beta)
-#   +\operatorname{sym}\!\left((\nabla u)^T\nabla n\right).
+# k(u,\beta)=\operatorname{sym}(\nabla\beta)+k_u(u),\qquad
+# k_u(u)=\operatorname{sym}\!\left((\nabla u)^T\nabla n\right).
 # $$
 #
-# Only the first term differentiates $\beta$. Replacing the bending
-# energy by its Hellinger--Reissner complementary form, with
-# $C_b=(t^3/12)C$, gives
+# Only the first term differentiates $\beta$. Let $m$ be the outward unit
+# normal to the boundary of a triangle $K$ in the parameter domain, and
+# write $\sigma_{mm}=\sigma m\cdot m$ and $\beta_m=\beta\cdot m$. Since
+# $\beta_m$ can jump between triangles, $\nabla\beta$ is paired with a
+# moment in the distributional sense,
 #
 # $$
-# -\frac{1}{2}\int_\omega C_b^{-1}\sigma:\sigma
-# +\int_\omega\sigma:k(u,\beta),
+# \langle\sigma,\nabla\beta\rangle_h=\sum_K\left[
+# \int_K\sigma:\nabla\beta\,\mathrm{d}A
+# -\int_{\partial K}\sigma_{mm}\,\beta_m\,\mathrm{d}\ell\right],
 # $$
 #
-# and the term that differentiates $\beta$ is given its distributional
-# meaning element by element,
+# where $\mathrm{d}A=\mathrm{d}s\,\mathrm{d}z$ and $\mathrm{d}\ell$ is
+# length along the facets. With $C_b=(t^3/12)C$ and $a_{ms}$ denoting the
+# membrane and shear terms of the PSRI form $a_h$, find
+# $(\sigma,\beta,u)$ such that, for all admissible $(\tau,\delta,v)$,
 #
 # $$
-# \langle\sigma,\nabla\beta\rangle_h=\sum_T\left[
-# \int_T\sigma:\nabla\beta\,\mathrm{d}x
-# -\int_{\partial T}\sigma_{nn}\,\beta_n\,\mathrm{d}s\right].
+# \begin{aligned}
+# -\int_\omega C_b^{-1}\sigma:\tau\,\mathrm{d}A
+#   +\langle\tau,\nabla\beta\rangle_h
+#   +\int_\omega\tau:k_u(u)\,\mathrm{d}A&=0,\\
+# \langle\sigma,\nabla\delta\rangle_h
+#   +\int_\omega\sigma:k_u(v)\,\mathrm{d}A
+#   +a_{ms}(u,\beta;v,\delta)&=\int_\omega(-pn)\cdot v\,\mathrm{d}A.
+# \end{aligned}
 # $$
 #
-# This is well defined for the chosen spaces: $\sigma_{nn}$ is
-# single-valued on a facet, so the element-boundary term pairs it with
-# the jump of $\beta_n$, which is the component $\beta$ is free to jump
-# in. Writing the volume term as $\int\operatorname{div}\sigma\cdot\beta$
-# instead gives a *different* operator, differing by a
-# $\sigma_{nt}\beta_t$ jump, whose discrete solution collapses to zero
-# under refinement.
+# The first equation is the bending constitutive law, $\sigma=C_b k$, and
+# the second is equilibrium. The system is symmetric and indefinite; we
+# use a direct solver.
 #
-# Discretise $\sigma$ with Hellan--Herrmann--Johnson elements and
-# $\beta$ with second-kind Nédélec elements. The result is a symmetric
-# saddle-point system, so it needs a direct solver.
+# Discretise $\sigma$ with Hellan--Herrmann--Johnson (HHJ) elements and
+# $\beta$ with second-kind Nédélec elements. On the clamped edge, set $u$
+# and the tangential component of $\beta$ to zero; the facet term weakly
+# enforces $\beta_m=0$. On the free edges, $\sigma_{mm}=0$ is now an
+# essential condition.
 #
-# The clamped edge fixes $u$ and $\beta_t$; $\sigma$ is left free there,
-# and the boundary term $-\int\sigma_{nn}\beta_n$ weakly enforces
-# $\beta_n=0$. On the free edges the natural condition $\sigma_{nn}=0$
-# is imposed on the moment degrees of freedom instead.
-#
-# TDNNS removes shear locking by construction, but this panel is
-# membrane-dominated and the membrane term locks on its own. The bubble
-# enrichment and PSRI of the previous section are therefore kept for the
-# membrane and shear energies. With them the two discretisations agree
-# closely at this thickness; as the panel is made thinner, TDNNS is the
-# more accurate of the two on coarse meshes.
+# The mixed bending term does not prevent membrane locking, so the bubble
+# enrichment and PSRI are retained for the membrane and shear energies.
 
 # +
 moment_element = element("HHJ", cell, 2, dtype=default_real_type)
@@ -373,15 +366,14 @@ S_tdnns, _ = W_tdnns.sub(0).collapse()
 Q_tdnns, _ = W_tdnns.sub(1).collapse()
 V_tdnns, _ = W_tdnns.sub(2).collapse()
 
-
-n_facet = ufl.FacetNormal(msh)
+facet_normal = ufl.FacetNormal(msh)
 
 
 def compliance(moment):
     """Apply the inverse of the bending constitutive tensor."""
     trace_factor = lambda_ps / (2 * mu + 2 * lambda_ps)
-    deviator = moment - trace_factor * ufl.tr(moment) * ufl.Identity(2)
-    return 12 / thickness**3 * deviator / (2 * mu)
+    scaled_moment = 12 / thickness**3 * moment
+    return (scaled_moment - trace_factor * ufl.tr(scaled_moment) * ufl.Identity(2)) / (2 * mu)
 
 
 def displacement_curvature(u):
@@ -390,24 +382,22 @@ def displacement_curvature(u):
 
 
 def moment_pairing(moment, beta, *, moment_is_test):
-    """Return the distributional pairing of a moment with grad(beta).
+    """Return the distributional pairing of a moment with grad(beta)."""
 
-    ``ufl.inner`` conjugates its second argument, which in a
-    sesquilinear form must be the test function, so the two arguments
-    are ordered according to which one carries it.
-    """
-    facet_normal = n_facet("+")
-    moment_nn = ufl.dot(ufl.dot(ufl.avg(moment), facet_normal), facet_normal)
-    jump_beta_n = ufl.dot(beta("+"), facet_normal) + ufl.dot(beta("-"), n_facet("-"))
-    boundary_nn = ufl.dot(ufl.dot(moment, n_facet), n_facet)
-    boundary_beta_n = ufl.dot(beta, n_facet)
-    if moment_is_test:
-        volume, facet = ufl.inner(ufl.grad(beta), moment), ufl.inner(jump_beta_n, moment_nn)
-        boundary = ufl.inner(boundary_beta_n, boundary_nn)
-    else:
-        volume, facet = ufl.inner(moment, ufl.grad(beta)), ufl.inner(moment_nn, jump_beta_n)
-        boundary = ufl.inner(boundary_nn, boundary_beta_n)
-    return volume * dx - facet * ufl.dS - boundary * ufl.ds
+    def inner(a, b):
+        # ufl.inner conjugates its second argument, which must hold the
+        # test function.
+        return ufl.inner(a, b) if moment_is_test else ufl.inner(b, a)
+
+    beta_m = ufl.dot(beta, facet_normal)
+    moment_mm = ufl.dot(ufl.dot(moment, facet_normal), facet_normal)
+    # moment_mm is continuous, so either side can be used. The outward
+    # normals are opposite, so the sum of beta_m is its jump.
+    return (
+        inner(ufl.grad(beta), moment) * dx
+        - inner(beta_m("+") + beta_m("-"), moment_mm("+")) * ufl.dS
+        - inner(beta_m, moment_mm) * ufl.ds
+    )
 
 
 sigma_t, beta_t, u_t = ufl.TrialFunctions(W_tdnns)
@@ -430,9 +420,8 @@ a_tdnns = (
 )
 # -
 
-# The moment degrees of freedom attached to a boundary facet are exactly
-# its normal-normal moments, so constraining them on the free edges
-# imposes $\sigma_{nn}=0$ there.
+# The moment degrees of freedom on a facet determine $\sigma_{mm}$, so
+# setting them to zero on the free edges imposes $\sigma_{mm}=0$.
 
 # +
 free_edges = np.setdiff1d(mesh.exterior_facet_indices(msh.topology), clamped)
@@ -465,13 +454,10 @@ assert isinstance(solution_tdnns, fem.Function)
 u_mixed = ufl.split(solution_tdnns)[2]
 # -
 
-# Both discretisations approximate the same shell model, so the work
-# done by the pressure must agree to discretisation error. On this mesh
-# they differ by about $5\times10^{-5}$. In single precision the
-# round-off of the direct solve of this indefinite system is two orders
-# of magnitude larger than that difference, and it depends on the
-# partition, so the bound there is loosened to one that only catches
-# gross failure.
+# Both methods approximate the same shell model, so the work done by the
+# pressure agrees to discretisation error: the relative difference on
+# this mesh is about $5\times10^{-5}$. Round-off dominates in single
+# precision, so a looser tolerance is used there.
 
 # +
 tdnns_tolerance = 1e-2 if double_precision else 1e-1

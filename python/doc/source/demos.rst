@@ -168,8 +168,8 @@ Acoustics and wave scattering
 Structural mechanics
 --------------------
 
-* :doc:`demos/demo_elasticity` -- solve three-dimensional linear
-  elasticity using algebraic multigrid.
+* :doc:`demos/demo_elasticity` -- see *Linear solvers, preconditioners
+  and matrix-free methods*: solve three-dimensional linear elasticity.
 * :doc:`demos/demo_shell` -- solve a parametrised cylindrical shell
   with the linear Naghdi and TDNNS formulations and verify the Naghdi
   solution against a manufactured displacement.
@@ -250,8 +250,6 @@ PETSc scalars.
    :caption: Linear solvers and matrix-free methods
 
    demos/demo_elasticity.md
-   demos/demo_shell.md
-   demos/demo_shell_gmsh.md
    demos/demo_pyamg.md
    demos/demo_dd-solvers.md
    demos/demo_poisson-matrix-free.md
@@ -283,6 +281,14 @@ PETSc scalars.
 
    demos/demo_helmholtz.md
    demos/demo_helmholtz_schwarz.md
+
+.. toctree::
+   :hidden:
+   :maxdepth: 1
+   :caption: Structural mechanics
+
+   demos/demo_shell.md
+   demos/demo_shell_gmsh.md
 
 .. toctree::
    :hidden:
