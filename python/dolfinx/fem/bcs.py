@@ -63,6 +63,8 @@ def locate_dofs_topological(
     entity_dim: int,
     entities: npt.NDArray[np.int32],
     remote: bool = True,
+    *,
+    entity_type_index: int | None = None,
 ) -> np.ndarray: ...
 @overload
 def locate_dofs_topological(
@@ -76,6 +78,8 @@ def locate_dofs_topological(
     entity_dim: int,
     entities: npt.NDArray[np.int32],
     remote: bool = True,
+    *,
+    entity_type_index: int | None = None,
 ) -> np.ndarray | list[np.ndarray]:
     """Locate degrees-of-freedom belonging to mesh entities topologically.
 
@@ -88,6 +92,9 @@ def locate_dofs_topological(
             where degrees-of-freedom are located.
         remote: True to return also "remotely located" degree-of-freedom
             indices.
+        entity_type_index: Index into the topology's entity types for
+            ``entity_dim``. Required for multiple cell types or multiple
+            entity types of that dimension. Applies to a single space.
 
     Returns:
         An array of degree-of-freedom indices (local to the process) for
@@ -99,8 +106,14 @@ def locate_dofs_topological(
     """
     _entities = np.asarray(entities, dtype=np.int32)
     if not isinstance(V, Iterable):
+        if entity_type_index is not None:
+            return _cpp.fem.locate_dofs_topological(
+                V._cpp_object, entity_dim, _entities, entity_type_index, remote
+            )
         return _cpp.fem.locate_dofs_topological(V._cpp_object, entity_dim, _entities, remote)
 
+    if entity_type_index is not None:
+        raise ValueError("An entity type index is supported only for a single function space.")
     _V = [space._cpp_object for space in V]
     return _cpp.fem.locate_dofs_topological(_V, entity_dim, _entities, remote)  # type: ignore[arg-type]
 
