@@ -111,8 +111,8 @@ class BlockMatrixBCData:
     owned dofs and the value is, as prepared, a scalar. For one with
     ``diagonal_ghosts`` true (MATIS), the rows include ghosts and each
     value is this rank's share. ``index_sets`` address the blocks of a
-    blocked (non-nest) matrix; they are built for a form array and are
-    ``None`` for a single form. Arrays are read-only.
+    blocked (non-nest) matrix. They are available for form arrays with
+    a known space for every row and column. Arrays are read-only.
     """
 
     row_markers: tuple[npt.NDArray[np.int8], ...]
@@ -728,7 +728,7 @@ def _block_index_sets(
     """
 
     def sets(spaces, what):
-        if all(V is None for V in spaces):
+        if any(V is None for V in spaces):
             raise ValueError(f"Cannot have an entire {what} of forms be 'None'.")
         return _cpp.la.petsc.create_index_sets(
             [
@@ -751,7 +751,8 @@ def prepare_matrix_bcs(
     The data depends on the function spaces, the constrained dofs and
     the matrix type, not on boundary condition values. It can be reused
     with any form(s) on the same spaces, assembled into any matrix whose
-    diagonal blocks are of the same kind (assembled or MATIS).
+    blocks receiving the constrained diagonal are of the same kind
+    (assembled or MATIS).
 
     Args:
         A: Matrix whose type (assembled or MATIS, and per block for a
@@ -772,8 +773,14 @@ def prepare_matrix_bcs(
     # A scalar copy, so freezing arrays below cannot touch the caller's
     diag = np.dtype(PETSc.ScalarType).type(diag)
     V0, V1 = _form_block_spaces(a)
+    index_sets = None
+    if isinstance(a, Sequence) and (
+        A.getType() != PETSc.Mat.Type.NEST or all(V is not None for V in (*V0, *V1))
+    ):
+        index_sets = _block_index_sets(V0, V1)
+
     row_markers, column_markers = _matrix_bc_data(V0, V1, bcs)
-    ghosts = _diag_on_ghost_rows(A, a)
+    ghosts = _diag_on_ghost_rows(A, a, V0, V1)
     diagonal_rows, diagonal_values = _matrix_diag_data(V0, row_markers, diag, ghosts)
     for array in (*row_markers, *column_markers, *diagonal_rows, *diagonal_values):
         if isinstance(array, np.ndarray):
@@ -785,8 +792,8 @@ def prepare_matrix_bcs(
         column_spaces=tuple(V1),
         diagonal_rows=tuple(diagonal_rows),
         diagonal_values=tuple(diagonal_values),
-        diagonal_ghosts=tuple(ghosts),
-        index_sets=_block_index_sets(V0, V1) if isinstance(a, Sequence) else None,
+        diagonal_ghosts=ghosts,
+        index_sets=index_sets,
     )
 
 
@@ -797,10 +804,15 @@ def _check_prepared_matrix_bcs(
     V0, V1 = _form_block_spaces(a)
     if not (_same_spaces(V0, data.row_spaces) and _same_spaces(V1, data.column_spaces)):
         raise ValueError("Prepared matrix BC data belongs to different function spaces")
-    if tuple(_diag_on_ghost_rows(A, a)) != data.diagonal_ghosts:
+    if _diag_on_ghost_rows(A, a, V0, V1) != data.diagonal_ghosts:
         raise ValueError("Prepared matrix BC data has an incompatible diagonal layout")
     if isinstance(a, Sequence) and data.index_sets is None:
-        raise ValueError("Prepared matrix BC data was prepared for a single form, not a form array")
+        if all(V is not None for V in (*V0, *V1)):
+            raise ValueError(
+                "Prepared matrix BC data was prepared for a single form, not a form array"
+            )
+        if A.getType() != PETSc.Mat.Type.NEST:
+            raise ValueError("Blocked matrices require a form in each block row and column")
     for spaces, marker_list in ((V0, data.row_markers), (V1, data.column_markers)):
         for V, marker in zip(spaces, marker_list, strict=True):
             _check_matrix_bc_marker(V, marker)
@@ -825,44 +837,31 @@ def _check_nest_forms(A: PETSc.Mat, a: Form | Sequence[Sequence[Form | None]]) -
         raise ValueError("Must provide a sequence of forms when assembling a nest matrix")
 
 
-def _diag_on_ghost_rows(A: PETSc.Mat, a: Form | Sequence[Sequence[Form | None]]) -> list[bool]:
-    """Whether the diagonal is written on ghost rows as well as owned ones.
+def _diag_on_ghost_rows(
+    A: PETSc.Mat,
+    a: Form | Sequence[Sequence[Form | None]],
+    row_spaces: Sequence[_FunctionSpace | None],
+    column_spaces: Sequence[_FunctionSpace | None],
+) -> tuple[bool, ...]:
+    """Whether each block row writes a constrained diagonal on ghosts.
 
-    An assembled matrix has its constrained rows written by the process
-    owning them. An unassembled one (MATIS) has no insert stage in
-    which an owner could claim a row, so every process holding a
-    constrained row writes it, and a share of the value.
-
-    A nest holds a matrix per block, which may differ in type: a MATIS
-    velocity block beside an assembled pressure one, say. The diagonal
-    of block row ``i`` goes into the sub-matrix ``(i, i)``, so that is
-    the matrix governing it.
-
-    Args:
-        A: Matrix to be assembled into.
-        a: Bilinear form, or a 2D array of them.
-
-    Returns:
-        One flag per block row.
-
-    Raises:
-        ValueError: If ``A`` is a nest and ``a`` is a single form.
+    MATIS writes a share on each process holding a constrained dof.
+    A nest uses the type of the block whose test and trial spaces match.
     """
     _check_nest_forms(A, a)
-    if A.getType() != PETSc.Mat.Type.NEST:
-        n = len(a) if isinstance(a, Sequence) else 1
-        return [A.getType() == PETSc.Mat.Type.IS] * n
+    kind = A.getType()
+    if kind != PETSc.Mat.Type.NEST:
+        return (kind == PETSc.Mat.Type.IS,) * len(row_spaces)
 
-    # A block row with no diagonal block, because it is 'None' or
-    # because the nest is rectangular, carries no Dirichlet diagonal
-    ncols = len(a[0]) if len(a) > 0 else 0  # type: ignore[arg-type,index]
-    flags = []
-    for i in range(len(a)):  # type: ignore[arg-type]
-        sub = A.getNestSubMatrix(i, i) if i < ncols else None
-        flags.append(
-            False if sub is None or sub.handle == 0 else sub.getType() == PETSc.Mat.Type.IS
-        )
-    return flags
+    assert isinstance(a, Sequence)
+    columns = {id(V._cpp_object): j for j, V in enumerate(column_spaces) if V is not None}
+    flags = [False] * len(row_spaces)
+    for i, V in enumerate(row_spaces):
+        j = None if V is None else columns.get(id(V._cpp_object))
+        if j is not None and a[i][j] is not None:
+            sub = A.getNestSubMatrix(i, j)
+            flags[i] = sub is not None and sub.handle != 0 and sub.getType() == PETSc.Mat.Type.IS
+    return tuple(flags)
 
 
 def _matis_diag_data(
@@ -1020,11 +1019,13 @@ def _assemble_matrix_blocked(
                         coeff,
                         unrolled=unrolled,
                     )
-            elif i == j and data.row_markers[i].size > 0:
-                raise ValueError(
-                    f"Diagonal sub-block ({i}, {j}) cannot be 'None'"
-                    " and have DirichletBC applied. Consider assembling a zero block."
-                )
+            elif data.row_markers[i].size > 0:
+                V0, V1 = data.row_spaces[i], data.column_spaces[j]
+                if V0 is not None and V1 is not None and V0._cpp_object is V1._cpp_object:
+                    raise ValueError(
+                        f"Diagonal sub-block ({i}, {j}) cannot be 'None'"
+                        " and have DirichletBC applied. Consider assembling a zero block."
+                    )
     return A
 
 
@@ -2034,8 +2035,8 @@ def assemble_jacobian(
         x: Vector containing the point to evaluate at.
         J: Matrix to assemble the Jacobian into.
         P_mat: Matrix to assemble the preconditioner into. When
-            ``preconditioner`` is given, it must not share storage with
-            ``J``.
+            ``preconditioner`` is given, it must have independent storage
+            and the same constrained diagonal layout as ``J``.
         u: Unknown function(s) in ``jacobian`` and ``preconditioner``.
             Set from ``x`` before assembly.
         jacobian: Compiled form of the Jacobian.
@@ -2062,11 +2063,18 @@ def _assemble_jacobian(
 ) -> None:
     """As :func:`assemble_jacobian`, with ``bcs`` already checked.
 
-    Only the diagonal layout of ``J`` is re-checked, since SNES may pass
-    a matrix other than the one registered.
+    SNES can pass different matrices from the ones registered, so check
+    both diagonal layouts before modifying either matrix.
     """
-    if tuple(_diag_on_ghost_rows(J, jacobian)) != bcs.diagonal_ghosts:
-        raise ValueError("Prepared matrix BC data has an incompatible diagonal layout")
+    if _diag_on_ghost_rows(J, jacobian, bcs.row_spaces, bcs.column_spaces) != bcs.diagonal_ghosts:
+        raise ValueError("Prepared matrix BC data has an incompatible Jacobian diagonal layout")
+    if preconditioner is not None and (
+        _diag_on_ghost_rows(P_mat, preconditioner, bcs.row_spaces, bcs.column_spaces)
+        != bcs.diagonal_ghosts
+    ):
+        raise ValueError(
+            "Prepared matrix BC data has an incompatible preconditioner diagonal layout"
+        )
 
     # Set the unknowns u from the iterate x
     dolfinx.la.petsc._ghost_update(x, PETSc.InsertMode.INSERT, PETSc.ScatterMode.FORWARD)  # type: ignore[arg-type]

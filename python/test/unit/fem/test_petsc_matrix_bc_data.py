@@ -307,3 +307,92 @@ def test_nonlinear_problem_reuses_bc_data(layout, monkeypatch):
         b_ref.destroy()
         A_ref.destroy()
         P_ref.destroy()
+
+
+def test_nest_with_empty_block_row_and_column():
+    msh = mesh.create_unit_square(MPI.COMM_WORLD, 3, 3)
+    V = fem.functionspace(msh, ("Lagrange", 1))
+    a = fem.form(ufl.inner(ufl.TrialFunction(V), ufl.TestFunction(V)) * ufl.dx)
+    forms = [[a, None], [None, None]]
+    reference = petsc.assemble_matrix(a)
+    reference.assemble()
+    start, end = reference.getOwnershipRange()
+    offset = reference.getSize()[0]
+    index_sets = [
+        PETSc.IS().createStride(end - start, first=start + shift, comm=msh.comm)
+        for shift in (0, offset)
+    ]
+
+    for prepared in (False, True):
+        block = petsc.create_matrix(a)
+        A = PETSc.Mat().createNest(
+            [[block, None], [None, None]], isrows=index_sets, iscols=index_sets, comm=msh.comm
+        )
+        data = petsc.prepare_matrix_bcs(A, forms, []) if prepared else []
+        petsc.assemble_matrix(A, forms, bcs=data)
+        A.assemble()
+        _assert_equal(A.getNestSubMatrix(0, 0), reference)
+        A.destroy()
+        block.destroy()
+
+    for index_set in index_sets:
+        index_set.destroy()
+    reference.destroy()
+
+
+def test_prepared_matrix_bcs_permuted_nest():
+    msh = mesh.create_unit_square(MPI.COMM_WORLD, 4, 4, ghost_mode=mesh.GhostMode.none)
+    V = fem.functionspace(msh, ("Lagrange", 1))
+    W = V.clone()
+    a = fem.form(ufl.inner(ufl.TrialFunction(V), ufl.TestFunction(V)) * ufl.dx)
+    b = fem.form(ufl.inner(ufl.TrialFunction(W), ufl.TestFunction(W)) * ufl.dx)
+    forms = [[None, a], [b, None]]
+    dofmap = V.dofmap.index_map
+    dofs = np.arange(dofmap.size_local + dofmap.num_ghosts, dtype=np.int32)
+    bcs = [fem.dirichletbc(PETSc.ScalarType(0), dofs, V)]
+    A = petsc.create_matrix(forms, kind=[[None, "is"], ["aij", None]])
+    B = petsc.create_matrix(forms, kind="nest")
+    data = petsc.prepare_matrix_bcs(A, forms, bcs)
+    assert data.diagonal_ghosts == (True, False)
+    with pytest.raises(ValueError, match="incompatible diagonal layout"):
+        petsc.assemble_matrix(B, forms, bcs=data)
+
+    petsc.assemble_matrix(A, forms, bcs=data)
+    A.assemble()
+    reference = petsc.assemble_matrix(a, bcs=bcs, kind="is")
+    reference.assemble()
+    local = A.getNestSubMatrix(0, 1).getISLocalMat()
+    expected = reference.getISLocalMat()
+    np.testing.assert_allclose(local.getDiagonal().array, expected.getDiagonal().array)
+
+    B.destroy()
+    A.destroy()
+    reference.destroy()
+
+
+@pytest.mark.parametrize("prepared", [False, True])
+def test_assemble_jacobian_rejects_incompatible_preconditioner(prepared):
+    msh = mesh.create_unit_square(MPI.COMM_WORLD, 4, 4, ghost_mode=mesh.GhostMode.none)
+    V = fem.functionspace(msh, ("Lagrange", 1))
+    u = fem.Function(V)
+    a = fem.form(ufl.inner(ufl.TrialFunction(V), ufl.TestFunction(V)) * ufl.dx)
+    dofs = fem.locate_dofs_geometrical(V, lambda x: np.isclose(x[0], 0))
+    bcs = [fem.dirichletbc(PETSc.ScalarType(0), dofs, V)]
+    J = petsc.assemble_matrix(a, kind="aij")
+    P = petsc.assemble_matrix(a, kind="is")
+    J.assemble()
+    P.assemble()
+    J_before, P_before = J.copy(), P.copy()
+    x = petsc.create_vector(V)
+    snes = PETSc.SNES().create(msh.comm)
+
+    data = petsc.prepare_matrix_bcs(J, a, bcs) if prepared else bcs
+    with pytest.raises(ValueError, match="incompatible preconditioner diagonal layout"):
+        petsc.assemble_jacobian(snes, x, J, P, u, a, a, data)
+    _assert_equal(J, J_before)
+    _assert_equal(P, P_before)
+
+    snes.destroy()
+    x.destroy()
+    for matrix in (J, P, J_before, P_before):
+        matrix.destroy()
