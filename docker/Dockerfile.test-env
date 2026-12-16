@@ -22,31 +22,17 @@ ARG PETSC_VERSION=3.26.1
 ARG SLEPC_VERSION=3.26.0
 ARG SUPERLU_DIST_VERSION=9.4.0
 
+# Inside the stage, each ARG is declared directly before the RUN that uses
+# it: an ARG enters the cache key of every later RUN, so declaring it early
+# invalidates unrelated layers when its value changes.
+
 ########################################
 
-FROM ubuntu:26.04 AS dev-env
+# Pinned by digest so the cache, including the apt-get upgrade layer, only
+# changes when Dependabot bumps it.
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS dev-env
 LABEL maintainer="FEniCS Steering Council <fenics-steering-council@googlegroups.com>"
 LABEL description="FEniCS testing and development environment with PETSc real and complex, 32-bit modes"
-
-ARG GMSH_VERSION
-ARG KAHIP_VERSION
-ARG OCCT_VERSION
-ARG PETSC_VERSION
-ARG SLEPC_VERSION
-ARG SUPERLU_DIST_VERSION
-
-# The following ARGS are used in the dev-env layer.
-# They are safe defaults. They can be overridden by the user.
-# Compiler optimisation flags for SLEPc and PETSc, all languages.
-ARG PETSC_SLEPC_OPTFLAGS="-O2"
-# Turn on PETSc and SLEPc debugging. "yes" or "no".
-ARG PETSC_SLEPC_DEBUGGING="no"
-# Number of build threads to use with make
-ARG BUILD_NP=4
-
-# PETSc/SLEPc configurations to build, as PETSC_ARCH names understood by
-# petsc4py/slepc4py's colon-separated PETSC_ARCH install syntax.
-ARG PETSC_ARCHS="linux-gnu-real64-32:linux-gnu-complex128-32"
 
 WORKDIR /tmp
 
@@ -137,6 +123,7 @@ RUN pip install --no-cache-dir --upgrade pip setuptools wheel cython && \
     pip install --no-cache-dir matplotlib networkx numba pyamg
 
 # Install KaHIP
+ARG KAHIP_VERSION
 RUN wget -nc --quiet https://github.com/kahip/kahip/archive/v${KAHIP_VERSION}.tar.gz && \
     tar -xf v${KAHIP_VERSION}.tar.gz && \
     cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DNONATIVEOPTIMIZATIONS=on -B build-dir -S KaHIP-${KAHIP_VERSION} && \
@@ -147,6 +134,7 @@ RUN wget -nc --quiet https://github.com/kahip/kahip/archive/v${KAHIP_VERSION}.ta
 # Headless OCCT: only the modules gmsh's STEP/IGES/meshing needs are
 # built. FreeType is force-disabled since DataExchange still probes for
 # it with Visualization disabled.
+ARG OCCT_VERSION
 RUN git clone -b V${OCCT_VERSION} --single-branch --depth 1 https://github.com/Open-Cascade-SAS/OCCT.git && \
     cmake -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_LIBRARY_TYPE=Shared \
@@ -169,6 +157,7 @@ RUN git clone -b V${OCCT_VERSION} --single-branch --depth 1 https://github.com/O
 
 # Install GMSH. The FLTK GUI costs ~70 MiB and is kept so gmsh.fltk.run()
 # works against a forwarded X11 display.
+ARG GMSH_VERSION
 RUN git clone -b gmsh_${GMSH_VERSION} --single-branch --depth 1 https://gitlab.onelab.info/gmsh/gmsh.git && \
     cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_BUILD_DYNAMIC=1 -DENABLE_OCC_CAF=1 -DENABLE_OPENMP=1 -DENABLE_FLTK=1 -B build-dir -S gmsh && \
     cmake --build build-dir && \
@@ -177,11 +166,23 @@ RUN git clone -b gmsh_${GMSH_VERSION} --single-branch --depth 1 https://gitlab.o
     rm -rf /tmp/*
 
 # GMSH installs Python library in /usr/local/lib, see: https://gitlab.onelab.info/gmsh/gmsh/-/issues/1414
-ENV PYTHONPATH=/usr/local/lib:$PYTHONPATH
+ENV PYTHONPATH=/usr/local/lib
 
 # Install PETSc and petsc4py with real and complex types
 ENV PETSC_DIR=/usr/local/petsc SLEPC_DIR=/usr/local/slepc
 COPY docker/petsc-superlu-dist-parsymbfact.patch /tmp/
+ARG PETSC_VERSION
+ARG SUPERLU_DIST_VERSION
+# Safe defaults, can be overridden by the user.
+# Compiler optimisation flags for SLEPc and PETSc, all languages.
+ARG PETSC_SLEPC_OPTFLAGS="-O2"
+# Turn on PETSc and SLEPc debugging. "yes" or "no".
+ARG PETSC_SLEPC_DEBUGGING="no"
+# Number of build threads to use with make
+ARG BUILD_NP=4
+# PETSc/SLEPc configurations to build, as PETSC_ARCH names understood by
+# petsc4py/slepc4py's colon-separated PETSC_ARCH install syntax.
+ARG PETSC_ARCHS="linux-gnu-real64-32:linux-gnu-complex128-32"
 RUN git clone --depth=1 -b v${PETSC_VERSION} https://gitlab.com/petsc/petsc.git ${PETSC_DIR} && \
     cd ${PETSC_DIR} && \
     git apply /tmp/petsc-superlu-dist-parsymbfact.patch && \
@@ -255,10 +256,11 @@ RUN git clone --depth=1 -b v${PETSC_VERSION} https://gitlab.com/petsc/petsc.git 
     ${PETSC_DIR}/docs/ \
     ${PETSC_DIR}/share/ \
     ${PETSC_DIR}/src/ \
-    ${PETSC_DIR}/systems/ \
+    ${PETSC_DIR}/systems/ && \
     rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
 # Install SLEPc
+ARG SLEPC_VERSION
 RUN git clone --depth=1 -b v${SLEPC_VERSION} https://gitlab.com/slepc/slepc.git ${SLEPC_DIR} && \
     cd ${SLEPC_DIR} && \
     export PETSC_ARCH=linux-gnu-real64-32 && \
