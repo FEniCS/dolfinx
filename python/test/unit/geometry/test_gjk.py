@@ -283,6 +283,28 @@ def test_high_aspect_ratio_tetrahedron(shape, aspect_ratio, dtype) -> None:
     assert np.isclose(np.linalg.norm(gjk(outside, nodes)), delta, rtol=0, atol=tol)
 
 
+def test_thin_hexahedron_face_midpoint() -> None:
+    """A rounded distance plateau must not stop a thin-cell query."""
+    a, b = np.float32(0.833333373), np.float32(1)
+    low, high = np.float32(8.333333244e-5), np.float32(1e-4)
+    nodes = np.array(
+        [
+            [b, b, high],
+            [a, b, low],
+            [b, a, high],
+            [a, b, high],
+            [b, b, low],
+            [b, a, low],
+            [a, a, high],
+            [a, a, low],
+        ],
+        dtype=np.float32,
+    )
+    mid = (a + b) / np.float32(2)
+    point = np.array([mid, mid, low], dtype=np.float32)
+    assert np.linalg.norm(gjk(point, nodes)) < 100 * np.finfo(np.float32).eps
+
+
 def test_thin_triangle_far_from_origin() -> None:
     """Check a point inside a very thin triangle far from the origin.
 

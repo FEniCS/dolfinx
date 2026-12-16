@@ -179,9 +179,17 @@ NearestPoint<T> nearest_triangle(const std::array<T, 12>& s, int i0, int i1,
     const int k = (i + 2) % 3;
 
     const T mu = area2(v[0], v[1], v[2], j, k);
+    // Keep the contribution from p separate when it is small.
+    const auto projected_area
+        = [&p, j, k](const std::array<T, 3>& a, const std::array<T, 3>& b)
+    {
+      return math::difference_of_products(a[j], a[k], b[j], b[k])
+             + math::difference_of_products(p[k], p[j], b[k] - a[k],
+                                            b[j] - a[j]);
+    };
     const std::array<T, 3> c
-        = {area2(p, v[1], v[2], j, k), area2(v[0], p, v[2], j, k),
-           area2(v[0], v[1], p, j, k)};
+        = {projected_area(v[1], v[2]), projected_area(v[2], v[0]),
+           projected_area(v[0], v[1])};
     if (same_sign(mu, c[0]) and same_sign(mu, c[1]) and same_sign(mu, c[2]))
       return {p, (1u << i0) | (1u << i1) | (1u << i2)};
 
@@ -370,10 +378,6 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
   // Begin GJK iteration. Pass k = max_iterations only checks the last
   // iterate for convergence.
   bool converged = false;
-  // |x_k|^2, computed once per iterate and carried to the next
-  // iteration. Recomputing it can round differently (e.g. FMA
-  // contraction differs between call sites), so an unchanged x_k could
-  // appear to decrease and defeat the monotonicity exit.
   T x_norm2 = impl_gjk::dot3(x_k, x_k);
   for (int k = 0; k <= max_iterations; ++k)
   {
@@ -405,7 +409,7 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
     s_max = std::max(
         {s_max, std::abs(s_k[0]), std::abs(s_k[1]), std::abs(s_k[2])});
 
-    // 1st exit condition: (x_k - s_k).x_k = 0, to the rounding level of
+    // Support gap: (x_k - s_k).x_k = 0, to the rounding level of
     // (x_k - s_k).x_k
     const T xs_diff = x_norm2 - impl_gjk::dot3(x_k, s_k);
     const T xs_tol = eps * x_norm * std::max(x_norm, s_max);
@@ -446,6 +450,8 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
       throw std::runtime_error("Invalid simplex size");
     }
     x_k = nearest.x;
+    const bool simplex_unchanged
+        = nearest.vertices == (1u << (simplex_size - 1)) - 1;
 
     // Keep the vertices that support x_k
     std::size_t j = 0;
@@ -471,18 +477,17 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
       break;
     }
 
-    // 2nd exit condition - strict monotonicity
+    // A new simplex can improve the search direction even when the
+    // squared norm rounds to the same value.
     const T x_next_norm2 = impl_gjk::dot3(x_k, x_k);
-    if (x_norm2 <= x_next_norm2)
+    if (simplex_unchanged and x_norm2 <= x_next_norm2)
     {
-      // No progress: the previous iterate is optimal to rounding, so
-      // return it rather than the (not smaller) new one
       x_k = x_prev;
       converged = true;
       break;
     }
 
-    // 3rd exit condition - intersecting or touching: |x_k| at the
+    // Intersecting or touching: |x_k| at the
     // rounding level of the coordinates
     if (x_next_norm2 <= (eps * s_max) * (eps * s_max))
     {
