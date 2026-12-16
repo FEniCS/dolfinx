@@ -23,14 +23,8 @@ find_file(
     "${SDK_SOURCE_DIR}/libfabric/latest/bin"
   NO_DEFAULT_PATH
   NO_CACHE
+  REQUIRED
 )
-if(NOT SOURCE_LIBFABRIC_DLL)
-  file(GLOB_RECURSE libfabric_files "${SDK_SOURCE_DIR}/libfabric.dll")
-  if(NOT libfabric_files)
-    message(FATAL_ERROR "libfabric.dll not found under ${SDK_SOURCE_DIR}")
-  endif()
-  list(GET libfabric_files 0 SOURCE_LIBFABRIC_DLL)
-endif()
 message(STATUS "Using libfabric at ${SOURCE_LIBFABRIC_DLL}")
 
 # Get files in include directory
