@@ -6,35 +6,36 @@
 
 **Authors**: [Garth N. Wells](https://github.com/garth-wells)
 
-The GJK distance algorithm, used for point location and in
-`determine_point_ownership`, no longer uses extended precision. A new
-simplex solver gives distances accurate to the rounding level of the
-mesh coordinates, including for high-aspect-ratio cells such as those
-in boundary-layer meshes, without the cost of software extended
-precision ([#3836](https://github.com/FEniCS/dolfinx/issues/3836)).
-`float32` input is computed internally in `float64`.
+The GJK distance algorithm uses a new simplex solver that improves
+accuracy for high-aspect-ratio cells, such as those in boundary-layer
+meshes, and removes the Boost.Multiprecision dependency
+([#3836](https://github.com/FEniCS/dolfinx/issues/3836)). For
+`float32` input, the simplex calculations use `float64`, while the
+support search and output use `float32`.
 
-**Breaking changes:**
+**Breaking changes**
 
-- `dolfinx.geometry.compute_distance_gjk` returns `(d, converged)` and
-  `compute_distances_gjk` returns `(distances, converged)`, where
-  `converged` reports whether GJK converged within the new
-  `max_iterations` argument. If it did not, the vector is an upper
-  bound on the distance. Neither raises when the iteration limit is
-  reached.
-- In C++, `compute_distance_gjk` and `compute_distances_gjk` return
-  pairs and take no explicit template arguments.
-- `determine_point_ownership` treats a point as inside a cell if its
-  distance is within the rounding level of the mesh coordinates,
-  relative to the largest coordinate magnitude. Previously the
-  tolerance was absolute, about 5e-8 on a unit-size `float64` mesh and
-  1e-3 on a `float32` mesh. With `find_closest_cell=False`, points
-  further outside every cell are now left unowned.
-- `compute_colliding_cells` treats a point as inside a cell if its
-  distance is within the rounding level of the point and cell
-  coordinates. Previously the tolerance was an absolute distance of
-  1e-6, so points within 1e-6 outside a cell are no longer reported as
-  colliding.
+- In Python, `compute_distance_gjk` returns a vector and a Boolean.
+  `compute_distances_gjk` returns an array of vectors and a Boolean
+  array. Each flag reports convergence within `max_iterations`, which
+  defaults to 15 simplex updates. If a query reaches the limit without
+  converging, it returns its last vector. The norm is an upper bound
+  on the distance up to floating-point rounding.
+- The C++ functions also return pairs. Omit the former explicit
+  scalar template arguments so the compiler can deduce the range types.
+- `determine_point_ownership` tests each candidate cell using a
+  distance cutoff of `100 * eps` times the largest absolute mesh
+  coordinate across all ranks. Previously it used the fixed distance
+  cutoff `sqrt(10 * eps)`. A cell must first pass the bounding-box
+  search with the supplied `padding`. With `find_closest_cell=False`,
+  points with no candidate within the cutoff are left unowned.
+- `compute_colliding_cells` replaces the fixed distance cutoff of
+  `1e-6` with `100 * eps` times the largest absolute coordinate of the
+  query point and the candidate cell's nodes. The cutoff can increase
+  or decrease depending on the coordinate magnitudes and dtype.
+
+In both collision cutoffs, `eps` is the machine epsilon of the mesh
+coordinate type.
 
 [#4771](https://github.com/FEniCS/dolfinx/pull/4771).
 

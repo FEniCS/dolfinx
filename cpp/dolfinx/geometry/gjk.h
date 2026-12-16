@@ -19,6 +19,7 @@
 #include <iterator>
 #include <limits>
 #include <ranges>
+#include <span>
 #include <spdlog/spdlog.h>
 #include <stdexcept>
 #include <type_traits>
@@ -297,13 +298,12 @@ NearestPoint<T> nearest_simplex(const std::array<T, 12>& s)
 /// @param bd Body described by set of 3D points, flattened
 /// @param v A point in 3D
 /// @returns Index of point p in `bd` which maximises p.v
-template <std::ranges::random_access_range R>
-int support(const R& bd, const std::array<std::ranges::range_value_t<R>, 3>& v)
+template <std::floating_point T>
+int support(std::span<const T> bd, const std::array<T, 3>& v)
 {
-  using T = std::ranges::range_value_t<R>;
   int i = 0;
   T qmax = bd[0] * v[0] + bd[1] * v[1] + bd[2] * v[2];
-  for (std::size_t m = 1; m < std::ranges::size(bd) / 3; ++m)
+  for (std::size_t m = 1; m < bd.size() / 3; ++m)
   {
     T q = bd[3 * m] * v[0] + bd[3 * m + 1] * v[1] + bd[3 * m + 2] * v[2];
     if (q > qmax)
@@ -325,7 +325,8 @@ int support(const R& bd, const std::array<std::ranges::range_value_t<R>, 3>& v)
 /// `<T>`.
 template <typename R>
 concept FloatingPointRange
-    = std::ranges::contiguous_range<R> and std::ranges::sized_range<R>
+    = std::ranges::contiguous_range<const R>
+      and std::ranges::sized_range<const R>
       and std::floating_point<std::ranges::range_value_t<R>>;
 
 /// @brief Compute the distance between two convex bodies `p0` and `q0`, each
@@ -333,24 +334,21 @@ concept FloatingPointRange
 ///
 /// Uses the Gilbert–Johnson–Keerthi (GJK) distance algorithm.
 ///
-/// @param[in] p0 Body 1 list of points, `shape=(num_points, 3)`. Row-major
-/// storage.
-/// @param[in] q0 Body 2 list of points, `shape=(num_points, 3)`. Row-major
-/// storage.
-/// @param[in] max_iterations Maximum number of GJK iterations (simplex
-/// updates). The iterate of the last update is also checked for
-/// convergence. Must be >= 1. Not checked in release builds, since this
-/// function is called in hot loops.
-/// @return Shortest vector between the bodies, and `true` if GJK
-/// converged within `max_iterations`. If not converged, the vector is
-/// the last iterate, whose norm is an upper bound on the distance; a
-/// retry with more iterations may converge.
-/// @tparam P Contiguous range of floating point values, e.g.
-/// `std::vector<T>`, `std::array<T, N>` or `std::span<const T, N>`.
-/// @tparam Q Contiguous range with the same value type as `P`.
-/// @note Computes in the input precision, or in `double` if the input
-/// is less precise. Results are accurate to the rounding level of the
-/// input coordinates, including for high-aspect-ratio bodies.
+/// @param[in] p0 Points of the first body, stored in row-major order
+/// (shape `(num_points, 3)`). The range size must be a positive multiple
+/// of 3.
+/// @param[in] q0 Points of the second body, with the same layout and
+/// size requirements as `p0`.
+/// @param[in] max_iterations Maximum number of GJK simplex updates.
+/// The last iterate is checked for convergence. Must be at least 1.
+/// @return Shortest vector from `q0` toward `p0` and a convergence
+/// flag. If the flag is false, the norm of the last iterate is an
+/// upper bound on the distance, up to floating-point rounding.
+/// @tparam P Sized contiguous range of floating-point values.
+/// @tparam Q Sized contiguous range with the same value type as `P`.
+/// @note The support search uses the input precision. The simplex
+/// calculations use at least `double` precision. The returned vector
+/// uses the input type.
 template <FloatingPointRange P, FloatingPointRange Q>
   requires std::same_as<std::ranges::range_value_t<P>,
                         std::ranges::range_value_t<Q>>
@@ -359,8 +357,10 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
 {
   using T = std::ranges::range_value_t<P>;
   using U = impl_gjk::scalar_t<T>;
-  assert(std::ranges::size(p0) > 0 and std::ranges::size(p0) % 3 == 0);
-  assert(std::ranges::size(q0) > 0 and std::ranges::size(q0) % 3 == 0);
+  const std::span<const T> p(std::ranges::data(p0), std::ranges::size(p0));
+  const std::span<const T> q(std::ranges::data(q0), std::ranges::size(q0));
+  assert(!p.empty() and p.size() % 3 == 0);
+  assert(!q.empty() and q.size() % 3 == 0);
   assert(max_iterations > 0);
 
   // Relative tolerance at the rounding level of the input type T, also
@@ -371,9 +371,9 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
   const U eps = 10 * static_cast<U>(std::numeric_limits<T>::epsilon());
 
   // Initialize distance vector x_k
-  std::array<U, 3> x_k = {static_cast<U>(p0[0]) - static_cast<U>(q0[0]),
-                          static_cast<U>(p0[1]) - static_cast<U>(q0[1]),
-                          static_cast<U>(p0[2]) - static_cast<U>(q0[2])};
+  std::array<U, 3> x_k = {static_cast<U>(p[0]) - static_cast<U>(q[0]),
+                          static_cast<U>(p[1]) - static_cast<U>(q[1]),
+                          static_cast<U>(p[2]) - static_cast<U>(q[2])};
 
   // Largest coordinate magnitude of the support points (Minkowski
   // difference) found so far
@@ -410,14 +410,14 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
         = {static_cast<T>(x_dir[0]), static_cast<T>(x_dir[1]),
            static_cast<T>(x_dir[2])};
     std::array<T, 3> dir_p = {-dir_q[0], -dir_q[1], -dir_q[2]};
-    int ip = impl_gjk::support(p0, dir_p);
-    int iq = impl_gjk::support(q0, dir_q);
+    int ip = impl_gjk::support(p, dir_p);
+    int iq = impl_gjk::support(q, dir_q);
 
     // Only cast the winning support points to U
     std::array<U, 3> s_k
-        = {static_cast<U>(p0[ip * 3]) - static_cast<U>(q0[iq * 3]),
-           static_cast<U>(p0[ip * 3 + 1]) - static_cast<U>(q0[iq * 3 + 1]),
-           static_cast<U>(p0[ip * 3 + 2]) - static_cast<U>(q0[iq * 3 + 2])};
+        = {static_cast<U>(p[ip * 3]) - static_cast<U>(q[iq * 3]),
+           static_cast<U>(p[ip * 3 + 1]) - static_cast<U>(q[iq * 3 + 1]),
+           static_cast<U>(p[ip * 3 + 2]) - static_cast<U>(q[iq * 3 + 2])};
 
     // Break if the newly found support point s_k is already in the simplex
     std::size_t m;
@@ -535,27 +535,25 @@ compute_distance_gjk(const P& p0, const Q& q0, int max_iterations = 15)
 ///
 /// Uses the Gilbert–Johnson–Keerthi (GJK) distance algorithm.
 ///
-/// @param[in] bodies List of the list of points that make up each of  N
-/// bodies considered as body 1. `shape=(num_bodies, (num_points_body_j, 3)`.
-/// Row-major storage.
-/// @param[in] q Body 2 list of points, `shape=(num_points, 3)`. Row-major
-/// storage.
-/// @param[in] num_threads Number of threads to use. Must be >= 1.
-/// @param[in] max_iterations Maximum number of GJK iterations per body.
-/// Must be >= 1.
-///
-/// @tparam B Random access range of bodies, each a contiguous range of
-/// floating point values, e.g. `std::vector<std::span<const T>>` or
-/// `std::vector<std::vector<T>>`.
-/// @tparam Q Contiguous range with the same value type as the bodies.
-/// @return For each body in `p_j`, the shortest distance vector to body
-/// 2 (`shape=(num_bodies, 3)`, row-major), and a flag per body that is
-/// 1 if GJK converged and 0 otherwise (see compute_distance_gjk).
-template <std::ranges::random_access_range B, FloatingPointRange Q>
-  requires std::ranges::sized_range<B>
-           and FloatingPointRange<std::ranges::range_value_t<B>>
+/// @param[in] bodies Points of each body. Each body must contain one or
+/// more points in row-major order (shape `(num_points, 3)`).
+/// @param[in] q Points of the reference body, with the same layout.
+/// @param[in] num_threads Number of threads to use. Must be at least 1.
+/// @param[in] max_iterations Maximum number of GJK simplex updates per
+/// body. Must be at least 1.
+/// @tparam B Sized random-access range of bodies, each a sized contiguous
+/// range of floating-point values.
+/// @tparam Q Sized contiguous range with the same value type as the points
+/// in `bodies`.
+/// @return Shortest vectors from `q` toward each body, in row-major order
+/// (shape `(num_bodies, 3)`), and one convergence flag per body (1 for
+/// converged, 0 otherwise). See compute_distance_gjk.
+template <typename B, FloatingPointRange Q>
+  requires std::ranges::random_access_range<const B>
+           and std::ranges::sized_range<const B>
+           and FloatingPointRange<std::ranges::range_value_t<const B>>
            and std::same_as<
-               std::ranges::range_value_t<std::ranges::range_value_t<B>>,
+               std::ranges::range_value_t<std::ranges::range_value_t<const B>>,
                std::ranges::range_value_t<Q>>
 std::pair<std::vector<std::ranges::range_value_t<Q>>, std::vector<std::uint8_t>>
 compute_distances_gjk(const B& bodies, const Q& q, int num_threads,
@@ -573,10 +571,10 @@ compute_distances_gjk(const B& bodies, const Q& q, int num_threads,
       [&results, &converged, &bodies, &q, max_iterations](std::int64_t c0,
                                                           std::int64_t c1)
       {
-        for (std::int64_t i = c0; i < c1; ++i)
+        auto body = std::ranges::begin(bodies) + c0;
+        for (std::int64_t i = c0; i < c1; ++i, ++body)
         {
-          auto [dist, conv]
-              = compute_distance_gjk(bodies[i], q, max_iterations);
+          auto [dist, conv] = compute_distance_gjk(*body, q, max_iterations);
           std::ranges::copy(dist, std::next(results.begin(), 3 * i));
           converged[i] = conv;
         }

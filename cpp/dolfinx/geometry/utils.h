@@ -784,9 +784,9 @@ std::vector<std::int32_t> compute_closest_entity(
 
 /// @brief Compute which cells collide with a point.
 ///
-/// A cell collides with a point if their GJK distance is less than
-/// `100 * epsilon<T>` times the largest coordinate magnitude of the point
-/// and the cell nodes, i.e. at the rounding level of the coordinates.
+/// A candidate cell collides with a point if their GJK distance is less
+/// than `100 * epsilon<T>` times the largest absolute coordinate of
+/// the point and the cell nodes.
 ///
 /// @note Uses the GJK algorithm, see geometry::compute_distance_gjk for
 /// details.
@@ -885,10 +885,9 @@ graph::AdjacencyList<std::int32_t> compute_colliding_cells(
 /// @return Point ownership data.
 ///
 /// @note `dest_owner` is sorted
-/// @note A point collides with a cell if its distance from the cell is
-/// less than `100 * epsilon<T>` times the largest coordinate magnitude of
-/// the mesh geometry (over all ranks), i.e. at the rounding level of the
-/// mesh.
+/// @note A candidate cell is treated as containing a point if their
+/// GJK distance is less than `100 * epsilon<T>` times the largest
+/// absolute mesh coordinate across all ranks.
 /// @note An entry of `src_owner` is `-1` if the corresponding point
 /// was not contained in any candidate cell and, if `find_closest_cell`
 /// is `true`, had no candidate cell to fall back on either (e.g. because
