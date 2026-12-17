@@ -2,9 +2,6 @@
 # Top level CMakeLists.txt file for DOLFINx
 cmake_minimum_required(VERSION 3.26)
 
-if(POLICY CMP0167)
-  cmake_policy(SET CMP0167 NEW) # Boost CONFIG mode
-endif()
 if(POLICY CMP0144)
   cmake_policy(SET CMP0144 NEW) # https://cmake.org/cmake/help/latest/policy/CMP0144.html
 endif()
@@ -277,6 +274,24 @@ set_package_properties(
 )
 
 # ------------------------------------------------------------------------------
+# Minimum dependency versions, shared with DOLFINXConfig.cmake and dolfinx.pc
+
+set(DOLFINX_ADIOS2_VERSION 2.8.1)
+set(DOLFINX_BASIX_VERSION 0.13)
+# 1.81 is required for boost/unordered/unordered_flat_set.hpp.
+set(DOLFINX_BOOST_VERSION 1.81)
+set(DOLFINX_PARMETIS_VERSION 4.0.2)
+set(DOLFINX_PETSC_VERSION 3.15)
+# SCOTCH 7.0.1 was first version with ScotchConfig.cmake
+set(DOLFINX_SCOTCH_VERSION 7.0.1)
+set(DOLFINX_SLEPC_VERSION 3.15)
+# Also update python/CMakeLists.txt
+set(DOLFINX_SUPERLU_DIST_VERSION 9.4.0)
+set(DOLFINX_UFCX_VERSION 0.12)
+# A find module accepts any newer version, so cap at the next minor
+set(DOLFINX_UFCX_PYTHON_VERSION "${DOLFINX_UFCX_VERSION}...<0.13")
+
+# ------------------------------------------------------------------------------
 # Check for MPI
 find_package(MPI 3 REQUIRED COMPONENTS CXX)
 
@@ -319,17 +334,14 @@ include(DolfinxDeveloperCompilerFlags)
 find_package(pugixml REQUIRED)
 find_package(spdlog REQUIRED)
 
-# Note: When updating Boost version, also update DOLFINXConfig.cmake.in
-if(DEFINED ENV{BOOST_ROOT} OR DEFINED BOOST_ROOT)
-  set(Boost_NO_SYSTEM_PATHS on)
-endif()
-
-if(DEFINED ENV{BOOST_USE_MULTITHREADED})
-  set(Boost_USE_MULTITHREADED $ENV{BOOST_USE_MULTITHREADED})
-endif()
-# 1.81 is required for boost/unordered/unordered_flat_set.hpp, used by
-# dolfinx::graph::partitioners.
-find_package(Boost 1.81 REQUIRED)
+include(DolfinxBoostHints)
+find_package(
+  Boost
+  ${DOLFINX_BOOST_VERSION}
+  CONFIG
+  REQUIRED
+  HINTS ${_dolfinx_boost_hints}
+)
 set_package_properties(
   Boost
   PROPERTIES
@@ -375,7 +387,7 @@ if(DOLFINX_BASIX_PYTHON)
   endif()
 endif()
 
-find_package(Basix 0.13 REQUIRED CONFIG)
+find_package(Basix ${DOLFINX_BASIX_VERSION} REQUIRED CONFIG)
 set_package_properties(
   basix
   PROPERTIES
@@ -387,13 +399,12 @@ set_package_properties(
 # Check for UFC
 if(NOT DOLFINX_UFCX_PYTHON)
   # Check in CONFIG mode, i.e. look for installed ufcxConfig.cmake
-  find_package(ufcx 0.12 REQUIRED CONFIG)
+  find_package(ufcx ${DOLFINX_UFCX_VERSION} REQUIRED CONFIG)
 else()
   # Check in MODULE mode (using FindUFCxPython.cmake) using Python
   # interpreter
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
-  # A find module accepts any newer version, so cap at the next minor
-  find_package(UFCxPython 0.12...<0.13 REQUIRED MODULE)
+  find_package(UFCxPython ${DOLFINX_UFCX_PYTHON_VERSION} REQUIRED MODULE)
 endif()
 
 set_package_properties(
@@ -407,7 +418,12 @@ set_package_properties(
 # ------------------------------------------------------------------------------
 # Find optional packages
 if(_DOLFINX_USE_ADIOS2)
-  find_package(ADIOS2 2.8.1 ${_REQUIRE_ADIOS2_KEYWORD} COMPONENTS CXX MPI)
+  find_package(
+    ADIOS2
+    ${DOLFINX_ADIOS2_VERSION}
+    ${_REQUIRE_ADIOS2_KEYWORD}
+    COMPONENTS CXX MPI
+  )
 endif()
 
 # An MPI-enabled HDF5 build is required. A serial build is treated as not
@@ -442,8 +458,8 @@ if(_DOLFINX_USE_PETSC)
     PETSC
     ${_REQUIRE_PETSC_KEYWORD}
     IMPORTED_TARGET
-    PETSc>=3.15
-    petsc>=3.15
+    PETSc>=${DOLFINX_PETSC_VERSION}
+    petsc>=${DOLFINX_PETSC_VERSION}
   )
 
   # Setting for FeatureSummary
@@ -466,7 +482,12 @@ if(_DOLFINX_USE_SLEPC AND TARGET PkgConfig::PETSC)
   endif()
   dolfinx_prepend_pkgconfig_path(SLEPC_DIR)
 
-  pkg_search_module(SLEPC ${_REQUIRE_SLEPC_KEYWORD} IMPORTED_TARGET slepc>=3.15)
+  pkg_search_module(
+    SLEPC
+    ${_REQUIRE_SLEPC_KEYWORD}
+    IMPORTED_TARGET
+    slepc>=${DOLFINX_SLEPC_VERSION}
+  )
 
   # Setting for FeatureSummary
   if(SLEPC_FOUND)
@@ -485,9 +506,13 @@ elseif(_REQUIRE_SLEPC AND NOT TARGET PkgConfig::PETSC)
   )
 endif()
 
-# SCOTCH 7.0.1 was first version with ScotchConfig.cmake
 if(_DOLFINX_USE_SCOTCH)
-  find_package(SCOTCH 7.0.1 ${_REQUIRE_SCOTCH_KEYWORD} CONFIG)
+  find_package(
+    SCOTCH
+    ${DOLFINX_SCOTCH_VERSION}
+    ${_REQUIRE_SCOTCH_KEYWORD}
+    CONFIG
+  )
 endif()
 
 if(TARGET SCOTCH::scotch AND NOT TARGET SCOTCH::ptscotch)
@@ -509,7 +534,11 @@ if(SCOTCH_FOUND)
 endif()
 
 if(_DOLFINX_USE_PARMETIS)
-  find_package(ParMETIS 4.0.2 ${_REQUIRE_PARMETIS_KEYWORD})
+  find_package(
+    ParMETIS
+    ${DOLFINX_PARMETIS_VERSION}
+    ${_REQUIRE_PARMETIS_KEYWORD}
+  )
 endif()
 
 if(_DOLFINX_USE_KAHIP)
@@ -519,7 +548,12 @@ endif()
 if(_DOLFINX_USE_SUPERLU_DIST)
   # PETSc may have installed SuperLU_DIST in its prefix.
   dolfinx_prepend_pkgconfig_path(PETSC_DIR)
-  find_package(SuperLU_DIST 9.4.0 ${_REQUIRE_SUPERLU_DIST_KEYWORD} MODULE)
+  find_package(
+    SuperLU_DIST
+    ${DOLFINX_SUPERLU_DIST_VERSION}
+    ${_REQUIRE_SUPERLU_DIST_KEYWORD}
+    MODULE
+  )
 endif()
 
 # ------------------------------------------------------------------------------
@@ -555,7 +589,11 @@ add_subdirectory(dolfinx)
 
 # ------------------------------------------------------------------------------
 # Unit testing
-option(BUILD_TESTING "Build DOLFINx unit tests and create test target." OFF)
+option(
+  BUILD_TESTING
+  "Build DOLFINx unit tests and enable CTest registration."
+  OFF
+)
 include(CTest)
 if(BUILD_TESTING)
   add_subdirectory(test)
@@ -565,7 +603,7 @@ endif()
 # Demos
 option(
   DOLFINX_BUILD_DEMOS
-  "Build DOLFINx C++ demos and create demo test targets."
+  "Build DOLFINx C++ demos. Register them with CTest when BUILD_TESTING is enabled."
   OFF
 )
 if(DOLFINX_BUILD_DEMOS)
@@ -582,8 +620,18 @@ else()
   set(OS_LIBRARY_PATH_NAME "LD_LIBRARY_PATH")
 endif()
 
-# FIXME: not cross-platform compatible
-# Create and install dolfinx.conf file
+# Resolve relative install directories from the sourced file.
+file(
+  RELATIVE_PATH
+  DOLFINX_CONF_TO_PREFIX
+  "${CMAKE_INSTALL_FULL_LIBDIR}/dolfinx"
+  "${CMAKE_INSTALL_PREFIX}"
+)
+# APPEND discards the prefix if the directory is absolute.
+foreach(_dir BINDIR LIBDIR)
+  set(DOLFINX_CONF_${_dir} "\${_dolfinx_prefix}")
+  cmake_path(APPEND DOLFINX_CONF_${_dir} "${CMAKE_INSTALL_${_dir}}")
+endforeach()
 configure_file(
   ${DOLFINX_SOURCE_DIR}/cmake/templates/dolfinx.conf.in
   ${PROJECT_BINARY_DIR}/dolfinx.conf

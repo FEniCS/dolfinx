@@ -17,6 +17,7 @@ include(CMakePushCheckState)
 include(CheckCCompilerFlag)
 include(CheckCXXCompilerFlag)
 include(CheckSymbolExists)
+include("${CMAKE_CURRENT_LIST_DIR}/DolfinxFFCx.cmake")
 
 # Set ${out_flag} to the FFCx --scalar_type option matching the PETSc
 # scalar type, and ${out_is_complex} to whether that type is complex.
@@ -78,15 +79,8 @@ function(dolfinx_add_demo name)
 
   # Compile the UFL file with FFCx
   if(ARG_UFL)
-    cmake_path(REPLACE_EXTENSION ARG_UFL LAST_ONLY ".c" OUTPUT_VARIABLE _kernel)
-    add_custom_command(
-      OUTPUT ${_kernel}
-      COMMAND ffcx ${CMAKE_CURRENT_SOURCE_DIR}/${ARG_UFL} ${_scalar_type}
-      VERBATIM
-      DEPENDS ${ARG_UFL}
-      COMMENT "Compile ${ARG_UFL} using FFCx"
-    )
-    list(APPEND _sources ${CMAKE_CURRENT_BINARY_DIR}/${_kernel})
+    dolfinx_generate_form("${ARG_UFL}" _kernel ${_scalar_type})
+    list(APPEND _sources "${_kernel}")
 
     # FFCx-generated C kernels have unused parameters fixed by the UFL ABI.
     # Probed, as -Wno-comment is below, since MSVC rejects -Wno- flags. The
@@ -96,7 +90,7 @@ function(dolfinx_add_demo name)
       DOLFINX_HAVE_WNO_UNUSED_PARAMETER
     )
     set_source_files_properties(
-      ${CMAKE_CURRENT_BINARY_DIR}/${_kernel}
+      "${_kernel}"
       PROPERTIES
         COMPILE_OPTIONS
           $<$<BOOL:${DOLFINX_HAVE_WNO_UNUSED_PARAMETER}>:-Wno-unused-parameter>

@@ -23,16 +23,10 @@ endif()
 # includes mass.c so that the kernels can be inlined, and the float64
 # kernels are used only by the double instantiation, so the generated
 # scalar type must not follow PETSc.
-add_custom_command(
-  OUTPUT mass.c mass.h
-  COMMAND ffcx ${CMAKE_CURRENT_SOURCE_DIR}/mass.py
-  VERBATIM
-  DEPENDS mass.py
-  COMMENT "Compile mass.py using FFCx"
-)
+dolfinx_generate_form(mass.py _mass_source)
 set_source_files_properties(
   main.cpp
-  PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/mass.c"
+  PROPERTIES OBJECT_DEPENDS "${_mass_source}"
 )
 
 dolfinx_add_demo(custom_kernel)

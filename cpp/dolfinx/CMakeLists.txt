@@ -274,7 +274,9 @@ install(
     ${PROJECT_BINARY_DIR}/dolfinx/DOLFINXConfigVersion.cmake
     ${DOLFINX_SOURCE_DIR}/cmake/modules/FindUFCxPython.cmake
     ${DOLFINX_SOURCE_DIR}/cmake/modules/DolfinxDeveloperCompilerFlags.cmake
+    ${DOLFINX_SOURCE_DIR}/cmake/modules/DolfinxBoostHints.cmake
     ${DOLFINX_SOURCE_DIR}/cmake/modules/DolfinxDemo.cmake
+    ${DOLFINX_SOURCE_DIR}/cmake/modules/DolfinxFFCx.cmake
     ${DOLFINX_SOURCE_DIR}/cmake/modules/DolfinxPkgConfigHelpers.cmake
     ${DOLFINX_SOURCE_DIR}/cmake/modules/FindParMETIS.cmake
     ${DOLFINX_SOURCE_DIR}/cmake/modules/FindSuperLU_DIST.cmake
@@ -286,156 +288,139 @@ install(
 # ------------------------------------------------------------------------------
 # Generate pkg-config file and install it
 
-# Define packages that should be required by pkg-config file
-block(
-  SCOPE_FOR VARIABLES
-  PROPAGATE PKG_REQUIRES PKG_CXXFLAGS PKG_LINKFLAGS PKG_INCLUDES PKG_DEFINITIONS
-)
-  set(PKG_REQUIRES "spdlog")
-  list(APPEND PKG_REQUIRES "basix")
-  list(APPEND PKG_REQUIRES "pugixml")
+# Dependencies that ship pkg-config metadata.
+set(PKG_REQUIRES spdlog basix pugixml)
+if(_DOLFINX_USE_PETSC AND TARGET PkgConfig::PETSC)
+  list(APPEND PKG_REQUIRES "${PETSC_MODULE_NAME} >= ${DOLFINX_PETSC_VERSION}")
+endif()
+if(_DOLFINX_USE_SLEPC AND TARGET PkgConfig::SLEPC)
+  list(APPEND PKG_REQUIRES "${SLEPC_MODULE_NAME} >= ${DOLFINX_SLEPC_VERSION}")
+endif()
+set(PKG_REQUIRES_PRIVATE "")
+if(_DOLFINX_USE_SUPERLU_DIST AND SuperLU_DIST_FOUND)
+  set(PKG_REQUIRES_PRIVATE "superlu_dist >= ${DOLFINX_SUPERLU_DIST_VERSION}")
+endif()
+list(JOIN PKG_REQUIRES ", " PKG_REQUIRES)
 
-  if(TARGET PkgConfig::PETSC)
-    list(APPEND PKG_REQUIRES ${PETSC_MODULE_NAME})
-  endif()
-  if(TARGET PkgConfig::SLEPC)
-    list(APPEND PKG_REQUIRES ${SLEPC_MODULE_NAME})
-  endif()
-  if(SuperLU_DIST_FOUND)
-    list(APPEND PKG_REQUIRES "superlu_dist >= 9.4.0")
-  endif()
-
-  list(JOIN PKG_REQUIRES " " PKG_REQUIRES)
-
-  # Get link libraries and includes
-  get_target_property(
-    PKGCONFIG_DOLFINX_TARGET_LINK_LIBRARIES
-    dolfinx
-    INTERFACE_LINK_LIBRARIES
-  )
-  get_target_property(
-    PKGCONFIG_DOLFINX_INCLUDE_DIRECTORIES
-    dolfinx
-    INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
-  )
-  if(PKGCONFIG_DOLFINX_INCLUDE_DIRECTORIES)
-    list(FILTER PKGCONFIG_DOLFINX_INCLUDE_DIRECTORIES EXCLUDE REGEX "^\\$<|>$")
-  else()
-    set(PKGCONFIG_DOLFINX_INCLUDE_DIRECTORIES "")
-  endif()
-
-  # Add imported targets to lists for creating pkg-config file
-  set(PKGCONFIG_DOLFINX_LIBS)
-
-  foreach(_target IN LISTS PKGCONFIG_DOLFINX_TARGET_LINK_LIBRARIES)
-    # Skip "$<foo...>", which we get with static libs
-    if(NOT "${_target}" MATCHES "^[^<>]+$")
-      continue()
+# Use the selected MPI, HDF5 and ADIOS2 artifacts. These dependencies
+# can be provided by packages without suitable .pc files. Libraries are
+# listed in link order, dependents first.
+set(_pkg_libs "")
+set(_pkg_include_targets Boost::headers)
+if(TARGET UFCxPython::UFCxPython)
+  list(APPEND _pkg_include_targets UFCxPython::UFCxPython)
+elseif(TARGET ufcx::ufcx)
+  list(APPEND _pkg_include_targets ufcx::ufcx)
+endif()
+if(_DOLFINX_USE_ADIOS2 AND ADIOS2_FOUND)
+  string(REPLACE "_mpi" "" _adios2_target "${_adios2_mpi_target}")
+  foreach(_target ${_adios2_mpi_target} ${_adios2_target})
+    if(TARGET ${_target})
+      list(APPEND _pkg_libs "\"$<TARGET_LINKER_FILE:${_target}>\"")
     endif()
+  endforeach()
+  list(APPEND _pkg_include_targets ${_adios2_mpi_target})
+endif()
+if(_DOLFINX_USE_HDF5 AND HDF5_FOUND)
+  get_target_property(_hdf5_target_type hdf5::hdf5 TYPE)
+  if(NOT _hdf5_target_type STREQUAL "INTERFACE_LIBRARY")
+    list(APPEND _pkg_libs "\"$<TARGET_LINKER_FILE:hdf5::hdf5>\"")
+  endif()
+  list(APPEND _pkg_include_targets hdf5::hdf5)
+endif()
+foreach(_library IN LISTS MPI_CXX_LIBRARIES)
+  list(APPEND _pkg_libs "\"${_library}\"")
+endforeach()
+if(MPI_CXX_LINK_FLAGS)
+  list(APPEND _pkg_libs "${MPI_CXX_LINK_FLAGS}")
+endif()
+list(JOIN _pkg_libs " " PKG_LIBS)
 
-    if("${_target}" MATCHES "::")
-      # Get include paths
-      get_target_property(_inc_dirs ${_target} INTERFACE_INCLUDE_DIRECTORIES)
-      if(_inc_dirs)
-        list(APPEND PKGCONFIG_DOLFINX_INCLUDE_DIRECTORIES ${_inc_dirs})
-      endif()
-
-      # Get libraries
-      get_target_property(_libs ${_target} INTERFACE_LINK_LIBRARIES)
-      if(_libs)
-        list(APPEND PKGCONFIG_DOLFINX_LIBS ${_libs})
-      endif()
-    else()
-      # 'regular' libs, i.e. not imported targets
-      list(APPEND PKGCONFIG_DOLFINX_LIBS ${_target})
-    endif()
-
-    # Compiled Boost, ADIOS2 and HDF5 imported targets carry the library
-    # in IMPORTED_LOCATION_RELEASE (or IMPORTED_LOCATION) rather than in
-    # INTERFACE_LINK_LIBRARIES.
-    if(
-      "${_target}" MATCHES "^(adios2|hdf5)::"
-      OR
-        (
-          "${_target}" MATCHES "^Boost::"
-          AND NOT "${_target}" STREQUAL "Boost::headers"
-        )
+# Keep partitioner dependencies in the static link interface.
+set(_pkg_private_libs "")
+if(NOT BUILD_SHARED_LIBS)
+  set(_pkg_partitioner_targets "")
+  if(_DOLFINX_USE_SCOTCH AND TARGET SCOTCH::ptscotch)
+    list(
+      APPEND _pkg_partitioner_targets
+      SCOTCH::ptscotch
+      SCOTCH::scotch
+      SCOTCH::scotcherr
     )
-      get_target_property(_libs ${_target} IMPORTED_LOCATION_RELEASE)
-      if(NOT _libs)
-        get_target_property(_libs ${_target} IMPORTED_LOCATION)
-      endif()
-      if(_libs)
-        list(APPEND PKGCONFIG_DOLFINX_LIBS ${_libs})
-      endif()
+  endif()
+  if(_DOLFINX_USE_PARMETIS AND TARGET ParMETIS::ParMETIS)
+    list(
+      APPEND _pkg_partitioner_targets
+      ParMETIS::ParMETIS
+      METIS::METIS
+      GKLib::GKLib
+    )
+  endif()
+  if(_DOLFINX_USE_KAHIP AND TARGET KaHIP::KaHIP)
+    list(APPEND _pkg_partitioner_targets KaHIP::parhip KaHIP::kahip)
+  endif()
+  foreach(_target IN LISTS _pkg_partitioner_targets)
+    if(TARGET ${_target})
+      list(APPEND _pkg_private_libs "\"$<TARGET_LINKER_FILE:${_target}>\"")
     endif()
   endforeach()
+endif()
+list(JOIN _pkg_private_libs " " PKG_LIBS_PRIVATE)
 
-  # Join include lists and remove duplicates
-  list(REMOVE_DUPLICATES PKGCONFIG_DOLFINX_INCLUDE_DIRECTORIES)
-  list(REMOVE_DUPLICATES PKGCONFIG_DOLFINX_LIBS)
+set(_pkg_includes ${MPI_CXX_INCLUDE_DIRS})
+set(_pkg_dependency_definitions "")
+foreach(_target IN LISTS _pkg_include_targets)
+  get_target_property(_includes ${_target} INTERFACE_INCLUDE_DIRECTORIES)
+  if(_includes)
+    string(GENEX_STRIP "${_includes}" _includes)
+    list(APPEND _pkg_includes ${_includes})
+  endif()
+  get_target_property(_definitions ${_target} INTERFACE_COMPILE_DEFINITIONS)
+  if(_definitions)
+    string(GENEX_STRIP "${_definitions}" _definitions)
+    list(APPEND _pkg_dependency_definitions ${_definitions})
+  endif()
+endforeach()
+list(REMOVE_DUPLICATES _pkg_includes)
+set(_pkg_cflags ${MPI_CXX_COMPILE_OPTIONS})
+foreach(_dir IN LISTS _pkg_includes)
+  list(APPEND _pkg_cflags "-I\"${_dir}\"")
+endforeach()
+get_target_property(_pkg_definitions dolfinx INTERFACE_COMPILE_DEFINITIONS)
+list(
+  APPEND _pkg_definitions
+  ${MPI_CXX_COMPILE_DEFINITIONS}
+  ${_pkg_dependency_definitions}
+)
+foreach(_definition IN LISTS _pkg_definitions)
+  string(REPLACE "\"" "\\\"" _definition "${_definition}")
+  list(APPEND _pkg_cflags "-D${_definition}")
+endforeach()
+list(JOIN _pkg_cflags " " PKG_CFLAGS)
 
-  # Convert include dirs to -I<incdir> form. Reversed only to keep the
-  # emitted flag order the same as the accumulating loop this replaced.
-  set(PKG_INCLUDES ${PKGCONFIG_DOLFINX_INCLUDE_DIRECTORIES})
-  list(REVERSE PKG_INCLUDES)
-  list(TRANSFORM PKG_INCLUDES PREPEND "-I")
-  list(JOIN PKG_INCLUDES " " PKG_INCLUDES)
-
-  # Get dolfinx definitions
-  get_target_property(
-    PKG_DOLFINX_DEFINITIONS
-    dolfinx
-    INTERFACE_COMPILE_DEFINITIONS
-  )
-  set(PKG_DEFINITIONS ${PKG_DOLFINX_DEFINITIONS})
-  list(TRANSFORM PKG_DEFINITIONS PREPEND "-D")
-  list(JOIN PKG_DEFINITIONS " " PKG_DEFINITIONS)
-
-  # Convert compiler flags and definitions into space separated strings
-  string(REPLACE ";" " " PKG_CXXFLAGS "${CMAKE_CXX_FLAGS}")
-  string(REPLACE ";" " " PKG_LINKFLAGS "${CMAKE_EXE_LINKER_FLAGS}")
-
-  # Convert libraries to -L<libdir> -l<lib> form
-  foreach(_lib IN LISTS PKGCONFIG_DOLFINX_LIBS)
-    # Add -Wl,option directives
-    if("${_lib}" MATCHES "-Wl,[^ ]*")
-      string(PREPEND PKG_LINKFLAGS "${_lib} ")
-    else()
-      cmake_path(GET _lib PARENT_PATH _path)
-      cmake_path(GET _lib STEM _name)
-      string(REGEX REPLACE "^lib" "" _name "${_name}")
-
-      # Add libraries that matches the form -L<libdir> -l<lib>
-      if(NOT "${_path}" STREQUAL "")
-        string(PREPEND PKG_LINKFLAGS "-L${_path} -l${_name} ")
-      endif()
-    endif()
-  endforeach()
-
-  # Remove duplicated link flags
-  separate_arguments(PKG_LINKFLAGS)
-  list(REMOVE_DUPLICATES PKG_LINKFLAGS)
-  list(JOIN PKG_LINKFLAGS " " PKG_LINKFLAGS)
-
-  # Boost include dir (used as pkg-config variable)
-  get_target_property(
-    BOOST_INCLUDE_DIR
-    Boost::headers
-    INTERFACE_INCLUDE_DIRECTORIES
-  )
-endblock()
-
-# Configure and install pkg-config file
+# Locate our own headers and library relative to the installed .pc file.
+cmake_path(
+  RELATIVE_PATH CMAKE_INSTALL_PREFIX
+  BASE_DIRECTORY "${CMAKE_INSTALL_FULL_LIBDIR}/pkgconfig"
+  OUTPUT_VARIABLE _pkg_to_prefix
+)
+set(PKG_PREFIX "\${pcfiledir}/${_pkg_to_prefix}")
+# APPEND discards the prefix if the directory is absolute.
+foreach(_dir LIBDIR INCLUDEDIR)
+  set(PKG_${_dir} "\${prefix}")
+  cmake_path(APPEND PKG_${_dir} "${CMAKE_INSTALL_${_dir}}")
+endforeach()
 configure_file(
   ${DOLFINX_SOURCE_DIR}/cmake/templates/dolfinx.pc.in
-  ${PROJECT_BINARY_DIR}/dolfinx.pc
+  ${CMAKE_CURRENT_BINARY_DIR}/dolfinx.pc.gen
   @ONLY
 )
+file(
+  GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/dolfinx.pc"
+  INPUT "${CMAKE_CURRENT_BINARY_DIR}/dolfinx.pc.gen"
+)
 install(
-  FILES ${PROJECT_BINARY_DIR}/dolfinx.pc
+  FILES "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/dolfinx.pc"
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig
   COMPONENT Development
 )
-
-# ------------------------------------------------------------------------------

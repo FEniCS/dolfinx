@@ -2,8 +2,10 @@
 include(CheckCXXSymbolExists)
 include(FindPackageHandleStandardArgs)
 
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(SUPERLU_DIST QUIET IMPORTED_TARGET superlu_dist)
+find_package(PkgConfig QUIET)
+if(PkgConfig_FOUND)
+  pkg_check_modules(SUPERLU_DIST QUIET IMPORTED_TARGET superlu_dist)
+endif()
 
 # Check the selected SuperLU_DIST build independently of DOLFINx's partitioner.
 unset(SUPERLU_DIST_HAS_PARMETIS CACHE)
