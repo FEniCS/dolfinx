@@ -42,6 +42,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -155,38 +156,49 @@ void declare_discrete_operators(nanobind::module_& m)
         auto [bs0, bs1] = A.block_size();
         if (bs0 == 1 and bs1 == 1)
         {
-          dolfinx::fem::interpolation_matrix<T, U>(
-              V0, V1, A.template mat_add_values<1, 1>());
+          dolfinx::fem::interpolation_matrix<T, U>(V0, V1, A.mat_add_values());
         }
         else if (bs0 == 2 and bs1 == 1)
         {
           dolfinx::fem::interpolation_matrix<T, U>(
-              V0, V1, A.template mat_add_values<2, 1>());
+              V0, V1,
+              A.mat_add_values(std::integral_constant<int, 2>{},
+                               std::integral_constant<int, 1>{}));
         }
         else if (bs0 == 1 and bs1 == 2)
         {
           dolfinx::fem::interpolation_matrix<T, U>(
-              V0, V1, A.template mat_add_values<1, 2>());
+              V0, V1,
+              A.mat_add_values(std::integral_constant<int, 1>{},
+                               std::integral_constant<int, 2>{}));
         }
         else if (bs0 == 2 and bs1 == 2)
         {
           dolfinx::fem::interpolation_matrix<T, U>(
-              V0, V1, A.template mat_add_values<2, 2>());
+              V0, V1,
+              A.mat_add_values(std::integral_constant<int, 2>{},
+                               std::integral_constant<int, 2>{}));
         }
         else if (bs0 == 3 and bs1 == 1)
         {
           dolfinx::fem::interpolation_matrix<T, U>(
-              V0, V1, A.template mat_add_values<3, 1>());
+              V0, V1,
+              A.mat_add_values(std::integral_constant<int, 3>{},
+                               std::integral_constant<int, 1>{}));
         }
         else if (bs0 == 1 and bs1 == 3)
         {
           dolfinx::fem::interpolation_matrix<T, U>(
-              V0, V1, A.template mat_add_values<1, 3>());
+              V0, V1,
+              A.mat_add_values(std::integral_constant<int, 1>{},
+                               std::integral_constant<int, 3>{}));
         }
         else if (bs0 == 3 and bs1 == 3)
         {
           dolfinx::fem::interpolation_matrix<T, U>(
-              V0, V1, A.template mat_add_values<3, 3>());
+              V0, V1,
+              A.mat_add_values(std::integral_constant<int, 3>{},
+                               std::integral_constant<int, 3>{}));
         }
         else
         {
@@ -417,7 +429,8 @@ void declare_assembly_functions(nanobind::module_& m)
         }
         else if (index_bs == 2)
         {
-          auto mat_add = A.template mat_add_values<2, 2>();
+          auto mat_add = A.mat_add_values(std::integral_constant<int, 2>{},
+                                          std::integral_constant<int, 2>{});
           dolfinx::fem::assemble_matrix(
               mat_add, a, std::span(constants.data(), constants.size()),
               dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
@@ -425,7 +438,8 @@ void declare_assembly_functions(nanobind::module_& m)
         }
         else if (index_bs == 3)
         {
-          auto mat_add = A.template mat_add_values<3, 3>();
+          auto mat_add = A.mat_add_values(std::integral_constant<int, 3>{},
+                                          std::integral_constant<int, 3>{});
           dolfinx::fem::assemble_matrix(
               mat_add, a, std::span(constants.data(), constants.size()),
               dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
@@ -433,7 +447,8 @@ void declare_assembly_functions(nanobind::module_& m)
         }
         else if (index_bs == 4)
         {
-          auto mat_add = A.template mat_add_values<4, 4>();
+          auto mat_add = A.mat_add_values(std::integral_constant<int, 4>{},
+                                          std::integral_constant<int, 4>{});
           dolfinx::fem::assemble_matrix(
               mat_add, a, std::span(constants.data(), constants.size()),
               dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
@@ -441,7 +456,8 @@ void declare_assembly_functions(nanobind::module_& m)
         }
         else if (index_bs == 5)
         {
-          auto mat_add = A.template mat_add_values<5, 5>();
+          auto mat_add = A.mat_add_values(std::integral_constant<int, 5>{},
+                                          std::integral_constant<int, 5>{});
           dolfinx::fem::assemble_matrix(
               mat_add, a, std::span(constants.data(), constants.size()),
               dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
@@ -449,7 +465,8 @@ void declare_assembly_functions(nanobind::module_& m)
         }
         else if (index_bs == 6)
         {
-          auto mat_add = A.template mat_add_values<6, 6>();
+          auto mat_add = A.mat_add_values(std::integral_constant<int, 6>{},
+                                          std::integral_constant<int, 6>{});
           dolfinx::fem::assemble_matrix(
               mat_add, a, std::span(constants.data(), constants.size()),
               dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
@@ -457,7 +474,8 @@ void declare_assembly_functions(nanobind::module_& m)
         }
         else if (index_bs == 7)
         {
-          auto mat_add = A.template mat_add_values<7, 7>();
+          auto mat_add = A.mat_add_values(std::integral_constant<int, 7>{},
+                                          std::integral_constant<int, 7>{});
           dolfinx::fem::assemble_matrix(
               mat_add, a, std::span(constants.data(), constants.size()),
               dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
@@ -465,7 +483,8 @@ void declare_assembly_functions(nanobind::module_& m)
         }
         else if (index_bs == 8)
         {
-          auto mat_add = A.template mat_add_values<8, 8>();
+          auto mat_add = A.mat_add_values(std::integral_constant<int, 8>{},
+                                          std::integral_constant<int, 8>{});
           dolfinx::fem::assemble_matrix(
               mat_add, a, std::span(constants.data(), constants.size()),
               dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
@@ -473,7 +492,8 @@ void declare_assembly_functions(nanobind::module_& m)
         }
         else
         {
-          auto mat_add = A.template mat_add_values<9, 9>();
+          auto mat_add = A.mat_add_values(std::integral_constant<int, 9>{},
+                                          std::integral_constant<int, 9>{});
           dolfinx::fem::assemble_matrix(
               mat_add, a, std::span(constants.data(), constants.size()),
               dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,

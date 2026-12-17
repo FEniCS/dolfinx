@@ -132,6 +132,22 @@ public:
                           std::integral_constant<int, BS1>{});
   }
 
+  /// @brief Insertion functor for setting values in a matrix, with the
+  /// data block size given as an argument.
+  ///
+  /// As mat_set_values<BS0, BS1>(), which this is with
+  /// `std::integral_constant` block sizes. With `int` block sizes, for
+  /// sizes known only at run time, insertion is slower, so prefer
+  /// compile-time block sizes where they are known.
+  ///
+  /// @param[in] bs0 Row block size of data for insertion
+  /// @param[in] bs1 Column block size of data for insertion
+  /// @return Function for inserting values into `A`
+  auto mat_set_values(impl::BlockSizeArg auto bs0, impl::BlockSizeArg auto bs1)
+  {
+    return mat_insert_values<false>(bs0, bs1);
+  }
+
   /// @brief Insertion functor for adding values to a matrix. It is
   /// typically used in finite element assembly functions.
   ///
@@ -149,45 +165,14 @@ public:
   ///
   /// @note The data and matrix block sizes may differ. See add().
   ///
-  /// @tparam BS0 Row block size of data for insertion
-  /// @tparam BS1 Column block size of data for insertion
-  ///
-  /// @return Function for inserting values into `A`
-  template <int BS0 = 1, int BS1 = 1>
-  auto mat_add_values()
-  {
-    return mat_add_values(std::integral_constant<int, BS0>{},
-                          std::integral_constant<int, BS1>{});
-  }
-
-  /// @brief Insertion functor for setting values in a matrix, with the
-  /// data block size given as an argument.
-  ///
-  /// As mat_set_values<BS0, BS1>(), which this is with
-  /// `std::integral_constant` block sizes. With `int` block sizes, for
-  /// sizes known only at run time, insertion is slower, so prefer
-  /// compile-time block sizes where they are known.
-  ///
-  /// @param[in] bs0 Row block size of data for insertion
-  /// @param[in] bs1 Column block size of data for insertion
-  /// @return Function for inserting values into `A`
-  auto mat_set_values(impl::BlockSizeArg auto bs0, impl::BlockSizeArg auto bs1)
-  {
-    return mat_insert_values<false>(bs0, bs1);
-  }
-
-  /// @brief Insertion functor for adding values to a matrix, with the
-  /// data block size given as an argument.
-  ///
-  /// As mat_add_values<BS0, BS1>(), which this is with
-  /// `std::integral_constant` block sizes. With `int` block sizes, for
-  /// sizes known only at run time, insertion is slower, so prefer
-  /// compile-time block sizes where they are known.
-  ///
-  /// @param[in] bs0 Row block size of data for insertion
-  /// @param[in] bs1 Column block size of data for insertion
-  /// @return Function for inserting values into `A`
-  auto mat_add_values(impl::BlockSizeArg auto bs0, impl::BlockSizeArg auto bs1)
+  /// @param[in] bs0 Data row block size, an `int` or a
+  /// `std::integral_constant<int, N>`. Defaults to compile-time 1.
+  /// @param[in] bs1 Data column block size, an `int` or a
+  /// `std::integral_constant<int, N>`. Defaults to compile-time 1.
+  /// @return Function for adding values into the matrix.
+  template <impl::BlockSizeArg RowBS = std::integral_constant<int, 1>,
+            impl::BlockSizeArg ColBS = std::integral_constant<int, 1>>
+  auto mat_add_values(RowBS bs0 = {}, ColBS bs1 = {})
   {
     return mat_insert_values<true>(bs0, bs1);
   }

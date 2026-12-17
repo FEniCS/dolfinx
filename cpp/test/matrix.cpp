@@ -703,7 +703,8 @@ TEST_CASE("Insert mismatched CSR data blocks", "[la_matrix]")
 
   const std::array<std::int32_t, 1> rows{1}, col0{0}, col1{1};
   const std::array<double, 3> values{1, 2, 3};
-  A.mat_add_values<1, 3>()(rows, col0, values);
+  A.mat_add_values(std::integral_constant<int, 1>{},
+                   std::integral_constant<int, 3>{})(rows, col0, values);
   const std::array<double, 12> expected{0, 0, 0, 1, 2, 3, 0, 0, 0, 0, 0, 0};
   CHECK(std::ranges::equal(A.values(), expected));
 
