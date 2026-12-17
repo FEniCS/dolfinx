@@ -794,12 +794,10 @@ private:
                             const common::LocalIndexRange auto& cols,
                             std::span<const value_type> data) -> int
     {
-      const std::span<const std::int32_t> r(rows);
-      const std::span<const std::int32_t> c(cols);
       if constexpr (Add)
-        this->add(data, r, c, bs0, bs1);
+        this->add(data, rows, cols, bs0, bs1);
       else
-        this->set(data, r, c, bs0, bs1);
+        this->set(data, rows, cols, bs0, bs1);
       return 0;
     };
   }
