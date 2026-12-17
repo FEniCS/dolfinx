@@ -90,20 +90,19 @@ void insert_matrix_values(
     throw std::out_of_range("Index out of range in cols array.");
   }
 
-  auto insert = [&A, x_span, rows_span, cols_span]<int BS>()
+  auto insert = [&A, x_span, rows_span, cols_span](auto block_size)
   {
     if constexpr (Add)
-      A.template add<BS, BS>(x_span, rows_span, cols_span);
+      A.add(x_span, rows_span, cols_span, block_size);
     else
-      A.set(x_span, rows_span, cols_span, std::integral_constant<int, BS>{},
-            std::integral_constant<int, BS>{});
+      A.set(x_span, rows_span, cols_span, block_size, block_size);
   };
   if (bs == 1)
-    insert.template operator()<1>();
+    insert(std::integral_constant<int, 1>{});
   else if (bs == 2)
-    insert.template operator()<2>();
+    insert(std::integral_constant<int, 2>{});
   else
-    insert.template operator()<3>();
+    insert(std::integral_constant<int, 3>{});
 }
 
 /// Declare linear algebra objects (Vector, MatrixCSR) for a given scalar type

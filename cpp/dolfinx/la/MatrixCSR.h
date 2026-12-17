@@ -259,19 +259,18 @@ public:
         bs1);
   }
 
-  /// @brief Add values using compile-time data block sizes.
+  /// @brief Add square data blocks to the matrix.
   /// See `add(x, rows, cols, bs0, bs1)` for the insertion contract.
-  /// @tparam BS0 Data row block size.
-  /// @tparam BS1 Data column block size.
   /// @param[in] x Flattened row-major data.
   /// @param[in] rows Process-local row block indices.
   /// @param[in] cols Process-local column block indices.
-  template <int BS0 = 1, int BS1 = 1>
+  /// @param[in] bs Data block size, an `int` or a
+  /// `std::integral_constant<int, N>`. Defaults to compile-time 1.
+  template <impl::BlockSizeArg BS = std::integral_constant<int, 1>>
   void add(std::span<const value_type> x, std::span<const std::int32_t> rows,
-           std::span<const std::int32_t> cols)
+           std::span<const std::int32_t> cols, BS bs = {})
   {
-    add(x, rows, cols, std::integral_constant<int, BS0>{},
-        std::integral_constant<int, BS1>{});
+    add(x, rows, cols, bs, bs);
   }
 
   /// @brief Add matrix values using the given data block sizes.
