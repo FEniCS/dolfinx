@@ -171,11 +171,11 @@ Structural mechanics
 * :doc:`demos/demo_elasticity` -- see *Linear solvers, preconditioners
   and matrix-free methods*: solve three-dimensional linear elasticity.
 * :doc:`demos/demo_shell` -- solve the full pinched-cylinder benchmark
-  with the linear Naghdi and TDNNS formulations.
+  in arc-length and axial coordinates using linear Naghdi and TDNNS
+  formulations.
 * :doc:`demos/demo_shell_gmsh` -- solve a flared, perforated panel and
-  the full pinched cylinder on embedded Gmsh meshes using drilling
-  stabilisation in the displacement formulation and Regge
-  interpolation in TDNNS.
+  the full pinched cylinder on curved Gmsh meshes embedded in 3D, also
+  using linear Naghdi and TDNNS formulations.
 
 
 Electromagnetics
