@@ -218,8 +218,14 @@ public:
   /// matrix entry is individual. In the "expanded" case, the sparsity
   /// is expanded for every entry in the block, and the block size of
   /// the matrix is set to `(1, 1)`.
+  /// @param[in] enable_scatter_rev Build the communication plan for
+  /// reverse scattering ghost rows. Set to false only when each rank
+  /// assembles complete owned rows. All ranks must use the same value.
+  /// If disabled, the row and column layout is unchanged and calling
+  /// scatter_rev(), scatter_rev_begin() or scatter_rev_end() throws.
   template <SparsityImplementation T>
-  MatrixCSR(const T& p, BlockMode mode = BlockMode::compact);
+  MatrixCSR(const T& p, BlockMode mode = BlockMode::compact,
+            bool enable_scatter_rev = true);
 
   // Copy constructor (deleted). Copying deep-copies the matrix data and
   // duplicates the communicator, which is collective.
@@ -266,7 +272,7 @@ public:
         _row_ptr(A.row_ptr().begin(), A.row_ptr().end()),
         _off_diagonal_offset(A.off_diag_offset().begin(),
                              A.off_diag_offset().end()),
-        _comm(A.comm()), _unpack_pos(A._unpack_pos),
+        _comm(A._comm), _unpack_pos(A._unpack_pos),
         _val_send_disp(A._val_send_disp), _val_recv_disp(A._val_recv_disp),
         _ghost_row_to_rank(A._ghost_row_to_rank), _finalized(A._finalized)
   {
@@ -394,7 +400,7 @@ public:
   /// only occurs with `scatter_rev_end()`.
   void scatter_rev_begin()
   {
-    check_not_finalized();
+    check_scatter_rev();
     const std::int32_t local_size0 = _index_maps[0]->size_local();
     const std::int32_t num_ghosts0 = _index_maps[0]->num_ghosts();
     const int bs2 = _bs[0] * _bs[1];
@@ -446,7 +452,7 @@ public:
   /// zeroed.
   void scatter_rev_end()
   {
-    check_not_finalized();
+    check_scatter_rev();
     int status = MPI_Wait(&_request.request(), MPI_STATUS_IGNORE);
     dolfinx::MPI::check_error(_comm.comm(), status);
 
@@ -482,8 +488,7 @@ public:
         std::next(_data.cbegin(), _row_ptr[num_owned_rows] * bs2), double(0),
         [](auto norm, value_type y) { return norm + std::norm(y); });
     double norm_sq;
-    MPI_Allreduce(&norm_sq_local, &norm_sq, 1, MPI_DOUBLE, MPI_SUM,
-                  _comm.comm());
+    MPI_Allreduce(&norm_sq_local, &norm_sq, 1, MPI_DOUBLE, MPI_SUM, comm());
     return norm_sq;
   }
 
@@ -532,7 +537,14 @@ public:
   void multT(Vector<value_type>& x, Vector<value_type>& y) const;
 
   /// @brief Get MPI communicator that matrix is defined on.
-  MPI_Comm comm() const { return _comm.comm(); }
+  /// When reverse scatter is disabled, use the row index map communicator.
+  MPI_Comm comm() const
+  {
+    if (_comm.comm() == MPI_COMM_NULL)
+      return _index_maps[0]->comm();
+
+    return _comm.comm();
+  }
 
   /// @brief Index map for the row or column space.
   ///
@@ -714,6 +726,14 @@ private:
     }
   }
 
+  void check_scatter_rev() const
+  {
+    check_not_finalized();
+
+    if (_comm.comm() == MPI_COMM_NULL)
+      throw std::runtime_error("Reverse scatter was disabled at construction.");
+  }
+
   // Combine x into the matrix entries by op(entry, value), dispatching
   // on the matrix and data block sizes. Implements set() and add().
   template <int BS0, int BS1, typename OP>
@@ -744,7 +764,8 @@ private:
 /** @copydoc MatrixCSR::MatrixCSR */
 template <typename U, typename V, typename W, typename X>
 template <SparsityImplementation SparsityType>
-MatrixCSR<U, V, W, X>::MatrixCSR(const SparsityType& p, BlockMode mode)
+MatrixCSR<U, V, W, X>::MatrixCSR(const SparsityType& p, BlockMode mode,
+                                 bool enable_scatter_rev)
     : _index_maps({p.index_map(0), p.index_map(1)}), _block_mode(mode),
       _bs({p.block_size(0), p.block_size(1)}),
       _data(p.graph().first.size() * _bs[0] * _bs[1], 0),
@@ -818,6 +839,10 @@ MatrixCSR<U, V, W, X>::MatrixCSR(const SparsityType& p, BlockMode mode)
                            std::back_inserter(_off_diagonal_offset),
                            std::plus{});
   }
+
+  // Skip reverse-scatter setup when owned rows are complete.
+  if (!enable_scatter_rev)
+    return;
 
   // Some short-hand
   std::array local_size

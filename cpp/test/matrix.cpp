@@ -709,3 +709,48 @@ TEST_CASE("Matrix product and transpose with no-neighbour ranks",
   CHECK_NOTHROW(test_matmul_transpose_no_neighbours<float>());
   CHECK_NOTHROW(test_matmul_transpose_no_neighbours<double>());
 }
+
+TEST_CASE("MatrixCSR with reverse scatter disabled", "[la_matrix]")
+{
+  const int size = dolfinx::MPI::size(MPI_COMM_WORLD);
+  std::vector<std::int64_t> ghosts;
+  std::vector<int> owners;
+  if (size > 1)
+  {
+    const int next = (dolfinx::MPI::rank(MPI_COMM_WORLD) + 1) % size;
+    ghosts.push_back(next);
+    owners.push_back(next);
+  }
+  auto map
+      = std::make_shared<common::IndexMap>(MPI_COMM_WORLD, 1, ghosts, owners);
+  la::SparsityPattern sp(MPI_COMM_WORLD, {map, map}, {1, 1});
+  sp.insert(0, 0);
+  if (size > 1)
+  {
+    sp.insert(0, 1);
+    sp.insert(1, 1);
+  }
+  sp.finalize();
+
+  la::MatrixCSR<double> A(sp, la::BlockMode::compact, false);
+  la::MatrixCSR<double> B(sp);
+  CHECK(A.row_ptr() == B.row_ptr());
+  CHECK(A.cols() == B.cols());
+  CHECK(A.comm() == map->comm());
+
+  // Each rank assembles the full diagonal locally in A. In B the
+  // preceding rank contributes half through its ghost row.
+  A.values()[0] = size > 1 ? 2 : 1;
+  B.values()[0] = 1;
+  if (size > 1)
+    B.values()[B.row_ptr()[1]] = 1;
+  B.scatter_rev();
+  CHECK(A.values() == B.values());
+  CHECK(A.squared_norm() == B.squared_norm());
+  CHECK_THROWS_AS(A.scatter_rev(), std::runtime_error);
+  CHECK_THROWS_AS(A.scatter_rev_end(), std::runtime_error);
+
+  la::MatrixCSR<float> C(A);
+  CHECK(C.squared_norm() == A.squared_norm());
+  CHECK_THROWS_AS(C.scatter_rev_begin(), std::runtime_error);
+}
