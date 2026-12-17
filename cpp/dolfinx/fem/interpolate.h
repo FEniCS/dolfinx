@@ -1296,9 +1296,11 @@ void piola_mapped_evaluation(const FiniteElement<U>& element, bool symmetric,
 /// @param[in] element Element to evaluate. Its block size is ignored,
 /// i.e. the basis of one block is evaluated.
 /// @param[in] mesh Mesh that `element` is defined on.
-/// @param[in] x Points in physical space, `shape=(num_points,
-/// xshape[1])`, row-major.
-/// @param[in] xshape Shape of `x`.
+/// @param[in] x Physical point coordinates in row-major order. Only the
+/// first `mesh.geometry().dim()` coordinates of each point are used.
+/// @param[in] xshape Shape of `x`, `(num_points, coordinates_per_point)`.
+/// The number of stored coordinates per point must be at least the
+/// geometric dimension of the mesh.
 /// @param[in] cells `cells[p]` is the cell containing point `p`. Points
 /// with a negative cell index are skipped.
 /// @param[in] tol Tolerance of the Newton method for non-affine
@@ -1484,10 +1486,12 @@ void evaluate_basis(const FiniteElement<T>& element, const mesh::Mesh<T>& mesh,
 ///
 /// @param[in] V Function space whose basis is evaluated. For a blocked
 /// space the basis of one block is evaluated.
-/// @param[in] x Points in physical (not reference) space,
-/// `shape=(num_points, xshape[1])`, row-major, with `xshape[1]` at least
-/// the geometric dimension.
-/// @param[in] xshape Shape of `x`.
+/// @param[in] x Physical point coordinates in row-major order. Only the
+/// first `V.mesh()->geometry().dim()` coordinates of each point are used.
+/// @param[in] xshape Shape of `x`, `(num_points, coordinates_per_point)`.
+/// `xshape[1]` is the number of stored coordinates per point and must be
+/// at least the geometric dimension of the mesh. For a mesh with geometric
+/// dimension 2, points can be stored as `(x, y)` or `(x, y, z)`.
 /// @param[in] cells `cells[p]` is the cell containing point `p`. Points
 /// with a negative cell index are skipped.
 /// @param[out] basis Basis values, `shape=(num_points, space_dimension /

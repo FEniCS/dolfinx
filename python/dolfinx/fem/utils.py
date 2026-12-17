@@ -158,8 +158,9 @@ def evaluate_basis_functions(
 
     Args:
         V: Function space whose basis is evaluated.
-        x: Points in physical (not reference) space, with shape
-            ``(num_points, 3)``.
+        x: Physical point coordinates with shape ``(num_points, 3)``.
+            Only the first ``V.mesh.geometry.dim`` coordinates of each
+            point are used.
         cells: Index of the cell containing each point, with shape
             ``(num_points,)``. Points with a negative cell index are
             skipped and their basis values are zero.
