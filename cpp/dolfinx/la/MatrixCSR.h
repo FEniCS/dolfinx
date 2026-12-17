@@ -147,18 +147,12 @@ public:
     return mat_insert_values<false>(bs0, bs1);
   }
 
-  /// @brief Insertion functor for adding scalar entries to a matrix.
-  /// @return Function for adding values with data block size (1, 1).
-  auto mat_add_values()
-  {
-    return mat_add_values(std::integral_constant<int, 1>{});
-  }
-
   /// @brief Insertion functor for adding square data blocks to a matrix.
   /// @param[in] bs Data block size, an `int` or a
-  /// `std::integral_constant<int, N>`.
+  /// `std::integral_constant<int, N>`. Defaults to compile-time 1.
   /// @return Function for adding values with data block size (bs, bs).
-  auto mat_add_values(impl::BlockSizeArg auto bs)
+  template <impl::BlockSizeArg BS = std::integral_constant<int, 1>>
+  auto mat_add_values(BS bs = {})
   {
     return mat_add_values(bs, bs);
   }
