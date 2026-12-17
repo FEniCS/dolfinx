@@ -170,9 +170,8 @@ Structural mechanics
 
 * :doc:`demos/demo_elasticity` -- see *Linear solvers, preconditioners
   and matrix-free methods*: solve three-dimensional linear elasticity.
-* :doc:`demos/demo_shell` -- solve a parametrised cylindrical shell
-  with the linear Naghdi and TDNNS formulations and verify the Naghdi
-  solution against a manufactured displacement.
+* :doc:`demos/demo_shell` -- solve the full pinched-cylinder benchmark
+  with the linear Naghdi and TDNNS formulations.
 * :doc:`demos/demo_shell_gmsh` -- solve a flared, perforated shell on an
   embedded mesh using drilling stabilisation in the displacement
   formulation and Regge interpolation in TDNNS (requires Gmsh).

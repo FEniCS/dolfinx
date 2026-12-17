@@ -20,7 +20,7 @@
 # stabilisation. The tangential-displacement normal-normal-stress (TDNNS)
 # formulation uses an independent bending moment and interpolates the
 # membrane strain into a Regge space.
-# See {doc}`Linear shell on a parametrised cylinder <demo_shell>` for
+# See {doc}`Pinched cylinder <demo_shell>` for
 # the shell model and its simpler form on a cylinder.
 #
 # Both formulations use an isotropic plane-stress material with Young's

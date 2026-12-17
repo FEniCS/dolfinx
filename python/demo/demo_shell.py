@@ -4,7 +4,7 @@
 #
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 
-# # Linear shell on a parametrised cylinder
+# # Pinched cylinder
 #
 # ```{admonition} Download sources
 # :class: download
@@ -12,13 +12,13 @@
 # * {download}`Jupyter notebook <./demo_shell.ipynb>`
 # ```
 #
-# This demo solves a linear Naghdi shell problem: a cylindrical panel,
-# clamped at one axial end, under inward normal pressure. It illustrates
-# an analytic surface parametrisation, a mixed displacement/director
-# space, and membrane, bending and transverse shear energies. The same
-# panel is then solved with the tangential-displacement
-# normal-normal-stress (TDNNS) method, in which the bending moment is an
-# independent unknown.
+# Solve the pinched-cylinder benchmark {cite:t}`belytschko1985stress`
+# with the linear Naghdi and tangential-displacement normal-normal-stress
+# (TDNNS) formulations. The full cylinder is loaded by two opposing radial
+# point forces at midspan and supported by rigid end diaphragms.
+# This demo illustrates how to build a mesh with periodic connectivity,
+# assemble point loads using vertex integrals, and use bubble enrichment
+# with different quadrature rules in the same form.
 # See {doc}`Shell on an embedded Gmsh surface <demo_shell_gmsh>` for
 # the formulation on a general curved mesh.
 #
@@ -32,12 +32,12 @@
 #
 # ## Geometry and kinematics
 #
-# We mesh a rectangle in coordinates $(s,z)$, where $s$ is circumferential
-# arc length and $z$ is the axial coordinate. The reference midsurface is
+# Use arc length $s$ around the circumference and axial coordinate $z$.
+# The reference midsurface is
 #
 # $$
 # \Phi(s,z)=(R\sin(s/R),z,R\cos(s/R)),\qquad
-# -\pi R/4\leq s\leq\pi R/4,\quad 0\leq z\leq L.
+# s\in\mathbb{R}/(2\pi R\mathbb{Z}),\quad 0\leq z\leq L.
 # $$
 #
 # Its tangent vectors $a_1=\partial_s\Phi$ and
@@ -71,21 +71,34 @@
 # For isotropic plane stress, set $\mu=E/[2(1+\nu)]$ and
 # $\lambda_{\mathrm{ps}}=E\nu/(1-\nu^2)$, and define
 # $C(e)=2\mu e+\lambda_{\mathrm{ps}}\operatorname{tr}(e)I$.
-# The displacement and director change vanish at $z=0$; all other
-# edges have natural, traction-free boundary conditions. Find $(u,\beta)$
-# such that, for all admissible $(v,\delta)$,
+# The diaphragms fix the two transverse displacement components at both
+# ends. The axial displacement and director change are free there. Pin
+# the axial displacement at one vertex to remove the remaining rigid
+# translation. Write $x_+=\Phi(0,L/2)$, $x_-=\Phi(\pi R,L/2)$ and let
+# $P$ be the magnitude of each inward point load. The load functional is
+# $\ell(v)=P(v_3(x_-)-v_3(x_+))$.
+#
+# Find $(u,\beta)$ such that, for all admissible $(v,\delta)$,
 #
 # $$
 # \int_\omega\left[t C(e(u)):e(v)
 # +\frac{t^3}{12}C(k(u,\beta)):k(v,\delta)
 # +\kappa_s\mu t\,\gamma(u,\beta)\cdot\gamma(v,\delta)\right]
-# \,\mathrm{d}s\,\mathrm{d}z
-# =\int_\omega(-p n)\cdot v\,\mathrm{d}s\,\mathrm{d}z,
+# ~\mathrm{d}s~\mathrm{d}z
+# =\ell(v),
 # $$
 #
-# where $t$ is thickness, $p$ is pressure per unit midsurface area, and
-# $\kappa_s=5/6$ is the shear correction factor. The pressure direction
-# is fixed in the reference configuration.
+# where $t$ is thickness and $\kappa_s=5/6$ is the shear correction factor.
+#
+# ## Mesh and loads
+#
+# Connect the last circumferential strip to the first column of vertices.
+# The topology is closed around the circumference, but the arc-length
+# coordinates need two values on the seam. Interpolate the coordinates
+# into a discontinuous element and unwrap the seam cells by adding one
+# circumference to their first-column coordinates. The fields still
+# share degrees of freedom across the seam. Grade the mesh towards
+# the two load meridians and midspan to resolve the local indentation.
 
 # +
 from pathlib import Path
@@ -102,27 +115,92 @@ from dolfinx import default_real_type, fem, has_hdf5, mesh
 from dolfinx.fem.petsc import LinearProblem
 
 comm = MPI.COMM_WORLD
-R, length = 1.0, 2.0
-thickness, young, poisson = 0.1, 1.0e7, 0.3
-pressure = 1.0
+R, length = 300.0, 600.0
+thickness, young, poisson = 3.0, 3.0e6, 0.3
+force = 1.0
 mu = young / (2 * (1 + poisson))
 lambda_ps = young * poisson / (1 - poisson**2)
 shear_correction = 5 / 6
 
-msh = mesh.create_rectangle(
-    comm,
-    ((-np.pi * R / 4, 0.0), (np.pi * R / 4, length)),
-    (12, 20),
-    cell_type=mesh.CellType.triangle,
+circumference = 2 * np.pi * R
+n_theta, n_axial = 48, 18
+if comm.rank == 0:
+    grading = 0.8
+    theta = 2 * np.pi * (np.arange(n_theta) / n_theta - 0.25)
+    s_grid = R * (theta - grading * np.sin(2 * theta) / 2)
+    z_fraction = np.linspace(0.0, 1.0, n_axial + 1)
+    z_grid = length * (z_fraction + grading * np.sin(2 * np.pi * z_fraction) / (2 * np.pi))
+    s_nodes, z_nodes = np.meshgrid(s_grid, z_grid, indexing="ij")
+    coordinates = np.column_stack((s_nodes.ravel(), z_nodes.ravel()))
+    vertices = np.arange(coordinates.shape[0], dtype=np.int64).reshape(n_theta, n_axial + 1)
+    next_vertices = np.roll(vertices, -1, axis=0)
+    a, b = vertices[:, :-1].ravel(), next_vertices[:, :-1].ravel()
+    c, d = vertices[:, 1:].ravel(), next_vertices[:, 1:].ravel()
+    cells = np.column_stack((a, b, c, b, d, c)).reshape(-1, 3)
+else:
+    cells = np.empty((0, 3), dtype=np.int64)
+    coordinates = np.empty((0, 2), dtype=default_real_type)
+
+coordinate_element = element("Lagrange", "triangle", 1, shape=(2,), dtype=default_real_type)
+wrapped = mesh.create_mesh(
+    comm, cells, coordinate_element, coordinates, ghost_mode=mesh.GhostMode.shared_facet
 )
+cmap = fem.coordinate_element(
+    mesh.CellType.triangle, 1, dtype=default_real_type, discontinuous=True
+)
+msh = fem.interpolate_geometry(wrapped, cmap)
+cell_nodes = msh.geometry.dofmaps[0]
+s_cell = msh.geometry.x[cell_nodes, 0]
+seam = np.ptp(s_cell, axis=1) > circumference / 2
+s_cell[seam] = np.where(s_cell[seam] < 0, s_cell[seam] + circumference, s_cell[seam])
+msh.geometry.x[cell_nodes, 0] = s_cell
+
+# The two meshes share their topology. Use the continuous geometry to
+# locate the vertices, then attach their tags to the computational mesh.
+msh.topology.create_connectivity(1, 2)
+msh.topology.create_connectivity(0, 2)
+
+ends = mesh.exterior_facet_indices(msh.topology)
+axial_pin = mesh.locate_entities(wrapped, 0, lambda x: np.isclose(x[0], 0) & np.isclose(x[1], 0))
+positive_z = mesh.locate_entities(
+    wrapped, 0, lambda x: np.isclose(x[0], 0) & np.isclose(x[1], length / 2)
+)
+negative_z = mesh.locate_entities(
+    wrapped, 0, lambda x: np.isclose(x[0], circumference / 2) & np.isclose(x[1], length / 2)
+)
+vertex_map = msh.topology.index_map(0)
+assert vertex_map is not None
+load_vertices = np.concatenate((positive_z, negative_z))
+load_markers = np.repeat(np.array([1, 2], dtype=np.int32), [positive_z.size, negative_z.size])
+owned = np.argsort(load_vertices)
+owned = owned[load_vertices[owned] < vertex_map.size_local]
+assert comm.allreduce(owned.size, op=MPI.SUM) == 2
+load_tags = mesh.meshtags(msh, 0, load_vertices[owned], load_markers[owned])
+dP = ufl.Measure("dP", domain=msh, subdomain_data=load_tags)
+
+
+def pinch_load(v):
+    """Return the work of the two inward point forces on v."""
+    return -force * ufl.conj(v[2]) * dP(1) + force * ufl.conj(v[2]) * dP(2)
+
+
+def diaphragm_conditions(displacement: fem.FunctionSpace) -> list[fem.DirichletBC]:
+    """Fix transverse motion at the ends and one axial displacement."""
+    bcs = []
+    for component, dim, entities in ((0, 1, ends), (2, 1, ends), (1, 0, axial_pin)):
+        subspace = displacement.sub(component)
+        space, _ = subspace.collapse()
+        dofs = fem.locate_dofs_topological((subspace, space), dim, entities)
+        bcs.append(fem.dirichletbc(fem.Function(space, dtype=PETSc.ScalarType), dofs, subspace))
+    return bcs
+
+
 cell = msh.basix_cell()
 p2 = element("Lagrange", cell, 2, dtype=default_real_type)
 bubble = element("Bubble", cell, 3, dtype=default_real_type)
 U = blocked_element(enriched_element([p2, bubble]), shape=(3,))
 B = element("Lagrange", cell, 2, shape=(2,), dtype=default_real_type)
 W = fem.functionspace(msh, mixed_element([U, B]))
-V, _ = W.sub(0).collapse()
-Q, _ = W.sub(1).collapse()
 
 x = ufl.SpatialCoordinate(msh)
 angle = x[0] / R
@@ -133,8 +211,13 @@ normal = ufl.as_vector((ufl.sin(angle), 0, ufl.cos(angle)))
 A = ufl.grad(position)
 dx = ufl.Measure("dx", domain=msh, metadata={"quadrature_degree": 6})
 dx_reduced = ufl.Measure("dx", domain=msh, metadata={"quadrature_degree": 2})
-h = ufl.CellDiameter(msh)
-alpha = ufl.min_value(1.0, (thickness / h) ** 2)
+# Each parameter cell is a right triangle. Compute its diameter from
+# the unwrapped coordinates and store it in a cellwise constant field.
+V_h = fem.functionspace(msh, ("DG", 0))
+h = fem.Function(V_h, dtype=PETSc.ScalarType)
+z_cell = msh.geometry.x[cell_nodes, 1]
+h.x.array[V_h.dofmap.list[:, 0]] = np.hypot(np.ptp(s_cell, axis=1), np.ptp(z_cell, axis=1))
+alpha = ufl.min_value(1.0, (thickness / ufl.real(h)) ** 2)
 # -
 
 # ## Partial selective reduced integration
@@ -152,9 +235,9 @@ alpha = ufl.min_value(1.0, (thickness / h) ** 2)
 #
 # Here $h_K$ is the cell diameter in the arc-length parameter domain.
 # Bending uses degree-six quadrature throughout; the reduced membrane
-# and shear terms use degree-two quadrature. Load integrals also retain
-# degree-six quadrature. The fully integrated fraction controls modes
-# missed by reduced integration, and clipping $\alpha$ keeps both weights
+# and shear terms use degree-two quadrature. The fully integrated
+# fraction controls modes missed by reduced integration, and clipping
+# $\alpha$ keeps both weights
 # nonnegative when $t>h_K$. Degree-two quadrature on these triangles uses
 # three points; a one-point rule can introduce spurious modes.
 # This follows the FEniCS-Shells implementation {cite}`hale2018shells`.
@@ -207,98 +290,53 @@ eta_rigid = ufl.cross(omega, normal)
 beta_rigid = ufl.as_vector((ufl.dot(eta_rigid, tangent), ufl.dot(eta_rigid, axis)))
 rigid_strains = strains(u_rigid, beta_rigid)
 rigid_norm = integral(sum(ufl.inner(e, e) for e in rigid_strains) * dx).real
-assert rigid_norm < 100 * np.finfo(default_real_type).eps ** 2
+area = integral(1 * dx).real
+assert np.isclose(area, circumference * length)
+assert rigid_norm / area < 100 * np.finfo(default_real_type).eps ** 2
 # -
 
-# Next solve a manufactured problem with exact displacement
-# $u_{\mathrm{ex}}=(0,c z^2,0)$ and $\beta_{\mathrm{ex}}=0$.
-# Its only nonzero strain is $e_{22}=2cz$. Prescribe this displacement
-# and zero director change on every edge. Integration by parts gives
-# the required surface force
+# ## Displacement formulation
 #
-# $$
-# f_{\mathrm{ex}}=2ct\left[
-# \frac{\lambda_{\mathrm{ps}}z}{R}n
-# -(\lambda_{\mathrm{ps}}+2\mu)a_2\right].
-# $$
-#
-# The normal force balances the circumferential membrane stress. Since
-# the exact fields lie in the quadratic finite element space, the error
-# should be close to solver and quadrature accuracy.
-# This check uses full integration to verify the continuous shell model.
-# Reduced integration is not exact for the curved-frame terms, even when
-# the displacement is polynomial in the parameter coordinates.
+# Assemble the point forces with vertex integrals on the tagged load
+# vertices. Also solve with full integration on the same mesh to show
+# how quadrature affects the deflection. Reuse the loads and diaphragm
+# constraints for TDNNS.
 
 # +
 u, beta = ufl.TrialFunctions(W)
 v, delta = ufl.TestFunctions(W)
-a = stiffness(u, beta, v, delta)
-zero_beta = fem.Function(Q, dtype=PETSc.ScalarType)
-exact = fem.Function(V, dtype=PETSc.ScalarType)
-c = 1.0e-3
-exact.interpolate(lambda x: np.vstack((np.zeros_like(x[1]), c * x[1] ** 2, np.zeros_like(x[1]))))
-msh.topology.create_connectivity(1, 2)
-boundary = mesh.exterior_facet_indices(msh.topology)
-bc_exact = fem.dirichletbc(exact, fem.locate_dofs_topological((W.sub(0), V), 1, boundary), W.sub(0))
-bc_beta = fem.dirichletbc(
-    zero_beta, fem.locate_dofs_topological((W.sub(1), Q), 1, boundary), W.sub(1)
-)
-f_exact = 2 * c * thickness * (lambda_ps * x[1] / R * normal - (lambda_ps + 2 * mu) * axis)
 options = {"ksp_type": "preonly", "pc_type": "lu", "ksp_error_if_not_converged": True}
-if comm.size > 1:
-    if PETSc.Sys().hasExternalPackage("mumps") and PETSc.IntType == np.int32:
-        options["pc_factor_mat_solver_type"] = "mumps"
-    elif PETSc.Sys().hasExternalPackage("superlu_dist"):
+if PETSc.Sys().hasExternalPackage("mumps") and PETSc.IntType == np.int32:
+    options["pc_factor_mat_solver_type"] = "mumps"
+elif comm.size > 1:
+    if PETSc.Sys().hasExternalPackage("superlu_dist"):
         options["pc_factor_mat_solver_type"] = "superlu_dist"
     else:
         raise RuntimeError("Parallel shell demo requires MUMPS or SuperLU_DIST.")
-verification = LinearProblem(
-    stiffness(u, beta, v, delta, psri=False),
-    ufl.inner(f_exact, v) * dx,
-    bcs=[bc_exact, bc_beta],
-    petsc_options_prefix="demo_shell_verification_",
+
+bcs = diaphragm_conditions(W.sub(0))
+load = pinch_load(v)
+problem = LinearProblem(
+    stiffness(u, beta, v, delta),
+    load,
+    bcs=bcs,
+    petsc_options_prefix="demo_shell_",
     petsc_options=options,
 )
-verified = verification.solve()
-assert isinstance(verified, fem.Function)
-u_verified, beta_verified = ufl.split(verified)
-error = integral(ufl.inner(u_verified - exact, u_verified - exact) * dx).real
-scale = integral(ufl.inner(exact, exact) * dx).real
-rotation_error = integral(ufl.inner(beta_verified, beta_verified) * dx).real
-tolerance = np.sqrt(np.finfo(default_real_type).eps)
-assert np.sqrt(error / scale) < tolerance
-assert np.sqrt(rotation_error / scale) < tolerance
-if comm.rank == 0:
-    print(f"Manufactured displacement relative L2 error: {np.sqrt(error / scale):.3e}")
-# -
-
-# ## Pressure-loaded panel
-#
-# Clamp the end $z=0$ and solve with the normal pressure load.
-# The discrete PSRI energy balances the external work exactly, up to
-# round-off, so the tolerance is proportional to machine epsilon.
-
-# +
-clamped = mesh.locate_entities_boundary(msh, 1, lambda x: np.isclose(x[1], 0.0))
-zero_u = fem.Function(V, dtype=PETSc.ScalarType)
-bcs = [
-    fem.dirichletbc(zero_u, fem.locate_dofs_topological((W.sub(0), V), 1, clamped), W.sub(0)),
-    fem.dirichletbc(zero_beta, fem.locate_dofs_topological((W.sub(1), Q), 1, clamped), W.sub(1)),
-]
-work_tolerance = 1e6 * np.finfo(default_real_type).eps
-double_precision = np.finfo(default_real_type).eps < 1e-10
-load = ufl.inner(-pressure * normal, v) * dx
-problem = LinearProblem(a, load, bcs=bcs, petsc_options_prefix="demo_shell_", petsc_options=options)
 solution = problem.solve()
 assert isinstance(solution, fem.Function)
-uh, betah = ufl.split(solution)
-energy_twice = integral(stiffness(uh, betah, uh, betah)).real
-work = integral(ufl.inner(-pressure * normal, uh) * dx).real
-assert np.isfinite(energy_twice) and energy_twice > 0
-assert abs(energy_twice - work) / energy_twice < work_tolerance
-if comm.rank == 0:
-    print(f"Elastic energy: {energy_twice / 2:.6e}")
-    print(f"Relative work balance error: {abs(energy_twice - work) / energy_twice:.3e}")
+uh, _ = ufl.split(solution)
+problem_full = LinearProblem(
+    stiffness(u, beta, v, delta, psri=False),
+    load,
+    bcs=bcs,
+    petsc_options_prefix="demo_shell_full_",
+    petsc_options=options,
+)
+solution_full = problem_full.solve()
+assert isinstance(solution_full, fem.Function)
+uh_full, _ = ufl.split(solution_full)
+del problem, problem_full
 # -
 
 # ## TDNNS formulation
@@ -341,7 +379,7 @@ if comm.rank == 0:
 #   +\int_\omega\tau:k_u(u)\,\mathrm{d}A&=0,\\
 # \langle\sigma,\nabla\delta\rangle_h
 #   +\int_\omega\sigma:k_u(v)\,\mathrm{d}A
-#   +a_{ms}(u,\beta;v,\delta)&=\int_\omega(-pn)\cdot v\,\mathrm{d}A.
+#   +a_{ms}(u,\beta;v,\delta)&=\ell(v).
 # \end{aligned}
 # $$
 #
@@ -350,10 +388,9 @@ if comm.rank == 0:
 # use a direct solver.
 #
 # Discretise $\sigma$ with Hellan--Herrmann--Johnson (HHJ) elements and
-# $\beta$ with second-kind Nédélec elements. On the clamped edge, set $u$
-# and the tangential component of $\beta$ to zero; the facet term weakly
-# enforces $\beta_m=0$. On the free edges, $\sigma_{mm}=0$ is now an
-# essential condition.
+# $\beta$ with second-kind Nédélec elements. The director is free at the
+# ends, so the normal-normal moment $\sigma_{mm}$ vanishes there and is
+# imposed as an essential condition in the HHJ space.
 #
 # The mixed bending term does not prevent membrane locking, so the bubble
 # enrichment and PSRI are retained for the membrane and shear energies.
@@ -363,8 +400,6 @@ moment_element = element("HHJ", cell, 2, dtype=default_real_type)
 rotation_element = element("N2E", cell, 2, dtype=default_real_type)
 W_tdnns = fem.functionspace(msh, mixed_element([moment_element, rotation_element, U]))
 S_tdnns, _ = W_tdnns.sub(0).collapse()
-Q_tdnns, _ = W_tdnns.sub(1).collapse()
-V_tdnns, _ = W_tdnns.sub(2).collapse()
 
 facet_normal = ufl.FacetNormal(msh)
 
@@ -420,31 +455,18 @@ a_tdnns = (
 )
 # -
 
-# The moment degrees of freedom on a facet determine $\sigma_{mm}$, so
-# setting them to zero on the free edges imposes $\sigma_{mm}=0$.
+# The moment degrees of freedom on each end facet determine
+# $\sigma_{mm}$.
 
 # +
-free_edges = np.setdiff1d(mesh.exterior_facet_indices(msh.topology), clamped)
-bcs_tdnns = [
-    fem.dirichletbc(
-        fem.Function(S_tdnns, dtype=PETSc.ScalarType),
-        fem.locate_dofs_topological((W_tdnns.sub(0), S_tdnns), 1, free_edges),
-        W_tdnns.sub(0),
-    ),
-    fem.dirichletbc(
-        fem.Function(Q_tdnns, dtype=PETSc.ScalarType),
-        fem.locate_dofs_topological((W_tdnns.sub(1), Q_tdnns), 1, clamped),
-        W_tdnns.sub(1),
-    ),
-    fem.dirichletbc(
-        fem.Function(V_tdnns, dtype=PETSc.ScalarType),
-        fem.locate_dofs_topological((W_tdnns.sub(2), V_tdnns), 1, clamped),
-        W_tdnns.sub(2),
-    ),
-]
+bcs_tdnns = diaphragm_conditions(W_tdnns.sub(2))
+moment_dofs = fem.locate_dofs_topological((W_tdnns.sub(0), S_tdnns), 1, ends)
+bcs_tdnns.append(
+    fem.dirichletbc(fem.Function(S_tdnns, dtype=PETSc.ScalarType), moment_dofs, W_tdnns.sub(0))
+)
 problem_tdnns = LinearProblem(
     a_tdnns,
-    ufl.inner(-pressure * normal, v_t) * dx,
+    pinch_load(v_t),
     bcs=bcs_tdnns,
     petsc_options_prefix="demo_shell_tdnns_",
     petsc_options=options,
@@ -452,24 +474,34 @@ problem_tdnns = LinearProblem(
 solution_tdnns = problem_tdnns.solve()
 assert isinstance(solution_tdnns, fem.Function)
 u_mixed = ufl.split(solution_tdnns)[2]
+del problem_tdnns
+PETSc.garbage_cleanup(comm)
 # -
 
-# Both methods approximate the same shell model, so the work done by the
-# pressure agrees to discretisation error: the relative difference on
-# this mesh is about $5\times10^{-5}$. Round-off dominates in single
-# precision, so a looser tolerance is used there.
+# ## Benchmark deflection
+#
+# Compare the inward radial displacement at each load with the reference
+# value $1.8248\times10^{-5}$ {cite:t}`belytschko1985stress`.
+# On this mesh, full integration gives about 95% of the reference
+# deflection. The two PSRI solutions are within 2% of the reference.
 
 # +
-tdnns_tolerance = 1e-2 if double_precision else 1e-1
-work_tdnns = integral(ufl.inner(-pressure * normal, u_mixed) * dx).real
-work_naghdi = integral(ufl.inner(-pressure * normal, uh) * dx).real
-assert abs(work_tdnns - work_naghdi) / abs(work_naghdi) < tdnns_tolerance
-if comm.rank == 0:
-    print(f"TDNNS external work: {work_tdnns:.6e}")
-    print(
-        f"Relative difference from the displacement formulation: "
-        f"{abs(work_tdnns - work_naghdi) / abs(work_naghdi):.3e}"
+reference_deflection = 1.8248e-5
+for name, displacement in (
+    ("Naghdi (PSRI)", uh),
+    ("TDNNS (PSRI)", u_mixed),
+    ("Naghdi (full integration)", uh_full),
+):
+    inward = np.array(
+        [integral(-displacement[2] * dP(1)).real, integral(displacement[2] * dP(2)).real]
     )
+    if np.dtype(default_real_type) == np.float64 and displacement is not uh_full:
+        assert np.allclose(inward, reference_deflection, atol=0.0, rtol=0.04)
+    if comm.rank == 0:
+        print(
+            f"{name} inward deflection at the two loads: {inward[0]:.6e}, {inward[1]:.6e} "
+            f"(reference {reference_deflection:.6e})"
+        )
 # -
 
 # ## Output
@@ -512,7 +544,9 @@ if has_hdf5:
 
     # Match geometry nodes to displacement dofs cell by cell.
     values = np.empty_like(msh_out.geometry.x)
-    values[msh_out.geometry.dofmap] = displacement.x.array.reshape(-1, 3)[V_out.dofmap.list].real
+    values[msh_out.geometry.dofmaps[0]] = displacement.x.array.reshape(-1, 3)[
+        V_out.dofmap.list
+    ].real
     num_nodes = msh_out.geometry.index_map().size_local
 
     out_folder.mkdir(exist_ok=True)
@@ -520,18 +554,12 @@ if has_hdf5:
     vtkhdf.write_point_data(output_file, msh_out, values[:num_nodes].ravel(), 0.0)
 # -
 
-# Release the PETSc factorisations in the same order on all ranks.
-
-# +
-del problem, problem_tdnns, verification
-# -
-
 # ## PyVista visualization
 #
 # With HDF5 support and PyVista installed, read the VTKHDF file on
 # rank zero and show displacement magnitude on the deformed surface.
-# The grey mesh shows the reference geometry. Amplify the displacement
-# by at most 1000, capped at 15% of the panel length.
+# The grey mesh shows the reference geometry. Scale the largest
+# displacement to 15% of the cylinder radius.
 # Set `PYVISTA_OFF_SCREEN=true` to plot without opening a window.
 # The screenshot is saved to `out_shell/shell.png`.
 
@@ -544,15 +572,16 @@ if has_hdf5 and comm.rank == 0:
     else:
         grid = pyvista.read(output_file)
         grid.point_data["displacement_magnitude"] = np.linalg.norm(grid.point_data["u"], axis=1)
-        warp_factor = min(1000.0, 0.15 * length / grid.point_data["displacement_magnitude"].max())
+        warp_factor = 0.15 * R / grid.point_data["displacement_magnitude"].max()
         warped = grid.warp_by_vector("u", factor=warp_factor)
         plotter = pyvista.Plotter(window_size=(1000, 800))
-        plotter.add_text(f"Cylinder: displacement x {warp_factor:.0f}", font_size=10)
+        plotter.add_text(f"Pinched cylinder: displacement x {warp_factor:.2e}", font_size=10)
         plotter.add_mesh(grid, style="wireframe", color="grey", opacity=0.1)
         plotter.add_mesh(
             warped,
             scalars="displacement_magnitude",
             show_edges=True,
+            clim=(0, grid.point_data["displacement_magnitude"].max()),
             edge_color="grey",
             edge_opacity=0.2,
             scalar_bar_args={
@@ -565,8 +594,8 @@ if has_hdf5 and comm.rank == 0:
             },
         )
         plotter.camera_position = [
-            (2 * R, 2.6 * R, 4.7 * R),
-            (0, 0.45 * length, 0.45 * R),
+            (4 * R, 3 * R, 4 * R),
+            (0, length / 2, 0),
             (0, 1, 0),
         ]
         plotter.reset_camera()
