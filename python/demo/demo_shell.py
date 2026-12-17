@@ -1,3 +1,13 @@
+# ---
+# jupyter:
+#   jupytext:
+#     text_representation:
+#       extension: .py
+#       format_name: light
+#       format_version: '1.5'
+#       jupytext_version: 1.14.1
+# ---
+
 # Copyright (C) 2026 Garth N. Wells
 #
 # This file is part of DOLFINx (https://www.fenicsproject.org)
@@ -42,7 +52,7 @@
 #
 # Its tangent vectors $a_1=\partial_s\Phi$ and
 # $a_2=\partial_z\Phi$ are orthonormal, so the surface metric is the
-# identity and the surface area element is $\mathrm{d}s\,\mathrm{d}z$.
+# identity and the surface area element is $\mathrm{d}s~\mathrm{d}z$.
 # Choose the outward director $n=(\sin(s/R),0,\cos(s/R))$.
 # The unknowns are the Cartesian displacement $u\in\mathbb{R}^3$ and
 # two tangential director components $\beta\in\mathbb{R}^2$, giving
@@ -228,9 +238,11 @@ alpha = ufl.min_value(1.0, (thickness / ufl.real(h)) ** 2)
 # conditions. Split the membrane and shear stiffness contributions:
 #
 # $$
-# a_h=a_b+\alpha(a_m+a_s)
-# +(1-\alpha)(a_m^{\mathrm{red}}+a_s^{\mathrm{red}}),
-# \qquad \alpha|_K=\min\{1,(t/h_K)^2\}.
+# \begin{aligned}
+# a_h&=a_b+\alpha(a_m+a_s)
+# +(1-\alpha)(a_m^{\mathrm{red}}+a_s^{\mathrm{red}}),\\
+# \alpha|_K&=\min\{1,(t/h_K)^2\}.
+# \end{aligned}
 # $$
 #
 # Here $h_K$ is the cell diameter in the arc-length parameter domain.
@@ -351,8 +363,10 @@ del problem, problem_full
 # $a_i\cdot\partial_j a_k=0$, so $A^T\nabla\eta=\nabla\beta$ and
 #
 # $$
-# k(u,\beta)=\operatorname{sym}(\nabla\beta)+k_u(u),\qquad
-# k_u(u)=\operatorname{sym}\!\left((\nabla u)^T\nabla n\right).
+# \begin{aligned}
+# k(u,\beta)&=\operatorname{sym}(\nabla\beta)+k_u(u),\\
+# k_u(u)&=\operatorname{sym}\!\left((\nabla u)^T\nabla n\right).
+# \end{aligned}
 # $$
 #
 # Only the first term differentiates $\beta$. Let $m$ be the outward unit
@@ -482,8 +496,11 @@ PETSc.garbage_cleanup(comm)
 #
 # Compare the inward radial displacement at each load with the reference
 # value $1.8248\times10^{-5}$ {cite:t}`belytschko1985stress`.
-# On this mesh, full integration gives about 95% of the reference
-# deflection. The two PSRI solutions are within 2% of the reference.
+# With the same elements and mesh, Naghdi gives a deflection 4.7%
+# below the reference with full integration and 0.9% above it with
+# PSRI. The TDNNS deflection is 1.7% above the reference. The
+# quadrature comparison depends on the mesh and thickness. See the
+# graded embedded cylinder in {doc}`demo_shell_gmsh`.
 
 # +
 reference_deflection = 1.8248e-5

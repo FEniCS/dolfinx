@@ -172,9 +172,10 @@ Structural mechanics
   and matrix-free methods*: solve three-dimensional linear elasticity.
 * :doc:`demos/demo_shell` -- solve the full pinched-cylinder benchmark
   with the linear Naghdi and TDNNS formulations.
-* :doc:`demos/demo_shell_gmsh` -- solve a flared, perforated shell on an
-  embedded mesh using drilling stabilisation in the displacement
-  formulation and Regge interpolation in TDNNS (requires Gmsh).
+* :doc:`demos/demo_shell_gmsh` -- solve a flared, perforated panel and
+  the full pinched cylinder on embedded Gmsh meshes using drilling
+  stabilisation in the displacement formulation and Regge
+  interpolation in TDNNS.
 
 
 Electromagnetics
