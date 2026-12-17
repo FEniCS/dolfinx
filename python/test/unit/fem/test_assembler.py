@@ -191,8 +191,8 @@ def test_assemble_subspace_into_parent_matrix(block_mode, dtype) -> None:
 
 
 @pytest.mark.parametrize("block_mode", [la.BlockMode.compact, la.BlockMode.expanded])
-def test_assemble_large_blocks(block_mode) -> None:
-    bs = 10
+@pytest.mark.parametrize("bs", [4, 10])
+def test_assemble_large_blocks(block_mode, bs) -> None:
     domain = create_unit_square(MPI.COMM_WORLD, 4, 3)
     V = functionspace(domain, ("Lagrange", 1, (bs,)))
     u, v = ufl.TrialFunction(V), ufl.TestFunction(V)

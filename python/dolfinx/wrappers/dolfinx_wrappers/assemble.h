@@ -408,7 +408,7 @@ void declare_assembly_functions(nanobind::module_& m)
         }
         const int bs0 = dofmap0.bs();
         const int bs1 = dofmap1.bs();
-        if (index_bs > 9 or bs0 != index_bs or bs1 != index_bs)
+        if (index_bs > 3 or bs0 != index_bs or bs1 != index_bs)
         {
           // Use runtime sizes for large blocks and subspace dofmaps with
           // block sizes that differ from the parent index map.
@@ -437,54 +437,6 @@ void declare_assembly_functions(nanobind::module_& m)
         else if (index_bs == 3)
         {
           auto mat_add = A.mat_add_values(std::integral_constant<int, 3>{});
-          dolfinx::fem::assemble_matrix(
-              mat_add, a, std::span(constants.data(), constants.size()),
-              dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
-              _dof_marker1);
-        }
-        else if (index_bs == 4)
-        {
-          auto mat_add = A.mat_add_values(std::integral_constant<int, 4>{});
-          dolfinx::fem::assemble_matrix(
-              mat_add, a, std::span(constants.data(), constants.size()),
-              dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
-              _dof_marker1);
-        }
-        else if (index_bs == 5)
-        {
-          auto mat_add = A.mat_add_values(std::integral_constant<int, 5>{});
-          dolfinx::fem::assemble_matrix(
-              mat_add, a, std::span(constants.data(), constants.size()),
-              dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
-              _dof_marker1);
-        }
-        else if (index_bs == 6)
-        {
-          auto mat_add = A.mat_add_values(std::integral_constant<int, 6>{});
-          dolfinx::fem::assemble_matrix(
-              mat_add, a, std::span(constants.data(), constants.size()),
-              dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
-              _dof_marker1);
-        }
-        else if (index_bs == 7)
-        {
-          auto mat_add = A.mat_add_values(std::integral_constant<int, 7>{});
-          dolfinx::fem::assemble_matrix(
-              mat_add, a, std::span(constants.data(), constants.size()),
-              dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
-              _dof_marker1);
-        }
-        else if (index_bs == 8)
-        {
-          auto mat_add = A.mat_add_values(std::integral_constant<int, 8>{});
-          dolfinx::fem::assemble_matrix(
-              mat_add, a, std::span(constants.data(), constants.size()),
-              dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
-              _dof_marker1);
-        }
-        else
-        {
-          auto mat_add = A.mat_add_values(std::integral_constant<int, 9>{});
           dolfinx::fem::assemble_matrix(
               mat_add, a, std::span(constants.data(), constants.size()),
               dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
