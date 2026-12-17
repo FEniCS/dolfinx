@@ -172,7 +172,7 @@ s_cell[seam] = np.where(s_cell[seam] < 0, s_cell[seam] + circumference, s_cell[s
 msh.geometry.x[cell_nodes, 0] = s_cell
 
 # The two meshes share their topology. Use the continuous geometry to
-# locate the vertices, then attach their tags to the computational mesh.
+# locate the vertices, then use them in the computational mesh.
 msh.topology.create_connectivity(1, 2)
 msh.topology.create_connectivity(0, 2)
 
@@ -184,15 +184,11 @@ positive_z = mesh.locate_entities(
 negative_z = mesh.locate_entities(
     wrapped, 0, lambda x: np.isclose(x[0], circumference / 2) & np.isclose(x[1], length / 2)
 )
-vertex_map = msh.topology.index_map(0)
-assert vertex_map is not None
-load_vertices = np.concatenate((positive_z, negative_z))
-load_markers = np.repeat(np.array([1, 2], dtype=np.int32), [positive_z.size, negative_z.size])
-owned = np.argsort(load_vertices)
-owned = owned[load_vertices[owned] < vertex_map.size_local]
-assert comm.allreduce(owned.size, op=MPI.SUM) == 2
-load_tags = mesh.meshtags(msh, 0, load_vertices[owned], load_markers[owned])
-dP = ufl.Measure("dP", domain=msh, subdomain_data=load_tags)
+load_domains = [
+    (tag, fem.compute_integration_domains(fem.IntegralType.vertex, msh.topology, vertices))
+    for tag, vertices in ((1, positive_z), (2, negative_z))
+]
+dP = ufl.Measure("dP", domain=msh, subdomain_data=load_domains)
 
 
 def pinch_load(v):
@@ -200,15 +196,20 @@ def pinch_load(v):
     return -force * ufl.conj(v[2]) * dP(1) + force * ufl.conj(v[2]) * dP(2)
 
 
+def zero_condition(space: fem.FunctionSpace, dim: int, entities: np.ndarray) -> fem.DirichletBC:
+    """Set the degrees of freedom on the given entities to zero."""
+    collapsed, _ = space.collapse()
+    dofs = fem.locate_dofs_topological((space, collapsed), dim, entities)
+    return fem.dirichletbc(fem.Function(collapsed, dtype=PETSc.ScalarType), dofs, space)
+
+
 def diaphragm_conditions(displacement: fem.FunctionSpace) -> list[fem.DirichletBC]:
     """Fix transverse motion at the ends and one axial displacement."""
-    bcs = []
-    for component, dim, entities in ((0, 1, ends), (2, 1, ends), (1, 0, axial_pin)):
-        subspace = displacement.sub(component)
-        space, _ = subspace.collapse()
-        dofs = fem.locate_dofs_topological((subspace, space), dim, entities)
-        bcs.append(fem.dirichletbc(fem.Function(space, dtype=PETSc.ScalarType), dofs, subspace))
-    return bcs
+    return [
+        zero_condition(displacement.sub(0), 1, ends),
+        zero_condition(displacement.sub(2), 1, ends),
+        zero_condition(displacement.sub(1), 0, axial_pin),
+    ]
 
 
 cell = msh.basix_cell()
@@ -227,12 +228,11 @@ normal = ufl.as_vector((ufl.sin(angle), 0, ufl.cos(angle)))
 A = ufl.grad(position)
 dx = ufl.Measure("dx", domain=msh, metadata={"quadrature_degree": 6})
 dx_reduced = ufl.Measure("dx", domain=msh, metadata={"quadrature_degree": 2})
-# Each parameter cell is a right triangle. Compute its diameter from
-# the unwrapped coordinates and store it in a cellwise constant field.
+# Store the cell diameters in a cellwise constant field.
 V_h = fem.functionspace(msh, ("DG", 0))
 h = fem.Function(V_h, dtype=PETSc.ScalarType)
-z_cell = msh.geometry.x[cell_nodes, 1]
-h.x.array[V_h.dofmap.list[:, 0]] = np.hypot(np.ptp(s_cell, axis=1), np.ptp(z_cell, axis=1))
+local_cells = np.arange(cell_nodes.shape[0], dtype=np.int32)
+h.x.array[V_h.dofmap.list[:, 0]] = msh.h(2, local_cells)
 alpha = ufl.min_value(1.0, (thickness / ufl.real(h)) ** 2)
 # -
 
@@ -275,24 +275,28 @@ def stress(e):
     return 2 * mu * e + lambda_ps * ufl.tr(e) * ufl.Identity(2)
 
 
+def membrane_shear(e, gamma, ev, gammav, *, psri=True):
+    """Return the membrane and shear stiffness with optional PSRI."""
+    density = thickness * ufl.inner(stress(e), ev)
+    density += shear_correction * mu * thickness * ufl.inner(gamma, gammav)
+    if psri:
+        return alpha * density * dx + (1 - alpha) * density * dx_reduced
+    else:
+        return density * dx
+
+
 def stiffness(u, beta, v, delta, *, psri=True):
     """Return the shell stiffness form with optional PSRI."""
     e, k, gamma = strains(u, beta)
     ev, kv, gammav = strains(v, delta)
-    membrane_shear = thickness * ufl.inner(
-        stress(e), ev
-    ) + shear_correction * mu * thickness * ufl.inner(gamma, gammav)
-    bending = thickness**3 / 12 * ufl.inner(stress(k), kv)
-    if psri:
-        return (bending + alpha * membrane_shear) * dx + (1 - alpha) * membrane_shear * dx_reduced
-    else:
-        return (bending + membrane_shear) * dx
+    bending = thickness**3 / 12 * ufl.inner(stress(k), kv) * dx
+    return bending + membrane_shear(e, gamma, ev, gammav, psri=psri)
 
 
 def integral(expression):
     """Assemble a scalar integral over all MPI ranks."""
     value = fem.assemble_scalar(fem.form(expression))
-    return comm.allreduce(value, op=MPI.SUM)
+    return comm.allreduce(value, op=MPI.SUM).real
 
 
 # ## Verification
@@ -300,6 +304,7 @@ def integral(expression):
 # First check that a rigid rotation has zero strain. For a constant
 # rotation vector $w$, take $u=w\times\Phi$ and $\eta=w\times n$.
 # This checks the changing tangent frame and the curvature term in $k$.
+# Also check the surface area and that each load acts on one vertex.
 
 # +
 omega = ufl.as_vector((0.2, -0.3, 0.4))
@@ -307,9 +312,10 @@ u_rigid = ufl.cross(omega, position)
 eta_rigid = ufl.cross(omega, normal)
 beta_rigid = ufl.as_vector((ufl.dot(eta_rigid, tangent), ufl.dot(eta_rigid, axis)))
 rigid_strains = strains(u_rigid, beta_rigid)
-rigid_norm = integral(sum(ufl.inner(e, e) for e in rigid_strains) * dx).real
-area = integral(1 * dx).real
+rigid_norm = integral(sum(ufl.inner(e, e) for e in rigid_strains) * dx)
+area = integral(1 * dx)
 assert np.isclose(area, circumference * length)
+assert integral(1 * dP(1)) == integral(1 * dP(2)) == 1
 assert rigid_norm / area < 100 * np.finfo(default_real_type).eps ** 2
 # -
 
@@ -334,27 +340,20 @@ elif comm.size > 1:
 
 bcs = diaphragm_conditions(W.sub(0))
 load = pinch_load(v)
-problem = LinearProblem(
-    stiffness(u, beta, v, delta),
-    load,
-    bcs=bcs,
-    petsc_options_prefix="demo_shell_",
-    petsc_options=options,
-)
-solution = problem.solve()
-assert isinstance(solution, fem.Function)
-uh, _ = ufl.split(solution)
-problem_full = LinearProblem(
-    stiffness(u, beta, v, delta, psri=False),
-    load,
-    bcs=bcs,
-    petsc_options_prefix="demo_shell_full_",
-    petsc_options=options,
-)
-solution_full = problem_full.solve()
-assert isinstance(solution_full, fem.Function)
-uh_full, _ = ufl.split(solution_full)
-del problem, problem_full
+
+
+def solve(a, L, bcs, prefix):
+    """Solve a linear problem with a direct solver."""
+    problem = LinearProblem(a, L, bcs=bcs, petsc_options_prefix=prefix, petsc_options=options)
+    solution = problem.solve()
+    assert isinstance(solution, fem.Function)
+    return solution
+
+
+solution = solve(stiffness(u, beta, v, delta), load, bcs, "demo_shell_")
+uh = ufl.split(solution)[0]
+solution_full = solve(stiffness(u, beta, v, delta, psri=False), load, bcs, "demo_shell_full_")
+uh_full = ufl.split(solution_full)[0]
 # -
 
 # ## TDNNS formulation
@@ -420,7 +419,6 @@ del problem, problem_full
 moment_element = element("HHJ", cell, 2, dtype=default_real_type)
 rotation_element = element("N2E", cell, 2, dtype=default_real_type)
 W_tdnns = fem.functionspace(msh, mixed_element([moment_element, rotation_element, U]))
-S_tdnns, _ = W_tdnns.sub(0).collapse()
 
 facet_normal = ufl.FacetNormal(msh)
 
@@ -432,47 +430,30 @@ def compliance(moment):
     return (scaled_moment - trace_factor * ufl.tr(scaled_moment) * ufl.Identity(2)) / (2 * mu)
 
 
-def displacement_curvature(u):
-    """Return the part of the curvature that depends on displacement."""
-    return ufl.sym(ufl.grad(u).T * ufl.grad(normal))
-
-
-def moment_pairing(moment, beta, *, moment_is_test):
-    """Return the distributional pairing of a moment with grad(beta)."""
-
-    def inner(a, b):
-        # ufl.inner conjugates its second argument, which must hold the
-        # test function.
-        return ufl.inner(a, b) if moment_is_test else ufl.inner(b, a)
-
+def curvature_pairing(moment, u, beta):
+    """Pair the distributional curvature with a test moment."""
     beta_m = ufl.dot(beta, facet_normal)
     moment_mm = ufl.dot(ufl.dot(moment, facet_normal), facet_normal)
-    # moment_mm is continuous, so either side can be used. The outward
-    # normals are opposite, so the sum of beta_m is its jump.
+    # moment_mm is continuous, so either side can be used.
     return (
-        inner(ufl.grad(beta), moment) * dx
-        - inner(beta_m("+") + beta_m("-"), moment_mm("+")) * ufl.dS
-        - inner(beta_m, moment_mm) * ufl.ds
+        ufl.inner(ufl.grad(beta) + ufl.sym(ufl.grad(u).T * ufl.grad(normal)), moment) * dx
+        - ufl.inner(ufl.jump(beta, facet_normal), moment_mm("+")) * ufl.dS
+        - ufl.inner(beta_m, moment_mm) * ufl.ds
     )
 
 
 sigma_t, beta_t, u_t = ufl.TrialFunctions(W_tdnns)
 tau_t, delta_t, v_t = ufl.TestFunctions(W_tdnns)
-membrane_t = ufl.sym(A.T * ufl.grad(u_t))
-membrane_v = ufl.sym(A.T * ufl.grad(v_t))
-shear_t = A.T * (beta_t[0] * tangent + beta_t[1] * axis) + ufl.grad(u_t).T * normal
-shear_v = A.T * (delta_t[0] * tangent + delta_t[1] * axis) + ufl.grad(v_t).T * normal
-membrane_shear = thickness * ufl.inner(
-    stress(membrane_t), membrane_v
-) + shear_correction * mu * thickness * ufl.inner(shear_t, shear_v)
+e_t, _, gamma_t = strains(u_t, beta_t)
+e_v, _, gamma_v = strains(v_t, delta_t)
+# The adjoint exchanges the trial and test functions, giving the
+# curvature pairing in the equilibrium equation.
+b = curvature_pairing(tau_t, u_t, beta_t)
 a_tdnns = (
     -ufl.inner(compliance(sigma_t), tau_t) * dx
-    + moment_pairing(tau_t, beta_t, moment_is_test=True)
-    + ufl.inner(displacement_curvature(u_t), tau_t) * dx
-    + moment_pairing(sigma_t, delta_t, moment_is_test=False)
-    + ufl.inner(sigma_t, displacement_curvature(v_t)) * dx
-    + alpha * membrane_shear * dx
-    + (1 - alpha) * membrane_shear * dx_reduced
+    + b
+    + ufl.adjoint(b)
+    + membrane_shear(e_t, gamma_t, e_v, gamma_v)
 )
 # -
 
@@ -481,21 +462,9 @@ a_tdnns = (
 
 # +
 bcs_tdnns = diaphragm_conditions(W_tdnns.sub(2))
-moment_dofs = fem.locate_dofs_topological((W_tdnns.sub(0), S_tdnns), 1, ends)
-bcs_tdnns.append(
-    fem.dirichletbc(fem.Function(S_tdnns, dtype=PETSc.ScalarType), moment_dofs, W_tdnns.sub(0))
-)
-problem_tdnns = LinearProblem(
-    a_tdnns,
-    pinch_load(v_t),
-    bcs=bcs_tdnns,
-    petsc_options_prefix="demo_shell_tdnns_",
-    petsc_options=options,
-)
-solution_tdnns = problem_tdnns.solve()
-assert isinstance(solution_tdnns, fem.Function)
+bcs_tdnns.append(zero_condition(W_tdnns.sub(0), 1, ends))
+solution_tdnns = solve(a_tdnns, pinch_load(v_t), bcs_tdnns, "demo_shell_tdnns_")
 u_mixed = ufl.split(solution_tdnns)[2]
-del problem_tdnns
 PETSc.garbage_cleanup(comm)
 # -
 
@@ -517,9 +486,7 @@ for name, displacement in (
     ("TDNNS (PSRI)", u_mixed),
     ("Naghdi (full integration)", uh_full),
 ):
-    inward = np.array(
-        [integral(-displacement[2] * dP(1)).real, integral(displacement[2] * dP(2)).real]
-    )
+    inward = np.array([integral(-displacement[2] * dP(1)), integral(displacement[2] * dP(2))])
     if np.dtype(default_real_type) == np.float64 and displacement is not uh_full:
         assert np.allclose(inward, reference_deflection, atol=0.0, rtol=0.04)
     if comm.rank == 0:
