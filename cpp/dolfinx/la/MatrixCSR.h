@@ -788,21 +788,16 @@ private:
     check_block_size(b0, b1);
 #endif
 
-    assert(x.size() == rows.size() * cols.size() * b0 * b1);
     if (_bs[0] == b0 and _bs[1] == b1)
-    {
       impl::insert_csr(_data, _cols, _row_ptr, x, rows, cols, op, b0, b1);
-    }
     else if (_bs[0] == 1 and _bs[1] == 1)
     {
-      // Blocked data in a regular CSR matrix (_bs[0]=1, _bs[1]=1)
       impl::insert_blocked_csr(_data, _cols, _row_ptr, x, rows, cols, op, b0,
                                b1);
     }
     else
     {
-      // Data in a blocked CSR matrix of another block size
-      impl::insert_nonblocked_csr(_data, _cols, _row_ptr, x, rows, cols, op,
+      impl::insert_mismatched_csr(_data, _cols, _row_ptr, x, rows, cols, op,
                                   _bs[0], _bs[1], b0, b1);
     }
   }
@@ -817,10 +812,8 @@ private:
                             const common::LocalIndexRange auto& cols,
                             std::span<const value_type> data) -> int
     {
-      std::span<const std::int32_t> r(std::ranges::data(rows),
-                                      std::ranges::size(rows));
-      std::span<const std::int32_t> c(std::ranges::data(cols),
-                                      std::ranges::size(cols));
+      const std::span<const std::int32_t> r(rows);
+      const std::span<const std::int32_t> c(cols);
       if constexpr (Add)
         this->add(data, r, c, bs0, bs1);
       else

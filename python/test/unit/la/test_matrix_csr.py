@@ -435,6 +435,19 @@ def test_insert_block_size_requires_integers(op) -> None:
     assert np.count_nonzero(A.data) == 2
 
 
+def test_insert_block_with_sparsity_gap() -> None:
+    comm = MPI.COMM_WORLD
+    sp = sparsity_pattern(comm, [index_map(comm, 1), index_map(comm, 3)], [1, 2])
+    sp.insert(np.array([0], dtype=np.int32), np.array([0, 2], dtype=np.int32))
+    sp.finalize()
+    A = matrix_csr(sp, dtype=np.float64)
+
+    # The data spans column blocks 0 and 1, but only 0 and 2 are stored.
+    with pytest.raises(IndexError, match="Entry not in sparsity"):
+        A.set(np.ones(4), np.array([0], dtype=np.int32), np.array([0], dtype=np.int32), (1, 4))
+    assert not np.any(A.data[2:])
+
+
 @pytest.mark.parametrize("dtype", [np.float32, np.float64, np.complex64, np.complex128])
 def test_bad_entry(dtype) -> None:
     sp = create_test_sparsity(6, 1)
@@ -450,7 +463,7 @@ def test_bad_entry(dtype) -> None:
 
     sp = create_test_sparsity(3, 2)
     mat2 = matrix_csr(sp, BlockMode.compact, dtype=dtype)
-    # set unblocked in bs=2 matrix (tests insert_nonblocked_csr)
+    # Set unblocked data in a matrix with bs=2
     with pytest.raises(IndexError):
         mat2.add(np.array([2.0, 3.0, 4.0, 5.0], dtype=dtype), np.array([0, 1]), np.array([0, 1]), 1)
 

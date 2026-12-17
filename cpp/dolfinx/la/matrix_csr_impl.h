@@ -242,9 +242,8 @@ void insert_blocked_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
 /// @brief Incorporate data into a blocked matrix whose block size
 /// differs from the data block size.
 ///
-/// Each matrix block spanned by a data block is located separately,
-/// once for all data rows in the same matrix block row, so this is
-/// slower than ::insert_csr and ::insert_blocked_csr.
+/// Search once per matrix block row and data block column, then walk
+/// any adjacent matrix blocks spanned by the data.
 ///
 /// @note Matrix sparsity must be correct to accept the data.
 /// @note See ::insert_csr for data layout.
@@ -266,7 +265,7 @@ void insert_blocked_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
 /// or a `std::integral_constant`.
 template <typename OP, typename U, typename V, typename W, typename X,
           typename Y>
-void insert_nonblocked_csr(U&& data, const V& cols, const W& row_ptr,
+void insert_mismatched_csr(U&& data, const V& cols, const W& row_ptr,
                            const X& x, const Y& xrows, const Y& xcols, OP op,
                            int mbs0, int mbs1, BlockSizeArg auto bs0,
                            BlockSizeArg auto bs1)
@@ -286,36 +285,15 @@ void insert_nonblocked_csr(U&& data, const V& cols, const W& row_ptr,
     if (xrows[r] < 0 or row_end > (std::ssize(row_ptr) - 1) * mbs0)
       throw std::out_of_range("Local row out of range");
 #endif
-    // Looping over all bs0 rows, rather than stepping by ni, keeps a
-    // compile-time bound
-    for (decltype(+bs0) i = 0; i < bs0; ++i)
+    const std::int64_t row = std::int64_t(xrows[r]) * bs0;
+    std::int32_t p = row / mbs0;
+    std::int32_t block_row = row % mbs0;
+    for (int i = 0; i < bs0; ++p, block_row = 0)
     {
-      // Map data row i to row block_row of matrix block row p
-      const std::int64_t row = std::int64_t(xrows[r]) * bs0 + i;
-      const std::int32_t p = row / mbs0;
-      const std::int32_t block_row = row % mbs0;
-
-      // Already written with the first data row in p
-      if (i > 0 and block_row > 0)
-        continue;
-
-      // Data rows i, ..., i + ni - 1 lie in p and are written together
-      const int ni = std::min<int>(bs0 - i, mbs0 - block_row);
+      const int ni = bs0 == 1 ? 1 : std::min<int>(bs0 - i, mbs0 - block_row);
       const typename X::value_type* xr = x.data() + (r * bs0 + i) * x_row_size;
-
-      // Locate block column q in row p, searching from first.
-      // std::lower_bound rather than std::ranges::lower_bound: GCC lays
-      // out the latter's search loop with a taken branch on every step
-      // right, which is measurably slower for sub-space insertion.
-      auto cit0 = std::next(cols.begin(), row_ptr[p]);
-      auto cit1 = std::next(cols.begin(), row_ptr[p + 1]);
-      auto locate = [&cit1](auto first, std::int64_t q)
-      {
-        auto it = std::lower_bound(first, cit1, q);
-        if (it == cit1 or *it != q)
-          throw std::out_of_range("Entry not in sparsity");
-        return it;
-      };
+      auto first = cols.begin() + row_ptr[p];
+      auto last = cols.begin() + row_ptr[p + 1];
 
       for (std::size_t c = 0; c < nc; ++c)
       {
@@ -323,35 +301,31 @@ void insert_nonblocked_csr(U&& data, const V& cols, const W& row_ptr,
         if (xcols[c] < 0)
           throw std::out_of_range("Entry not in sparsity");
 #endif
-        // Map data column j to column block_col of matrix block column q
         const std::int64_t col = std::int64_t(xcols[c]) * bs1;
         std::int64_t q = col / mbs1;
         std::int32_t block_col = col % mbs1;
-        auto it = locate(cit0, q);
-        for (decltype(+bs1) j = 0; j < bs1; ++j, ++block_col)
+        auto it = std::lower_bound(first, last, q);
+        for (int j = 0; j < bs1; ++it, ++q, block_col = 0)
         {
-          // Crossed into block column q + 1, which follows q in cols
-          if (block_col == mbs1)
-          {
-            it = locate(it, ++q);
-            block_col = 0;
-          }
+          // Adjacent required blocks must also be adjacent in the CSR row.
+          if (it == last or *it != q)
+            throw std::out_of_range("Entry not in sparsity");
 
-          // Entry (i + k, j) of the data block is entry
-          // (block_row + k, block_col) of matrix block (p, q), the d-th
-          // block in data. Carrying d (or d * nbs) across j instead
-          // costs GCC an extra instruction per data column, which is
-          // measurably slower for sub-space insertion.
-          const std::size_t d = std::ranges::distance(cols.begin(), it);
+          const int nj
+              = bs1 == 1 ? 1 : std::min<int>(bs1 - j, mbs1 - block_col);
+          const std::size_t d = it - cols.begin();
           std::size_t di = d * nbs + block_row * mbs1 + block_col;
           std::size_t xi = c * bs1 + j;
           for (int k = 0; k < ni; ++k, di += mbs1, xi += x_row_size)
           {
-            assert(di < data.size());
-            op(data[di], xr[xi]);
+            assert(di + nj <= data.size());
+            for (int l = 0; l < nj; ++l)
+              op(data[di + l], xr[xi + l]);
           }
+          j += nj;
         }
       }
+      i += ni;
     }
   }
 }
