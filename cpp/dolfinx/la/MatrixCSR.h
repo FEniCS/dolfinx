@@ -10,12 +10,21 @@
 #include "Vector.h"
 #include "matrix_csr_impl.h"
 #include <algorithm>
+#include <array>
+#include <cassert>
+#include <cmath>
+#include <complex>
+#include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/common/types.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <format>
+#include <functional>
+#include <iterator>
+#include <memory>
 #include <mpi.h>
 #include <numeric>
 #include <ranges>
@@ -107,9 +116,8 @@ public:
   /// rows (in the ghost region of the row `IndexMap`) is permitted, so long as
   /// there are correct entries in the sparsity pattern.
   ///
-  /// @note Using rows or columns which are not in the sparsity will
-  /// result in undefined behaviour (or an assert failure in Debug
-  /// mode).
+  /// @note Using rows or columns which are not in the sparsity is
+  /// undefined behaviour. Debug builds throw `std::out_of_range`.
   ///
   /// @note The data and matrix block sizes may differ. See set().
   ///
@@ -136,9 +144,8 @@ public:
   /// rows (in the ghost region of the row `IndexMap`) is permitted, so long as
   /// there are correct entries in the sparsity pattern.
   ///
-  /// @note Using rows or columns which are not in the sparsity will
-  /// result in undefined behaviour (or an assert failure in Debug
-  /// mode).
+  /// @note Using rows or columns which are not in the sparsity is
+  /// undefined behaviour. Debug builds throw `std::out_of_range`.
   ///
   /// @note The data and matrix block sizes may differ. See add().
   ///
@@ -320,7 +327,7 @@ public:
            impl::BlockSizeArg auto bs1)
   {
     insert(
-        x, rows, cols, [](value_type& y, const value_type& x) { y = x; }, bs0,
+        x, rows, cols, [](value_type& y, const value_type& v) { y = v; }, bs0,
         bs1);
   }
 
@@ -370,7 +377,7 @@ public:
            impl::BlockSizeArg auto bs1)
   {
     insert(
-        x, rows, cols, [](value_type& y, const value_type& x) { y += x; }, bs0,
+        x, rows, cols, [](value_type& y, const value_type& v) { y += v; }, bs0,
         bs1);
   }
 
@@ -471,11 +478,15 @@ public:
     std::adjacent_difference(std::next(_val_recv_disp.begin()),
                              _val_recv_disp.end(), val_recv_count.begin());
 
+    // impl::data_ptr extracts a raw pointer from container::data(),
+    // handling both host (std::vector) and device containers
+    // (thrust::device_vector, whose data() returns a fancy pointer).
     int status = MPI_Ineighbor_alltoallv(
-        _ghost_value_data.data(), val_send_count.data(), _val_send_disp.data(),
-        dolfinx::MPI::mpi_t<value_type>, _ghost_value_data_in.data(),
-        val_recv_count.data(), _val_recv_disp.data(),
-        dolfinx::MPI::mpi_t<value_type>, _comm.comm(), &_request.request());
+        impl::data_ptr(_ghost_value_data), val_send_count.data(),
+        _val_send_disp.data(), dolfinx::MPI::mpi_t<value_type>,
+        impl::data_ptr(_ghost_value_data_in), val_recv_count.data(),
+        _val_recv_disp.data(), dolfinx::MPI::mpi_t<value_type>, _comm.comm(),
+        &_request.request());
     dolfinx::MPI::check_error(_comm.comm(), status);
   }
 
@@ -764,8 +775,8 @@ private:
     }
   }
 
-  // Apply op to the matrix entries of x, with data block size (bs0,
-  // bs1). Implements set() and add().
+  // Combine x into the matrix entries by op(entry, value), dispatching
+  // on the matrix and data block sizes. Implements set() and add().
   void insert(std::span<const value_type> x, std::span<const std::int32_t> rows,
               std::span<const std::int32_t> cols, auto op,
               impl::BlockSizeArg auto bs0, impl::BlockSizeArg auto bs1)
@@ -777,24 +788,22 @@ private:
     check_block_size(b0, b1);
 #endif
 
-    std::int32_t num_rows = num_all_rows();
     assert(x.size() == rows.size() * cols.size() * b0 * b1);
     if (_bs[0] == b0 and _bs[1] == b1)
     {
-      impl::insert_csr(_data, _cols, _row_ptr, x, rows, cols, op, num_rows, b0,
-                       b1);
+      impl::insert_csr(_data, _cols, _row_ptr, x, rows, cols, op, b0, b1);
     }
     else if (_bs[0] == 1 and _bs[1] == 1)
     {
       // Blocked data in a regular CSR matrix (_bs[0]=1, _bs[1]=1)
-      impl::insert_blocked_csr(_data, _cols, _row_ptr, x, rows, cols, op,
-                               num_rows, b0, b1);
+      impl::insert_blocked_csr(_data, _cols, _row_ptr, x, rows, cols, op, b0,
+                               b1);
     }
     else
     {
       // Data in a blocked CSR matrix of another block size
       impl::insert_nonblocked_csr(_data, _cols, _row_ptr, x, rows, cols, op,
-                                  num_rows, _bs[0], _bs[1], b0, b1);
+                                  _bs[0], _bs[1], b0, b1);
     }
   }
 
@@ -1033,14 +1042,11 @@ MatrixCSR<U, V, W, X>::MatrixCSR(const SparsityType& p, BlockMode mode)
              and it->first == ghost_index_array[i + 1]);
       local_col = it->second;
     }
-    auto cit0 = std::next(_cols.begin(), _row_ptr[local_row]);
-    auto cit1 = std::next(_cols.begin(), _row_ptr[local_row + 1]);
-
     // Find position of column index and insert data
-    auto cit = std::lower_bound(cit0, cit1, local_col);
-    assert(cit != cit1);
-    assert(*cit == local_col);
-    std::size_t d = std::ranges::distance(_cols.begin(), cit);
+    std::size_t row_end = _row_ptr[local_row + 1];
+    std::size_t d
+        = impl::csr_position(_cols, _row_ptr[local_row], row_end, local_col);
+    assert(d != row_end);
     _unpack_pos.push_back(d);
   }
 
@@ -1080,11 +1086,15 @@ void MatrixCSR<Scalar, V, W, X>::mult(la::Vector<Scalar>& x,
   x.scatter_fwd_begin();
 
   std::int32_t nrowslocal = num_owned_rows();
-  std::span<const std::int64_t> Arow_ptr(row_ptr().data(), nrowslocal + 1);
-  std::span<const std::int32_t> Acols(cols().data(), Arow_ptr[nrowslocal]);
-  std::span<const std::int64_t> Aoff_diag_offset(off_diag_offset().data(),
-                                                 nrowslocal);
-  std::span<const Scalar> Avalues(values().data(),
+  // impl::data_ptr converts a fancy pointer (e.g. thrust::device_ptr)
+  // to a raw pointer, as required by std::span's constructor.
+  std::span<const std::int64_t> Arow_ptr(impl::data_ptr(row_ptr()),
+                                         nrowslocal + 1);
+  std::span<const std::int32_t> Acols(impl::data_ptr(cols()),
+                                      Arow_ptr[nrowslocal]);
+  std::span<const std::int64_t> Aoff_diag_offset(
+      impl::data_ptr(off_diag_offset()), nrowslocal);
+  std::span<const Scalar> Avalues(impl::data_ptr(values()),
                                   Arow_ptr[nrowslocal] * _bs[0] * _bs[1]);
 
   std::span<const Scalar> _x = x.array();
@@ -1150,11 +1160,15 @@ void MatrixCSR<Scalar, V, W, X>::multT(la::Vector<Scalar>& x,
                                        la::Vector<Scalar>& y) const
 {
   std::int32_t nrowslocal = num_owned_rows();
-  std::span<const std::int64_t> Arow_ptr(row_ptr().data(), nrowslocal + 1);
-  std::span<const std::int32_t> Acols(cols().data(), Arow_ptr[nrowslocal]);
-  std::span<const std::int64_t> Aoff_diag_offset(off_diag_offset().data(),
-                                                 nrowslocal);
-  std::span<const Scalar> Avalues(values().data(),
+  // impl::data_ptr converts a fancy pointer (e.g. thrust::device_ptr)
+  // to a raw pointer, as required by std::span's constructor.
+  std::span<const std::int64_t> Arow_ptr(impl::data_ptr(row_ptr()),
+                                         nrowslocal + 1);
+  std::span<const std::int32_t> Acols(impl::data_ptr(cols()),
+                                      Arow_ptr[nrowslocal]);
+  std::span<const std::int64_t> Aoff_diag_offset(
+      impl::data_ptr(off_diag_offset()), nrowslocal);
+  std::span<const Scalar> Avalues(impl::data_ptr(values()),
                                   Arow_ptr[nrowslocal] * _bs[0] * _bs[1]);
 
   std::span<const Scalar> _x = x.array();

@@ -4,6 +4,8 @@
 //
 // SPDX-License-Identifier:    LGPL-3.0-or-later
 
+#ifdef HAS_HDF5
+
 #include <catch2/catch_test_macros.hpp>
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/io/XDMFFile.h>
@@ -71,3 +73,5 @@ TEST_CASE("XDMFFile constructor does not leak on failure", "[xdmf]")
   // is released only if the handle owns it
   CHECK(open_files() == before);
 }
+
+#endif

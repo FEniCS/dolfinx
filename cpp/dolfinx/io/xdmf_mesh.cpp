@@ -4,6 +4,8 @@
 //
 // SPDX-License-Identifier:    LGPL-3.0-or-later
 
+#ifdef HAS_HDF5
+
 #include "xdmf_mesh.h"
 #include "cells.h"
 #include "xdmf_utils.h"
@@ -334,3 +336,5 @@ xdmf_mesh::read_topology_data(MPI_Comm comm, hid_t h5_id,
   return {std::move(cells), shape};
 }
 //----------------------------------------------------------------------------
+
+#endif

@@ -6,7 +6,10 @@
 
 #include "partitioners.h"
 #include <algorithm>
+#include <array>
 #include <boost/unordered/unordered_flat_set.hpp>
+#include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/common/Timer.h>
@@ -14,10 +17,12 @@
 #include <dolfinx/common/sort.h>
 #include <format>
 #include <functional>
+#include <iterator>
 #include <numeric>
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #ifdef HAS_PTSCOTCH
@@ -40,17 +45,33 @@ extern "C"
 
 using namespace dolfinx;
 
-template <typename T>
-graph::AdjacencyList<int> dolfinx::graph::compute_destination_ranks(
+graph::AdjacencyList<int> graph::compute_destination_ranks(
     MPI_Comm comm, const graph::AdjacencyList<std::int64_t>& graph,
-    const std::vector<T>& node_disp, const std::vector<T>& part)
+    std::span<const std::int64_t> node_disp, std::span<const int> part)
 {
   common::Timer timer("Extend graph destination ranks for halo");
 
   const int rank = dolfinx::MPI::rank(comm);
+  const std::size_t size = dolfinx::MPI::size(comm);
+  if (node_disp.size() != size + 1)
+  {
+    throw std::invalid_argument(
+        "Size of node_disp must be the communicator size plus one.");
+  }
+
   const std::int64_t range0 = node_disp[rank];
   const std::int64_t range1 = node_disp[rank + 1];
-  assert(static_cast<std::int32_t>(range1 - range0) == graph.num_nodes());
+  if (range1 - range0 != graph.num_nodes())
+  {
+    throw std::invalid_argument(
+        "Number of graph nodes does not match node_disp.");
+  }
+
+  if (std::ssize(part) != graph.num_nodes())
+  {
+    throw std::invalid_argument(
+        "Size of part does not match the number of graph nodes.");
+  }
 
   // Wherever an owned 'node' goes, so must the nodes connected to it by
   // an edge ('node1'). Task is to let the owner of node1 know the extra
@@ -66,12 +87,10 @@ graph::AdjacencyList<int> dolfinx::graph::compute_destination_ranks(
       {
         auto it = std::ranges::upper_bound(node_disp, node1);
         int remote_rank = std::ranges::distance(node_disp.begin(), it) - 1;
-        node_to_dest.push_back(
-            {remote_rank, node1, static_cast<std::int64_t>(part[node0])});
+        node_to_dest.push_back({remote_rank, node1, part[node0]});
       }
       else
-        node_to_dest.push_back(
-            {rank, node1, static_cast<std::int64_t>(part[node0])});
+        node_to_dest.push_back({rank, node1, part[node0]});
     }
   }
 
@@ -144,7 +163,7 @@ graph::AdjacencyList<int> dolfinx::graph::compute_destination_ranks(
                                  MPI_INFO_NULL, false, &neigh_comm);
 
   // Determine receives sizes
-  std::vector<int> recv_sizes(dest.size());
+  std::vector<int> recv_sizes(src.size());
   send_sizes.reserve(1);
   recv_sizes.reserve(1);
   MPI_Neighbor_alltoall(send_sizes.data(), 1, MPI_INT, recv_sizes.data(), 1,
@@ -167,10 +186,10 @@ graph::AdjacencyList<int> dolfinx::graph::compute_destination_ranks(
   // then add the received data, and the make unique.
   std::vector<std::array<int, 2>> local_node_to_dest;
   local_node_to_dest.reserve(2 * part.size() + 2 * recv_buffer.size());
-  for (auto d : part)
+  for (int d : part)
   {
     local_node_to_dest.push_back(
-        {static_cast<int>(local_node_to_dest.size()), static_cast<int>(d)});
+        {static_cast<int>(local_node_to_dest.size()), d});
   }
   for (std::size_t i = 0; i < recv_buffer.size(); i += 2)
   {
@@ -232,17 +251,6 @@ graph::AdjacencyList<int> dolfinx::graph::compute_destination_ranks(
 
   return g;
 }
-
-/// @cond
-template graph::AdjacencyList<int> dolfinx::graph::compute_destination_ranks(
-    MPI_Comm comm, const graph::AdjacencyList<std::int64_t>& graph,
-    const std::vector<int>& node_disp, const std::vector<int>& part);
-
-template graph::AdjacencyList<int> dolfinx::graph::compute_destination_ranks(
-    MPI_Comm comm, const graph::AdjacencyList<std::int64_t>& graph,
-    const std::vector<unsigned long long>& node_disp,
-    const std::vector<unsigned long long>& part);
-/// @endcond
 
 //-----------------------------------------------------------------------------
 #ifdef HAS_PTSCOTCH
@@ -528,19 +536,21 @@ split_and_build_node_disp(MPI_Comm comm, idx_t num_local_nodes)
 /// when `ghosting` is true.
 /// @param[in] node_disp Node displacement array for `pcomm`.
 /// @param[in] part Partition index of each local node.
-/// @return Destination rank(s) for each node.
-// FIXME: Is it implicit that the first entry is the owner?
+/// @return Destination rank(s) for each node, with the owner first.
 graph::AdjacencyList<int>
 finalise_partition(MPI_Comm pcomm, bool ghosting,
                    const graph::AdjacencyList<std::int64_t>& graph,
                    const std::vector<idx_t>& node_disp,
                    const std::vector<idx_t>& part)
 {
+  std::vector<int> owners(part.begin(), part.end());
   graph::AdjacencyList<int> dest
       = (ghosting and pcomm != MPI_COMM_NULL)
-            ? graph::compute_destination_ranks(pcomm, graph, node_disp, part)
-            : graph::regular_adjacency_list(
-                  std::vector<int>(part.begin(), part.end()), 1);
+            ? graph::compute_destination_ranks(
+                  pcomm, graph,
+                  std::vector<std::int64_t>(node_disp.begin(), node_disp.end()),
+                  owners)
+            : graph::regular_adjacency_list(std::move(owners), 1);
   if (pcomm != MPI_COMM_NULL)
     MPI_Comm_free(&pcomm);
   return dest;
@@ -611,6 +621,8 @@ graph::partition_fn graph::parmetis::partitioner(double imbalance,
     if (pcomm != MPI_COMM_NULL)
     {
       std::vector<idx_t> array(graph.array().begin(), graph.array().end());
+      // Non-null adjncy for an edgeless graph; ParMETIS rejects NULL
+      array.reserve(1);
       std::vector<idx_t> offsets(graph.offsets().begin(),
                                  graph.offsets().end());
 
@@ -681,6 +693,8 @@ graph::partition_fn graph::parmetis::repartitioner(double ipc2redist,
     if (pcomm != MPI_COMM_NULL)
     {
       std::vector<idx_t> array(graph.array().begin(), graph.array().end());
+      // Non-null adjncy for an edgeless graph; ParMETIS rejects NULL
+      array.reserve(1);
       std::vector<idx_t> offsets(graph.offsets().begin(),
                                  graph.offsets().end());
 
@@ -819,6 +833,8 @@ graph::parmetis::geom_partitioner_kway(double imbalance,
       idx_t ndims = gdim;
 
       std::vector<idx_t> array(graph.array().begin(), graph.array().end());
+      // Non-null adjncy for an edgeless graph; ParMETIS rejects NULL
+      array.reserve(1);
       std::vector<idx_t> offsets(graph.offsets().begin(),
                                  graph.offsets().end());
       std::array<idx_t, 3> opts = {options[0], options[1], options[2]};
@@ -878,39 +894,45 @@ graph::partition_fn graph::kahip::partitioner(int mode, int seed,
       adjcwgt.assign(edge_weights->begin(), edge_weights->end());
 
     // Build adjacency list data
-    common::Timer timer1("KaHIP: build adjacency data");
     std::vector<T> node_disp(dolfinx::MPI::size(comm) + 1, 0);
-    const T num_local_nodes = graph.num_nodes();
+    std::vector<T> array, offsets;
+    {
+      common::Timer timer1("KaHIP: build adjacency data");
+      const T num_local_nodes = graph.num_nodes();
 
-    // KaHIP internally relies on an unsigned long long int type, which is not
-    // easily convertible to a general mpi type due to platform specific
-    // differences. So we can not rely on the general mpi_t<> mapping and do it
-    // by hand in this sole occurrence.
-    MPI_Allgather(&num_local_nodes, 1, MPI_UNSIGNED_LONG_LONG,
-                  node_disp.data() + 1, 1, MPI_UNSIGNED_LONG_LONG, comm);
-    std::partial_sum(node_disp.begin(), node_disp.end(), node_disp.begin());
-    std::vector<T> array(graph.array().begin(), graph.array().end());
-    std::vector<T> offsets(graph.offsets().begin(), graph.offsets().end());
-    timer1.stop();
+      // KaHIP internally relies on an unsigned long long int type, which is
+      // not easily convertible to a general mpi type due to platform specific
+      // differences. So we can not rely on the general mpi_t<> mapping and do
+      // it by hand in this sole occurrence.
+      MPI_Allgather(&num_local_nodes, 1, MPI_UNSIGNED_LONG_LONG,
+                    node_disp.data() + 1, 1, MPI_UNSIGNED_LONG_LONG, comm);
+      std::partial_sum(node_disp.begin(), node_disp.end(), node_disp.begin());
+      array.assign(graph.array().begin(), graph.array().end());
+      offsets.assign(graph.offsets().begin(), graph.offsets().end());
+    }
 
     // Call KaHIP to partition graph
-    common::Timer timer2("KaHIP: call ParHIPPartitionKWay");
     std::vector<T> part(graph.num_nodes());
-    int edgecut = 0;
-    double _imbalance = imbalance;
-    ParHIPPartitionKWay(node_disp.data(), offsets.data(), array.data(),
-                        vwgt.data(), adjcwgt.data(), &nparts, &_imbalance,
-                        suppress_output, seed, mode, &edgecut, part.data(),
-                        &comm);
-    timer2.stop();
-
-    if (ghosting)
-      return graph::compute_destination_ranks(comm, graph, node_disp, part);
-    else
     {
-      return regular_adjacency_list(std::vector<int>(part.begin(), part.end()),
-                                    1);
+      common::Timer timer1("KaHIP: call ParHIPPartitionKWay");
+      int edgecut = 0;
+      double _imbalance = imbalance;
+      ParHIPPartitionKWay(node_disp.data(), offsets.data(), array.data(),
+                          vwgt.data(), adjcwgt.data(), &nparts, &_imbalance,
+                          suppress_output, seed, mode, &edgecut, part.data(),
+                          &comm);
     }
+
+    std::vector<int> owners(part.begin(), part.end());
+    if (ghosting)
+    {
+      return graph::compute_destination_ranks(
+          comm, graph,
+          std::vector<std::int64_t>(node_disp.begin(), node_disp.end()),
+          owners);
+    }
+    else
+      return regular_adjacency_list(std::move(owners), 1);
   };
 }
 //----------------------------------------------------------------------------

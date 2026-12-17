@@ -31,6 +31,36 @@ struct is_integral_constant<std::integral_constant<U, N>> : std::true_type
 };
 /// @endcond
 
+/// @brief Get a raw pointer to container data.
+///
+/// Host containers (e.g. `std::vector`) return a raw pointer from
+/// `data()` directly. Device containers (e.g.
+/// `thrust::device_vector`) return a fancy pointer such as
+/// `thrust::device_ptr<T>`; calling `.get()` extracts the underlying
+/// raw pointer, which CUDA-aware MPI can pass to C APIs that require
+/// `void*`.
+template <typename Container>
+auto* data_ptr(Container& c)
+{
+  auto p = c.data();
+  if constexpr (std::is_pointer_v<decltype(p)>)
+    return p;
+  else
+    return p.get();
+}
+
+/// @brief Get a raw pointer to container data (const overload).
+/// @see data_ptr(Container&)
+template <typename Container>
+auto* data_ptr(const Container& c)
+{
+  auto p = c.data();
+  if constexpr (std::is_pointer_v<decltype(p)>)
+    return p;
+  else
+    return p.get();
+}
+
 /// Concept for a block size argument: a run-time integral value or a
 /// compile-time `std::integral_constant<U, N>` for some integral type
 /// `U`.
@@ -51,6 +81,27 @@ constexpr auto int_block_size(BlockSizeArg auto bs)
     return static_cast<int>(bs);
 }
 
+/// @brief Find a column in a sorted CSR row.
+/// @param[in] cols CSR column indices.
+/// @param[in] begin Start of the row in `cols`.
+/// @param[in] end End of the row in `cols` (exclusive).
+/// @param[in] col Column index to find.
+/// @return Position of `col` in `cols`, or `end` if the row does not
+/// contain it.
+template <typename V, std::integral T>
+std::size_t csr_position(const V& cols, std::size_t begin, std::size_t end,
+                         T col)
+{
+  // Use iterators (not raw pointers): works for both host containers
+  // (std::vector) and GPU containers (thrust::device_vector, whose .data()
+  // returns a device_ptr rather than a raw pointer).
+  auto c = cols.begin();
+  auto it = std::ranges::lower_bound(c + begin, c + end, col);
+  if (it == c + end or *it != col)
+    return end;
+  return it - c;
+}
+
 /// @brief Incorporate data into a CSR matrix.
 ///
 /// @tparam OP The operation (usually "set" or "add").
@@ -62,9 +113,6 @@ constexpr auto int_block_size(BlockSizeArg auto bs)
 /// @param[in] xrows Row indices of `x`.
 /// @param[in] xcols Column indices of `x`.
 /// @param[in] op The operation (set or add),
-/// @param[in] num_rows Maximum row index that can be set. Used when
-/// debugging to check that rows beyond a permitted range are not being
-/// set.
 /// @param[in] bs0 Row block size of both matrix and data. A run-time
 /// integral value or a `std::integral_constant`.
 /// @param[in] bs1 Column block size of both matrix and data. A run-time
@@ -85,9 +133,8 @@ constexpr auto int_block_size(BlockSizeArg auto bs)
 template <typename OP, typename U, typename V, typename W, typename X,
           typename Y>
 void insert_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
-                const Y& xrows, const Y& xcols, OP op,
-                [[maybe_unused]] typename Y::value_type num_rows,
-                BlockSizeArg auto bs0, BlockSizeArg auto bs1)
+                const Y& xrows, const Y& xcols, OP op, BlockSizeArg auto bs0,
+                BlockSizeArg auto bs1)
 {
   const std::size_t nc = xcols.size();
   assert(x.size() == xrows.size() * xcols.size() * bs0 * bs1);
@@ -99,20 +146,18 @@ void insert_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
     const T* xr = x.data() + r * nc * bs0 * bs1;
 
 #ifndef NDEBUG
-    if (row >= num_rows)
+    if (row < 0 or row >= std::ssize(row_ptr) - 1)
       throw std::out_of_range("Local row out of range");
 #endif
     // Columns indices for row
-    auto cit0 = std::next(cols.begin(), row_ptr[row]);
-    auto cit1 = std::next(cols.begin(), row_ptr[row + 1]);
+    std::size_t row_begin = row_ptr[row];
+    std::size_t row_end = row_ptr[row + 1];
     for (std::size_t c = 0; c < nc; ++c)
     {
-      // Find position of column index
-      auto it = std::lower_bound(cit0, cit1, xcols[c]);
-      if (it == cit1 or *it != xcols[c])
+      std::size_t d = csr_position(cols, row_begin, row_end, xcols[c]);
+      if (d == row_end)
         throw std::out_of_range("Entry not in sparsity");
 
-      std::size_t d = std::ranges::distance(cols.begin(), it);
       std::size_t di = d * bs0 * bs1;
       std::size_t xi = c * bs1;
       assert(di < data.size());
@@ -143,9 +188,6 @@ void insert_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
 /// @param[in] xrows Row indices of `x`.
 /// @param[in] xcols Column indices of `x`.
 /// @param[in] op The operation (set or add).
-/// @param[in] num_rows Maximum row index that can be set. Used when
-/// debugging to check that rows beyond a permitted range are not being
-/// set.
 /// @param[in] bs0 Row block size of data. A run-time integral value or
 /// a `std::integral_constant`.
 /// @param[in] bs1 Column block size of data. A run-time integral value
@@ -154,7 +196,6 @@ template <typename OP, typename U, typename V, typename W, typename X,
           typename Y>
 void insert_blocked_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
                         const Y& xrows, const Y& xcols, OP op,
-                        [[maybe_unused]] typename Y::value_type num_rows,
                         BlockSizeArg auto bs0, BlockSizeArg auto bs1)
 {
   const std::size_t nc = xcols.size();
@@ -162,11 +203,11 @@ void insert_blocked_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
   for (std::size_t r = 0; r < xrows.size(); ++r)
   {
     // Row index and current data row
-    auto row = xrows[r] * bs0;
 #ifndef NDEBUG
-    if (row + bs0 > num_rows)
+    if (xrows[r] < 0 or xrows[r] >= (std::ssize(row_ptr) - 1) / bs0)
       throw std::out_of_range("Local row out of range");
 #endif
+    const std::int32_t row = xrows[r] * bs0;
 
     for (decltype(+bs0) i = 0; i < bs0; ++i)
     {
@@ -174,17 +215,22 @@ void insert_blocked_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
       const T* xr = x.data() + (r * bs0 + i) * nc * bs1;
 
       // Columns indices for row
-      auto cit0 = std::next(cols.begin(), row_ptr[row + i]);
-      auto cit1 = std::next(cols.begin(), row_ptr[row + i + 1]);
+      std::size_t row_begin = row_ptr[row + i];
+      std::size_t row_end = row_ptr[row + i + 1];
       for (std::size_t c = 0; c < nc; ++c)
       {
-        // Find position of column index
-        auto it = std::lower_bound(cit0, cit1, xcols[c] * bs1);
-        if (it == cit1 or *it != xcols[c] * bs1)
+        const std::int32_t col = xcols[c] * bs1;
+        const std::size_t d = csr_position(cols, row_begin, row_end, col);
+        if (d == row_end)
           throw std::out_of_range("Entry not in sparsity");
+#ifndef NDEBUG
+        // Columns [d, d + bs1) are written below. Row columns are sorted
+        // and unique, so checking the last one covers the block.
+        if (d + bs1 > row_end or cols[d + bs1 - 1] != col + bs1 - 1)
+          throw std::out_of_range("Entry not in sparsity");
+#endif
 
-        std::size_t d = std::ranges::distance(cols.begin(), it);
-        assert(d < data.size());
+        assert(d + bs1 <= data.size());
         std::size_t xi = c * bs1;
         for (decltype(+bs1) j = 0; j < bs1; ++j)
           op(data[d + j], xr[xi + j]);
@@ -212,9 +258,6 @@ void insert_blocked_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
 /// @param[in] xrows Row indices of `x`.
 /// @param[in] xcols Column indices of `x`.
 /// @param[in] op The operation (set or add).
-/// @param[in] num_rows Maximum row index that can be set. Used when
-/// debugging to check that rows beyond a permitted range are not being
-/// set.
 /// @param[in] mbs0 Row block size of matrix.
 /// @param[in] mbs1 Column block size of matrix.
 /// @param[in] bs0 Row block size of data. A run-time integral value or
@@ -225,7 +268,6 @@ template <typename OP, typename U, typename V, typename W, typename X,
           typename Y>
 void insert_nonblocked_csr(U&& data, const V& cols, const W& row_ptr,
                            const X& x, const Y& xrows, const Y& xcols, OP op,
-                           [[maybe_unused]] typename Y::value_type num_rows,
                            int mbs0, int mbs1, BlockSizeArg auto bs0,
                            BlockSizeArg auto bs1)
 {
@@ -239,6 +281,11 @@ void insert_nonblocked_csr(U&& data, const V& cols, const W& row_ptr,
   assert(x.size() == xrows.size() * x_row_size * bs0);
   for (std::size_t r = 0; r < xrows.size(); ++r)
   {
+#ifndef NDEBUG
+    const std::int64_t row_end = (std::int64_t(xrows[r]) + 1) * bs0;
+    if (xrows[r] < 0 or row_end > (std::ssize(row_ptr) - 1) * mbs0)
+      throw std::out_of_range("Local row out of range");
+#endif
     // Looping over all bs0 rows, rather than stepping by ni, keeps a
     // compile-time bound
     for (decltype(+bs0) i = 0; i < bs0; ++i)
@@ -256,10 +303,6 @@ void insert_nonblocked_csr(U&& data, const V& cols, const W& row_ptr,
       const int ni = std::min<int>(bs0 - i, mbs0 - block_row);
       const typename X::value_type* xr = x.data() + (r * bs0 + i) * x_row_size;
 
-#ifndef NDEBUG
-      if (p >= num_rows)
-        throw std::out_of_range("Local row out of range");
-#endif
       // Locate block column q in row p, searching from first.
       // std::lower_bound rather than std::ranges::lower_bound: GCC lays
       // out the latter's search loop with a taken branch on every step
@@ -276,6 +319,10 @@ void insert_nonblocked_csr(U&& data, const V& cols, const W& row_ptr,
 
       for (std::size_t c = 0; c < nc; ++c)
       {
+#ifndef NDEBUG
+        if (xcols[c] < 0)
+          throw std::out_of_range("Entry not in sparsity");
+#endif
         // Map data column j to column block_col of matrix block column q
         const std::int32_t col = xcols[c] * bs1;
         std::int32_t q = col / mbs1;

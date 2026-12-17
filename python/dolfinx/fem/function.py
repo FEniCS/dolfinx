@@ -16,8 +16,10 @@ from typing import Generic, Self
 import numpy as np
 import numpy.typing as npt
 
-import basix
-import ufl
+import basix.ufl
+import ufl.algorithms
+import ufl.argument
+import ufl.core.expr
 from dolfinx import cpp as _cpp
 from dolfinx import default_scalar_type, jit, la
 from dolfinx.fem.dofmap import DofMap
@@ -160,11 +162,19 @@ class Expression(Generic[Scalar]):
                 the dtype is deduced from the UFL expression.
             entity_maps: Maps between different meshes.
 
+        Raises:
+            ValueError: If ``e`` contains restrictions, including those
+                introduced by ``ufl.jump`` or ``ufl.avg``. Expression
+                evaluation provides data from only one cell at a time.
+
         Note:
             This wrapper is responsible for the FFCx compilation of the
             UFL Expr and attaching the correct data to the underlying
             C++ Expression.
         """
+        if ufl.algorithms.analysis.has_type(e, ufl.classes.Restricted):
+            raise ValueError("Expressions with restrictions are not supported.")
+
         if X.ndim >= 3:
             raise ValueError("X must be a 1D or 2D array of points.")
         num_points = X.shape[0] if X.ndim == 2 else 1
@@ -213,7 +223,12 @@ class Expression(Generic[Scalar]):
         ]
         ufl_constants = ufl.algorithms.analysis.extract_constants(e)
         constants = [constant._cpp_object for constant in ufl_constants]
-        arguments = ufl.algorithms.extract_arguments(e)
+        # extract_arguments, with base_form_op_as_expr=True.
+        # This disregards UFL BaseFormOperator's dual argument, i.e. treat
+        # it as an expression not as an operator between function spaces.
+        arguments = list(
+            ufl.algorithms.extract_type(e, ufl.argument.BaseArgument, base_form_op_as_expr=True)
+        )
         if len(arguments) == 0:
             self._argument_space = None
         elif len(arguments) == 1:
@@ -555,11 +570,15 @@ class Function(ufl.Coefficient, Generic[Scalar]):
             A symmetric rank-2 tensor space (``symmetry=True`` on the
             element) stores only the ``d * (d + 1) / 2`` independent
             components of a ``(d, d)`` tensor, but its value size is
-            ``d * d``, so a callable or :class:`Expression` ``u0`` must
-            supply all ``d * d`` components, row-major. The input should
-            be symmetric. Symmetry is not checked. The diagonal is taken
-            from the diagonal of the input; the choice of off-diagonal
-            components retained from non-symmetric data is unspecified.
+            ``d * d``. A callable ``u0`` may return either all ``d * d``
+            components, row-major, or only the ``d * (d + 1) / 2``
+            stored components: the lower triangle, row by row, i.e.
+            ``(0, 0), (1, 0), (1, 1), (2, 0), ...``. An
+            :class:`Expression` ``u0`` must supply all ``d * d``
+            components. All ``d * d`` components should be symmetric.
+            Symmetry is not checked. The diagonal is taken from the
+            diagonal of the input; the choice of off-diagonal components
+            retained from non-symmetric data is unspecified.
 
             Direct Function-to-Function interpolation between a blocked
             tensor element with ``symmetry=True`` and an element using a

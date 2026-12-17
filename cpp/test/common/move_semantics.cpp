@@ -33,7 +33,6 @@
 #include <dolfinx/geometry/BoundingBoxTree.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <dolfinx/io/VTKFile.h>
-#include <dolfinx/io/XDMFFile.h>
 #include <dolfinx/la/MatrixCSR.h>
 #include <dolfinx/la/SparsityPattern.h>
 #include <dolfinx/la/Vector.h>
@@ -43,6 +42,10 @@
 #include <dolfinx/mesh/MeshTags.h>
 #include <dolfinx/mesh/Topology.h>
 #include <type_traits>
+
+#ifdef HAS_HDF5
+#include <dolfinx/io/XDMFFile.h>
+#endif
 
 using namespace dolfinx;
 
@@ -135,7 +138,9 @@ static_assert(nothrow_move_c<fem::ElementDofLayout>);
 static_assert(nothrow_move_c<graph::AdjacencyList<std::int32_t>>);
 static_assert(nothrow_move_c<graph::AdjacencyList<std::int64_t>>);
 static_assert(nothrow_move_c<io::VTKFile>);
+#ifdef HAS_HDF5
 static_assert(nothrow_move_c<io::XDMFFile>);
+#endif
 static_assert(nothrow_move_c<la::SparsityPattern>);
 static_assert(nothrow_move_c<mesh::EntityMap>);
 // Explicitly noexcept, see Topology.h.
@@ -153,7 +158,9 @@ static_assert(nothrow_move_a<fem::ElementDofLayout>);
 static_assert(nothrow_move_a<graph::AdjacencyList<std::int32_t>>);
 static_assert(nothrow_move_a<graph::AdjacencyList<std::int64_t>>);
 static_assert(nothrow_move_a<io::VTKFile>);
+#ifdef HAS_HDF5
 static_assert(nothrow_move_a<io::XDMFFile>);
+#endif
 static_assert(nothrow_move_a<la::SparsityPattern>);
 static_assert(nothrow_move_a<mesh::EntityMap>);
 static_assert(nothrow_move_a<mesh::Topology>);

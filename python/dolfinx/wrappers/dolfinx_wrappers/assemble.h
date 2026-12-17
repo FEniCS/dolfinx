@@ -52,7 +52,7 @@ namespace dolfinx_wrappers
 {
 namespace nb = nanobind;
 
-namespace md = MDSPAN_IMPL_STANDARD_NAMESPACE;
+namespace md = dolfinx::md;
 
 /// @brief Call `f` with `entities` viewed as a rank-1 mdspan of cells,
 /// or a rank-2 mdspan of (cell, local entity index) pairs.
