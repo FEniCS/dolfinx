@@ -60,9 +60,11 @@ void insert_matrix_values(
     nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig> rows,
     nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig> cols, int bs)
 {
-  if (bs < 1 or bs > 3)
-    throw std::invalid_argument("Block size not supported in this function.");
-  if (x.size() != rows.size() * cols.size() * bs * bs)
+  if (bs < 1)
+    throw std::invalid_argument("Block size must be positive.");
+  // Bound the product before multiplying to avoid overflow.
+  if ((cols.size() != 0 and rows.size() > x.size() / cols.size() / bs / bs)
+      or x.size() != rows.size() * cols.size() * bs * bs)
   {
     throw std::invalid_argument(
         "x size must equal rows size * cols size * bs * bs.");
@@ -101,8 +103,10 @@ void insert_matrix_values(
     insert(std::integral_constant<int, 1>{});
   else if (bs == 2)
     insert(std::integral_constant<int, 2>{});
-  else
+  else if (bs == 3)
     insert(std::integral_constant<int, 3>{});
+  else
+    insert(bs);
 }
 
 /// Declare linear algebra objects (Vector, MatrixCSR) for a given scalar type

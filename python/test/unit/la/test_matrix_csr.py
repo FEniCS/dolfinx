@@ -338,6 +338,36 @@ def test_set_bc_diagonal_duplicate_rows(dtype):
         assert np.allclose(A.to_scipy(ghosted=True).diagonal(), reference)
 
 
+@pytest.mark.parametrize("block_mode", [BlockMode.compact, BlockMode.expanded])
+def test_insert_large_block(block_mode) -> None:
+    bs = 4
+    comm = MPI.COMM_WORLD
+    im = index_map(comm, 3)
+    sp = sparsity_pattern(comm, [im, im], [bs, bs])
+    sp.insert(1, 2)
+    sp.finalize()
+    A = matrix_csr(sp, block_mode=block_mode, dtype=np.float64)
+    rows = np.array([1], dtype=np.int32)
+    cols = np.array([2], dtype=np.int32)
+    x = np.arange(1, bs**2 + 1, dtype=np.float64)
+
+    A.set_value(2.0)
+    A.set(x, rows, cols, bs)
+    A.add(2 * x, rows, cols, bs)
+
+    expected = np.zeros((3 * bs, 3 * bs))
+    expected[bs : 2 * bs, 2 * bs :] = 3 * x.reshape(bs, bs)
+    np.testing.assert_array_equal(A.to_scipy().toarray(), expected)
+
+
+@pytest.mark.parametrize("op", ["add", "set"])
+def test_insert_block_size_overflow(op) -> None:
+    A = matrix_csr(create_test_sparsity(6, 1), dtype=np.float64)
+    indices = np.zeros(4, dtype=np.int32)
+    with pytest.raises(ValueError, match="x size must equal"):
+        getattr(A, op)(np.empty(0, dtype=np.float64), indices, indices, 2**30)
+
+
 @pytest.mark.parametrize("op", ["add", "set"])
 def test_insert_column_block_out_of_range(op) -> None:
     comm = MPI.COMM_WORLD
