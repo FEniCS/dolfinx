@@ -378,13 +378,11 @@ def test_insert_column_block_out_of_range(op) -> None:
 
     rows = np.array([0], dtype=np.int32)
     values = np.arange(1, 10, dtype=np.float64)
-    # Neither a block that extends past the local columns nor an index
-    # whose scalar offset can overflow may modify the matrix.
-    for col in (1, 1431655766):
-        cols = np.array([col], dtype=np.int32)
-        with pytest.raises(IndexError, match="cols array"):
-            getattr(A, op)(values, rows, cols, 3)
-        assert not np.any(A.data)
+    # Multiplying this index by 3 would wrap to 2 in 32-bit arithmetic.
+    cols = np.array([1431655766], dtype=np.int32)
+    with pytest.raises(IndexError, match="Entry not in sparsity"):
+        getattr(A, op)(values, rows, cols, 3)
+    assert not np.any(A.data)
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64, np.complex64, np.complex128])

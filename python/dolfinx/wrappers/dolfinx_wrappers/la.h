@@ -8,7 +8,6 @@
 
 #include "array.h"
 #include "numpy_dtype.h"
-#include <algorithm>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/Scatterer.h>
@@ -47,7 +46,7 @@ enum class PyInsertMode : std::uint8_t
   insert
 };
 
-/// @brief Insert square data blocks after validating local indices.
+/// @brief Insert square data blocks into the matrix.
 /// @param[in,out] A Matrix to update.
 /// @param[in] x Row-major values to insert.
 /// @param[in] rows Data block row indices.
@@ -73,24 +72,6 @@ void insert_matrix_values(
   const std::span x_span(x.data(), x.size());
   const std::span rows_span(rows.data(), rows.size());
   const std::span cols_span(cols.data(), cols.size());
-  const auto [mat_bs0, mat_bs1] = A.block_size();
-  const std::int64_t max_row = std::int64_t(A.num_all_rows()) * mat_bs0 / bs;
-  const std::shared_ptr<const dolfinx::common::IndexMap> col_map
-      = A.index_map(1);
-  const std::int64_t num_cols
-      = std::int64_t(col_map->size_local()) + col_map->num_ghosts();
-  const std::int64_t max_col = num_cols * mat_bs1 / bs;
-
-  if (std::ranges::any_of(rows_span, [max_row](std::int32_t row)
-                          { return row < 0 or row >= max_row; }))
-  {
-    throw std::out_of_range("Index out of range in rows array.");
-  }
-  if (std::ranges::any_of(cols_span, [max_col](std::int32_t col)
-                          { return col < 0 or col >= max_col; }))
-  {
-    throw std::out_of_range("Index out of range in cols array.");
-  }
 
   auto insert = [&A, x_span, rows_span, cols_span](auto block_size)
   {

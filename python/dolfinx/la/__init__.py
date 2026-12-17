@@ -364,7 +364,12 @@ class MatrixCSR(Generic[Scalar]):
         cols: npt.NDArray[np.int32],
         bs: int = 1,
     ) -> None:
-        """Add a block of values in the matrix."""
+        """Add a block of values in the matrix.
+
+        Every addressed entry must be within the local matrix (including
+        ghosts) and present in its sparsity pattern. Out-of-range indices
+        can cause undefined behavior.
+        """
         self._cpp_object.add(x, rows, cols, bs)  # type: ignore[arg-type]
 
     def set(
@@ -374,7 +379,12 @@ class MatrixCSR(Generic[Scalar]):
         cols: npt.NDArray[np.int32],
         bs: int = 1,
     ) -> None:
-        """Set a block of values in the matrix."""
+        """Set a block of values in the matrix.
+
+        Every addressed entry must be within the local matrix (including
+        ghosts) and present in its sparsity pattern. Out-of-range indices
+        can cause undefined behavior.
+        """
         self._cpp_object.set(x, rows, cols, bs)  # type: ignore[arg-type]
 
     def set_value(self, x: Scalar) -> None:
