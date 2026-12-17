@@ -29,6 +29,7 @@
 #include <mpi.h>
 #include <numeric>
 #include <span>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -688,6 +689,23 @@ TEST_CASE("Linear Algebra CSR Matrix", "[la_matrix]")
   CHECK_NOTHROW(test_sparsity_pattern_empty_columns());
   CHECK_NOTHROW(test_sparsity_pattern_duplicate_blocks());
   CHECK_NOTHROW(test_stacked_sparsity_pattern_blocks());
+}
+
+TEST_CASE("Reject incompatible CSR insertion block sizes", "[la_matrix]")
+{
+  auto map = std::make_shared<common::IndexMap>(MPI_COMM_WORLD, 1);
+  la::SparsityPattern pattern(MPI_COMM_WORLD, {map, map}, {2, 3});
+  pattern.insert(0, 0);
+  pattern.finalize();
+  la::MatrixCSR<double> A(pattern);
+
+  const std::array<std::int32_t, 1> rows{1}, cols{0};
+  const std::array<double, 3> values{1, 2, 3};
+  CHECK_THROWS_AS((A.mat_add_values<1, 3>()), std::invalid_argument);
+  CHECK_THROWS_AS((A.mat_set_values<1, 3>()), std::invalid_argument);
+  CHECK_THROWS_AS((A.add<1, 3>(values, rows, cols)), std::invalid_argument);
+  CHECK_THROWS_AS((A.set<1, 3>(values, rows, cols)), std::invalid_argument);
+  CHECK(std::ranges::all_of(A.values(), [](double v) { return v == 0; }));
 }
 
 TEST_CASE("Set diagonal on shared rows", "[la_matrix_set_diagonal_shared]")

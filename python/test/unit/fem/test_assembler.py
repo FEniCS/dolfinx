@@ -165,6 +165,29 @@ def test_basic_assembly(mode, dtype) -> None:
     assert 4 * normA == pytest.approx(A.squared_norm())
 
 
+@pytest.mark.parametrize("block_mode", [la.BlockMode.compact, la.BlockMode.expanded])
+def test_assemble_subspace_into_parent_matrix(block_mode) -> None:
+    domain = create_unit_square(MPI.COMM_WORLD, 4, 3)
+    V = functionspace(domain, ("Lagrange", 1, (2,)))
+    V0 = V.sub(0)
+    assert V0.dofmap.bs == 1 and V0.dofmap.index_map_bs == 2
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    u0, v0 = ufl.TrialFunction(V0), ufl.TestFunction(V0)
+    pattern = form(inner(u, v) * dx, dtype=np.float64)
+
+    forms = [
+        (inner(ufl.grad(u0), v) * dx, inner(ufl.grad(u[0]), v) * dx),
+        (inner(u, ufl.grad(v0)) * dx, inner(u, ufl.grad(v[0])) * dx),
+    ]
+    for subspace_form, parent_form in forms:
+        A = fem.create_matrix(pattern, block_mode=block_mode)
+        assemble_matrix(A, form(subspace_form, dtype=np.float64))
+        B = assemble_matrix(form(parent_form, dtype=np.float64), block_mode=block_mode)
+        A.scatter_reverse()
+        B.scatter_reverse()
+        np.testing.assert_allclose(A.to_dense(), B.to_dense(), atol=1e-13)
+
+
 def nest_matrix_norm(A):
     """Return norm of a MatNest matrix."""
     assert A.getType() == "nest"

@@ -338,6 +338,25 @@ def test_set_bc_diagonal_duplicate_rows(dtype):
         assert np.allclose(A.to_scipy(ghosted=True).diagonal(), reference)
 
 
+@pytest.mark.parametrize("op", ["add", "set"])
+def test_insert_column_block_out_of_range(op) -> None:
+    comm = MPI.COMM_WORLD
+    sp = sparsity_pattern(comm, [index_map(comm, 3), index_map(comm, 5)], [1, 1])
+    sp.insert(np.arange(3, dtype=np.int32), np.arange(2, 5, dtype=np.int32))
+    sp.finalize()
+    A = matrix_csr(sp, dtype=np.float64)
+
+    rows = np.array([0], dtype=np.int32)
+    values = np.arange(1, 10, dtype=np.float64)
+    # Neither a block that extends past the local columns nor an index
+    # whose scalar offset can overflow may modify the matrix.
+    for col in (1, 1431655766):
+        cols = np.array([col], dtype=np.int32)
+        with pytest.raises(IndexError, match="cols array"):
+            getattr(A, op)(values, rows, cols, 3)
+        assert not np.any(A.data)
+
+
 @pytest.mark.parametrize("dtype", [np.float32, np.float64, np.complex64, np.complex128])
 def test_bad_entry(dtype) -> None:
     sp = create_test_sparsity(6, 1)

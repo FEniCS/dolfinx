@@ -8,6 +8,7 @@
 
 #include "array.h"
 #include "numpy_dtype.h"
+#include <algorithm>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/Scatterer.h>
@@ -16,6 +17,7 @@
 #include <dolfinx/la/matmul.h>
 #include <dolfinx/la/mattrans.h>
 #include <dolfinx/la/utils.h>
+#include <memory>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/array.h>
@@ -23,6 +25,7 @@
 #include <nanobind/stl/shared_ptr.h>
 #include <nanobind/stl/string_view.h>
 #include <nanobind/stl/vector.h>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -42,6 +45,64 @@ enum class PyInsertMode : std::uint8_t
   add,
   insert
 };
+
+/// @brief Insert square data blocks after validating local indices.
+/// @param[in,out] A Matrix to update.
+/// @param[in] x Row-major values to insert.
+/// @param[in] rows Data block row indices.
+/// @param[in] cols Data block column indices.
+/// @param[in] bs Data block size.
+template <bool Add, typename T>
+void insert_matrix_values(
+    dolfinx::la::MatrixCSR<T>& A,
+    nb::ndarray<const T, nb::ndim<1>, nb::c_contig> x,
+    nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig> rows,
+    nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig> cols, int bs)
+{
+  if (bs < 1 or bs > 3)
+    throw std::invalid_argument("Block size not supported in this function.");
+  if (x.size() != rows.size() * cols.size() * bs * bs)
+  {
+    throw std::invalid_argument(
+        "x size must equal rows size * cols size * bs * bs.");
+  }
+
+  const std::span x_span(x.data(), x.size());
+  const std::span rows_span(rows.data(), rows.size());
+  const std::span cols_span(cols.data(), cols.size());
+  const auto [mat_bs0, mat_bs1] = A.block_size();
+  const std::int64_t max_row = std::int64_t(A.num_all_rows()) * mat_bs0 / bs;
+  const std::shared_ptr<const dolfinx::common::IndexMap> col_map
+      = A.index_map(1);
+  const std::int64_t num_cols
+      = std::int64_t(col_map->size_local()) + col_map->num_ghosts();
+  const std::int64_t max_col = num_cols * mat_bs1 / bs;
+
+  if (std::ranges::any_of(rows_span, [max_row](std::int32_t row)
+                          { return row < 0 or row >= max_row; }))
+  {
+    throw std::out_of_range("Index out of range in rows array.");
+  }
+  if (std::ranges::any_of(cols_span, [max_col](std::int32_t col)
+                          { return col < 0 or col >= max_col; }))
+  {
+    throw std::out_of_range("Index out of range in cols array.");
+  }
+
+  auto insert = [&A, x_span, rows_span, cols_span]<int BS>()
+  {
+    if constexpr (Add)
+      A.template add<BS, BS>(x_span, rows_span, cols_span);
+    else
+      A.template set<BS, BS>(x_span, rows_span, cols_span);
+  };
+  if (bs == 1)
+    insert.template operator()<1>();
+  else if (bs == 2)
+    insert.template operator()<2>();
+  else
+    insert.template operator()<3>();
+}
 
 /// Declare linear algebra objects (Vector, MatrixCSR) for a given scalar type
 /// @param m The nanobind module
@@ -106,97 +167,10 @@ void declare_la_objects(nanobind::module_& m, std::string_view type)
       .def_prop_ro("bs", &dolfinx::la::MatrixCSR<T>::block_size)
       .def("squared_norm", &dolfinx::la::MatrixCSR<T>::squared_norm)
       .def("index_map", &dolfinx::la::MatrixCSR<T>::index_map, nb::arg("dim"))
-      .def(
-          "add",
-          [](dolfinx::la::MatrixCSR<T>& self,
-             nb::ndarray<const T, nb::ndim<1>, nb::c_contig> x,
-             nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig> rows,
-             nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig> cols,
-             int bs)
-          {
-            if (x.size() != rows.size() * cols.size() * bs * bs)
-            {
-              throw std::invalid_argument(
-                  "x size must equal rows size * cols size * bs * bs.");
-            }
-
-            const std::int32_t num_rows = self.num_all_rows();
-            const int mat_bs0 = self.block_size()[0];
-            const std::int32_t max_row
-                = (mat_bs0 == bs) ? num_rows
-                                  : ((mat_bs0 == 1) ? (num_rows / bs)
-                                                    : (num_rows * mat_bs0));
-            for (std::size_t i = 0; i < rows.size(); ++i)
-            {
-              if (rows.data()[i] < 0 or rows.data()[i] >= max_row)
-                throw std::out_of_range("Index out of range in rows array.");
-            }
-            for (std::size_t i = 0; i < cols.size(); ++i)
-            {
-              if (cols.data()[i] < 0)
-                throw std::out_of_range("Index out of range in cols array.");
-            }
-            std::span x_span = std::span(x.data(), x.size());
-            std::span rows_span = std::span(rows.data(), rows.size());
-            std::span cols_span = std::span(cols.data(), cols.size());
-            if (bs == 1)
-              self.template add<1, 1>(x_span, rows_span, cols_span);
-            else if (bs == 2)
-              self.template add<2, 2>(x_span, rows_span, cols_span);
-            else if (bs == 3)
-              self.template add<3, 3>(x_span, rows_span, cols_span);
-            else
-            {
-              throw std::invalid_argument(
-                  "Block size not supported in this function.");
-            }
-          },
-          nb::arg("x"), nb::arg("rows"), nb::arg("cols"), nb::arg("bs"))
-      .def(
-          "set",
-          [](dolfinx::la::MatrixCSR<T>& self,
-             nb::ndarray<const T, nb::ndim<1>, nb::c_contig> x,
-             nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig> rows,
-             nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig> cols,
-             int bs)
-          {
-            if (x.size() != rows.size() * cols.size() * bs * bs)
-            {
-              throw std::invalid_argument(
-                  "x size must equal rows size * cols size * bs * bs.");
-            }
-            const std::int32_t num_rows = self.num_all_rows();
-            const int mat_bs0 = self.block_size()[0];
-            const std::int32_t max_row
-                = (mat_bs0 == bs) ? num_rows
-                                  : ((mat_bs0 == 1) ? (num_rows / bs)
-                                                    : (num_rows * mat_bs0));
-            for (std::size_t i = 0; i < rows.size(); ++i)
-            {
-              if (rows.data()[i] < 0 or rows.data()[i] >= max_row)
-                throw std::out_of_range("Index out of range in rows array.");
-            }
-            for (std::size_t i = 0; i < cols.size(); ++i)
-            {
-              if (cols.data()[i] < 0)
-                throw std::out_of_range("Index out of range in cols array.");
-            }
-            std::span x_span = std::span(x.data(), x.size());
-            std::span rows_span = std::span(rows.data(), rows.size());
-            std::span cols_span = std::span(cols.data(), cols.size());
-            if (bs == 1)
-              self.template set<1, 1>(x_span, rows_span, cols_span);
-            else if (bs == 2)
-              self.template set<2, 2>(x_span, rows_span, cols_span);
-            else if (bs == 3)
-              self.template set<3, 3>(x_span, rows_span, cols_span);
-            else
-            {
-              throw std::invalid_argument(
-                  "Block size not supported in this function.");
-            }
-          },
-          nb::arg("x"), nb::arg("rows"), nb::arg("cols"), nb::arg("bs"))
+      .def("add", &insert_matrix_values<true, T>, nb::arg("x"), nb::arg("rows"),
+           nb::arg("cols"), nb::arg("bs"))
+      .def("set", &insert_matrix_values<false, T>, nb::arg("x"),
+           nb::arg("rows"), nb::arg("cols"), nb::arg("bs"))
       .def("scatter_reverse", &dolfinx::la::MatrixCSR<T>::scatter_rev)
       .def("mult", &dolfinx::la::MatrixCSR<T>::mult, nb::arg("x"), nb::arg("y"))
       .def(

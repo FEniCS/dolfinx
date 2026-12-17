@@ -128,12 +128,7 @@ public:
   template <int BS0 = 1, int BS1 = 1>
   auto mat_set_values()
   {
-    if ((BS0 != _bs[0] and BS0 > 1 and _bs[0] > 1)
-        or (BS1 != _bs[1] and BS1 > 1 and _bs[1] > 1))
-    {
-      throw std::invalid_argument(
-          "Cannot insert blocks of different size than matrix block size");
-    }
+    check_insertion_block_size<BS0, BS1>();
 
     return [this](const common::LocalIndexRange auto& rows,
                   const common::LocalIndexRange auto& cols,
@@ -174,12 +169,7 @@ public:
   template <int BS0 = 1, int BS1 = 1>
   auto mat_add_values()
   {
-    if ((BS0 != _bs[0] and BS0 > 1 and _bs[0] > 1)
-        or (BS1 != _bs[1] and BS1 > 1 and _bs[1] > 1))
-    {
-      throw std::invalid_argument(
-          "Cannot insert blocks of different size than matrix block size");
-    }
+    check_insertion_block_size<BS0, BS1>();
 
     return [this](const common::LocalIndexRange auto& rows,
                   const common::LocalIndexRange auto& cols,
@@ -714,6 +704,19 @@ private:
     }
   }
 
+  template <int BS0, int BS1>
+  void check_insertion_block_size() const
+  {
+    if constexpr (BS0 != 1 or BS1 != 1)
+    {
+      if (_bs != std::array{1, 1} and _bs != std::array{BS0, BS1})
+      {
+        throw std::invalid_argument(
+            "Cannot insert blocks of different size than matrix block size");
+      }
+    }
+  }
+
   // Combine x into the matrix entries by op(entry, value), dispatching
   // on the matrix and data block sizes. Implements set() and add().
   template <int BS0, int BS1, typename OP>
@@ -733,7 +736,7 @@ private:
     else
     {
       // Non-blocked data in a blocked matrix
-      assert(BS0 == 1 and BS1 == 1);
+      check_insertion_block_size<BS0, BS1>();
       impl::insert_nonblocked_csr(_data, _cols, _row_ptr, x, rows, cols, op,
                                   _bs[0], _bs[1]);
     }

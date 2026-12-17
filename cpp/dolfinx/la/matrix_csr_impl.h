@@ -205,7 +205,7 @@ void insert_blocked_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
       std::size_t row_end = row_ptr[row + i + 1];
       for (std::size_t c = 0; c < nc; ++c)
       {
-        const std::int32_t col = xcols[c] * BS1;
+        const std::int64_t col = std::int64_t(xcols[c]) * BS1;
         std::size_t d = csr_position(cols, row_begin, row_end, col);
         if (d == row_end)
           throw std::out_of_range("Entry not in sparsity");
