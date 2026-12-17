@@ -219,7 +219,10 @@ void declare_discrete_operators(nanobind::module_& m)
 
         // Build operator
         dolfinx::la::MatrixCSR<T> A(sp);
-        dolfinx::fem::discrete_curl<U, T>(V0, V1, A.mat_set_values());
+        dolfinx::fem::discrete_curl<U, T>(
+            V0, V1,
+            A.mat_set_values(std::integral_constant<int, 1>{},
+                             std::integral_constant<int, 1>{}));
         return A;
       },
       nb::arg("V0"), nb::arg("V1"));
@@ -236,7 +239,9 @@ void declare_discrete_operators(nanobind::module_& m)
         dolfinx::la::MatrixCSR<T> A(sp);
         dolfinx::fem::discrete_gradient<T, U>(
             *V0.mesh()->topology_mutable(), {*V0.element(), *V0.dofmap()},
-            {*V1.element(), *V1.dofmap()}, A.mat_set_values());
+            {*V1.element(), *V1.dofmap()},
+            A.mat_set_values(std::integral_constant<int, 1>{},
+                             std::integral_constant<int, 1>{}));
         return A;
       },
       nb::arg("V0"), nb::arg("V1"));
