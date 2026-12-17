@@ -372,15 +372,15 @@ def import_surface(R: float, length: float, *, pinched: bool) -> tuple[gmshio.Me
 # +
 def regge_interpolator(surface: mesh.Mesh, J, T):
     """Construct the Regge membrane strain interpolant."""
-    regge = basix.create_element(basix.ElementFamily.Regge, surface.basix_cell(), 1)
-    vertices = basix.cell.geometry(surface.basix_cell())
+    cell = surface.basix_cell()
+    regge = basix.create_element(basix.ElementFamily.Regge, cell, 1)
+    vertices = basix.cell.geometry(cell)
     symmetric_tensors = np.array([[[1, 0], [0, 0]], [[0, 1], [1, 0]], [[0, 0], [0, 1]]])
-    reference_coordinates = element(
-        "DG", surface.basix_cell(), 1, shape=(2,), dtype=default_real_type
-    )
+    reference_coordinates = element("DG", cell, 1, shape=(2,), dtype=default_real_type)
     V_reference = fem.functionspace(surface, reference_coordinates)
     xi = fem.Function(V_reference, dtype=PETSc.ScalarType)
     # Store the reference coordinates at each cell's DG1 nodes.
+    # FFCx cannot compile UFL's CellCoordinate in this form.
     assert reference_coordinates.basix_element is not None
     xi.x.array.reshape(-1, 2)[V_reference.dofmap.list] = reference_coordinates.basix_element.points
     quadratic_powers = ((0, 0), (0, 1), (1, 1))
@@ -485,68 +485,67 @@ def solve_shell(
     J = ufl.Jacobian(surface)
     n_cell = ufl.CellNormal(surface)
     radial = ufl.as_vector((X[0], 0, X[2]))
-    n_surface = ufl.conditional(ufl.gt(ufl.real(ufl.dot(n_cell, radial)), 0), n_cell, -n_cell)
-    t1 = ufl.cross(axis, n_surface)
+    n = ufl.conditional(ufl.gt(ufl.real(ufl.dot(n_cell, radial)), 0), n_cell, -n_cell)
+    t1 = ufl.cross(axis, n)
     t1 = t1 / ufl.sqrt(ufl.dot(t1, t1))
-    t2 = ufl.cross(n_surface, t1)
+    t2 = ufl.cross(n, t1)
     T = ufl.as_tensor((t1, t2)).T
 
-    p2 = element("Lagrange", surface.basix_cell(), 2, dtype=default_real_type)
-    bubble = element("Bubble", surface.basix_cell(), 3, dtype=default_real_type)
+    cell = surface.basix_cell()
+    p2 = element("Lagrange", cell, 2, dtype=default_real_type)
+    bubble = element("Bubble", cell, 3, dtype=default_real_type)
     U = blocked_element(enriched_element([p2, bubble]), shape=(3,))
-    surface_rotation_element = element(
-        "Lagrange", surface.basix_cell(), 2, shape=(3,), dtype=default_real_type
-    )
-    W_surface = fem.functionspace(surface, mixed_element([U, surface_rotation_element]))
-    dx_surface = ufl.Measure("dx", domain=surface, metadata={"quadrature_degree": 6})
-    dx_surface_reduced = ufl.Measure("dx", domain=surface, metadata={"quadrature_degree": 2})
+    rotation_element = element("Lagrange", cell, 2, shape=(3,), dtype=default_real_type)
+    W = fem.functionspace(surface, mixed_element([U, rotation_element]))
+    dx = ufl.Measure("dx", domain=surface, metadata={"quadrature_degree": 6})
+    dx_reduced = ufl.Measure("dx", domain=surface, metadata={"quadrature_degree": 2})
     cell_map = surface.topology.index_map(2)
     assert cell_map is not None
-    surface_cells = np.arange(cell_map.size_local + cell_map.num_ghosts, dtype=np.int32)
+    local_cells = np.arange(cell_map.size_local + cell_map.num_ghosts, dtype=np.int32)
     H = fem.functionspace(surface, ("DG", 0))
-    h_surface = fem.Function(H, dtype=PETSc.ScalarType)
-    h_surface.x.array[H.dofmap.list[:, 0]] = surface.h(2, surface_cells)
-    alpha_surface = ufl.min_value(1.0, (thickness / ufl.real(h_surface)) ** 2)
+    h = fem.Function(H, dtype=PETSc.ScalarType)
+    h.x.array[H.dofmap.list[:, 0]] = surface.h(2, local_cells)
+    alpha = ufl.min_value(1.0, (thickness / ufl.real(h)) ** 2)
 
-    def surface_strains(u, theta):
+    def strains(u, theta):
         """Return the shell and drilling strains."""
-        eta = ufl.cross(theta, n_surface)
+        eta = ufl.cross(theta, n)
         gradient = ufl.grad(u)
         e = ufl.sym(T.T * gradient * T)
-        k = ufl.sym(T.T * (ufl.grad(eta) + gradient.T * ufl.grad(n_surface)) * T)
-        gamma = T.T * (eta + gradient.T * n_surface)
-        drilling = ufl.dot(theta, n_surface) - ufl.dot(ufl.curl(u), n_surface) / 2
+        k = ufl.sym(T.T * (ufl.grad(eta) + gradient.T * ufl.grad(n)) * T)
+        gamma = T.T * (eta + gradient.T * n)
+        drilling = ufl.dot(theta, n) - ufl.dot(ufl.curl(u), n) / 2
         return e, k, gamma, drilling
 
     def stress(e):
         """Apply the isotropic plane-stress constitutive tensor."""
         return 2 * mu * e + lambda_ps * ufl.tr(e) * ufl.Identity(2)
 
-    def surface_stiffness(u, theta, v, psi, *, psri=True):
+    def stiffness(u, theta, v, psi, *, psri=True):
         """Return the shell stiffness with optional PSRI."""
-        e, k, gamma, drilling = surface_strains(u, theta)
-        ev, kv, gammav, drillingv = surface_strains(v, psi)
+        e, k, gamma, drilling = strains(u, theta)
+        ev, kv, gammav, drillingv = strains(v, psi)
         membrane_shear = thickness * ufl.inner(
             stress(e), ev
         ) + shear_correction * mu * thickness * ufl.inner(gamma, gammav)
         bending = thickness**3 / 12 * ufl.inner(stress(k), kv)
-        stabilisation = young * thickness**3 / h_surface**2 * ufl.inner(drilling, drillingv)
+        stabilisation = young * thickness**3 / h**2 * ufl.inner(drilling, drillingv)
         if not psri:
-            return (bending + stabilisation + membrane_shear) * dx_surface
-        return (bending + stabilisation + alpha_surface * membrane_shear) * dx_surface + (
-            1 - alpha_surface
-        ) * membrane_shear * dx_surface_reduced
+            return (bending + stabilisation + membrane_shear) * dx
+        return (bending + stabilisation + alpha * membrane_shear) * dx + (
+            1 - alpha
+        ) * membrane_shear * dx_reduced
 
-    surface_area = integral(1 * dx_surface)
-    assert abs(surface_area / cad_area - 1) < 0.005
+    area = integral(1 * dx)
+    assert abs(area / cad_area - 1) < 0.005
     if not pinched:
-        gaussian_curvature = ufl.real(ufl.det(T.T * ufl.grad(n_surface) * T))
-        positive_curvature = integral(ufl.max_value(gaussian_curvature, 0) * dx_surface)
-        negative_curvature = integral(-ufl.min_value(gaussian_curvature, 0) * dx_surface)
+        gaussian_curvature = ufl.real(ufl.det(T.T * ufl.grad(n) * T))
+        positive_curvature = integral(ufl.max_value(gaussian_curvature, 0) * dx)
+        negative_curvature = integral(-ufl.min_value(gaussian_curvature, 0) * dx)
         assert positive_curvature > 0 and negative_curvature > 0
-    rigid_surface = surface_strains(ufl.cross(omega, X), omega)
-    surface_rigid_norm = integral(sum(ufl.inner(e, e) for e in rigid_surface) * dx_surface)
-    assert surface_rigid_norm < surface_area * 1000 * eps**2
+    rigid_strains = strains(ufl.cross(omega, X), omega)
+    rigid_norm = integral(sum(ufl.inner(e, e) for e in rigid_strains) * dx)
+    assert rigid_norm < area * 1000 * eps**2
 
     vertex_tags = data.ridge_tags
     dP = ufl.Measure("dP", domain=surface, subdomain_data=vertex_tags)
@@ -556,7 +555,7 @@ def solve_shell(
     def load(v):
         if pinched:
             return load_magnitude * (-ufl.conj(v[2]) * dP(1) + ufl.conj(v[2]) * dP(2))
-        return ufl.inner(-load_magnitude * n_surface, v) * dx_surface
+        return ufl.inner(-load_magnitude * n, v) * dx
 
     def displacement_conditions(space):
         if vertex_tags is not None:
@@ -567,11 +566,11 @@ def solve_shell(
             ]
         return [zero_condition(space, 1, support)]
 
-    u_s, theta = ufl.TrialFunctions(W_surface)
-    v_s, psi = ufl.TestFunctions(W_surface)
-    bcs_surface = displacement_conditions(W_surface.sub(0))
+    u, theta = ufl.TrialFunctions(W)
+    v, psi = ufl.TestFunctions(W)
+    bcs = displacement_conditions(W.sub(0))
     if not pinched:
-        bcs_surface.append(zero_condition(W_surface.sub(1), 1, support))
+        bcs.append(zero_condition(W.sub(1), 1, support))
     options = {"ksp_type": "preonly", "pc_type": "lu", "ksp_error_if_not_converged": True}
     if PETSc.Sys().hasExternalPackage("mumps") and PETSc.IntType == np.int32:
         options["pc_factor_mat_solver_type"] = "mumps"
@@ -582,7 +581,7 @@ def solve_shell(
             options["pc_factor_mat_solver_type"] = "superlu_dist"
         else:
             raise RuntimeError("Parallel shell demo requires MUMPS or SuperLU_DIST.")
-    rhs = load(v_s)
+    rhs = load(v)
 
     def solve(a, L, bcs, prefix: str) -> fem.Function:
         """Solve a linear problem with a direct solver."""
@@ -591,36 +590,32 @@ def solve_shell(
         assert isinstance(solution, fem.Function)
         return solution
 
-    surface_solution = solve(
-        surface_stiffness(u_s, theta, v_s, psi), rhs, bcs_surface, "demo_shell_surface_"
-    )
-    u_surface, theta_surface = ufl.split(surface_solution)
-    surface_energy_twice = integral(
-        surface_stiffness(u_surface, theta_surface, u_surface, theta_surface)
-    )
-    surface_work = integral(load(u_surface))
-    assert np.isfinite(surface_energy_twice) and surface_energy_twice > 0
-    surface_balance = abs(surface_energy_twice - surface_work) / surface_energy_twice
+    solution = solve(stiffness(u, theta, v, psi), rhs, bcs, "demo_shell_surface_")
+    uh, theta_h = ufl.split(solution)
+    energy_twice = integral(stiffness(uh, theta_h, uh, theta_h))
+    work = integral(load(uh))
+    assert np.isfinite(energy_twice) and energy_twice > 0
+    balance = abs(energy_twice - work) / energy_twice
     if double_precision:
-        assert surface_balance < 1e-6
+        assert balance < 1e-6
     if comm.rank == 0 and not pinched:
-        print(f"Gmsh shell elastic energy: {surface_energy_twice / 2:.6e}")
-        print(f"Gmsh relative work balance error: {surface_balance:.3e}")
-        print(f"Gmsh surface area / CAD area: {surface_area / cad_area:.6f}")
+        print(f"Gmsh shell elastic energy: {energy_twice / 2:.6e}")
+        print(f"Gmsh relative work balance error: {balance:.3e}")
+        print(f"Gmsh surface area / CAD area: {area / cad_area:.6f}")
 
-    W_surface_tdnns = fem.functionspace(
+    W_tdnns = fem.functionspace(
         surface,
         mixed_element(
             [
-                element("HHJ", surface.basix_cell(), 1, dtype=default_real_type),
-                element("N2E", surface.basix_cell(), 1, dtype=default_real_type),
-                element("Lagrange", surface.basix_cell(), 2, shape=(3,), dtype=default_real_type),
+                element("HHJ", cell, 1, dtype=default_real_type),
+                element("N2E", cell, 1, dtype=default_real_type),
+                element("Lagrange", cell, 2, shape=(3,), dtype=default_real_type),
             ]
         ),
     )
     co_normal = ufl.FacetNormal(surface)
-    dS_surface = ufl.Measure("dS", domain=surface, metadata={"quadrature_degree": 6})
-    ds_surface = ufl.Measure("ds", domain=surface, metadata={"quadrature_degree": 6})
+    dS = ufl.Measure("dS", domain=surface, metadata={"quadrature_degree": 6})
+    ds = ufl.Measure("ds", domain=surface, metadata={"quadrature_degree": 6})
 
     def compliance(moment):
         """Apply the inverse of the bending constitutive tensor."""
@@ -630,65 +625,59 @@ def solve_shell(
 
     def bending_pairing(moment, w, shear):
         """Pair the distributional curvature with a test moment."""
-        eta = shear - ufl.grad(w).T * n_surface
-        curvature = ufl.grad(eta) + ufl.grad(w).T * ufl.grad(n_surface)
+        eta = shear - ufl.grad(w).T * n
+        curvature = ufl.grad(eta) + ufl.grad(w).T * ufl.grad(n)
         eta_m = ufl.dot(eta, co_normal)
         moment_mm = ufl.dot(ufl.dot(moment, co_normal), co_normal)
         # The jump uses each cell's own outward co-normal. The
         # normal-normal moment is continuous.
         return (
-            ufl.inner(curvature, moment) * dx_surface
-            - ufl.inner(ufl.jump(eta, co_normal), moment_mm("+")) * dS_surface
-            - ufl.inner(eta_m, moment_mm) * ds_surface
+            ufl.inner(curvature, moment) * dx
+            - ufl.inner(ufl.jump(eta, co_normal), moment_mm("+")) * dS
+            - ufl.inner(eta_m, moment_mm) * ds
         )
 
     regge_membrane = regge_interpolator(surface, J, T)
     rigid_membrane = regge_membrane(ufl.cross(omega, X))
-    assert integral(ufl.inner(rigid_membrane, rigid_membrane) * dx_surface) < (
-        surface_area * 1000 * eps**2
-    )
+    assert integral(ufl.inner(rigid_membrane, rigid_membrane) * dx) < (area * 1000 * eps**2)
 
-    sigma_s, gamma_s, u_s_tdnns = ufl.TrialFunctions(W_surface_tdnns)
-    tau_s, delta_s, v_s_tdnns = ufl.TestFunctions(W_surface_tdnns)
-    membrane_only = thickness * ufl.inner(
-        stress(regge_membrane(u_s_tdnns)), regge_membrane(v_s_tdnns)
-    )
+    sigma, gamma, u_tdnns = ufl.TrialFunctions(W_tdnns)
+    tau, delta, v_tdnns = ufl.TestFunctions(W_tdnns)
+    membrane_only = thickness * ufl.inner(stress(regge_membrane(u_tdnns)), regge_membrane(v_tdnns))
     # The adjoint exchanges the trial and test functions, giving the
     # moment pairing in the equilibrium equation.
-    b = bending_pairing(tau_s, u_s_tdnns, gamma_s)
-    a_surface_tdnns = (
-        -ufl.inner(compliance(T.T * sigma_s * T), T.T * tau_s * T) * dx_surface
+    b = bending_pairing(tau, u_tdnns, gamma)
+    a_tdnns = (
+        -ufl.inner(compliance(T.T * sigma * T), T.T * tau * T) * dx
         + b
         + ufl.adjoint(b)
-        + shear_correction * mu * thickness * ufl.inner(gamma_s, delta_s) * dx_surface
-        + membrane_only * dx_surface
+        + shear_correction * mu * thickness * ufl.inner(gamma, delta) * dx
+        + membrane_only * dx
     )
 
-    bcs_surface_tdnns = displacement_conditions(W_surface_tdnns.sub(2))
+    bcs_tdnns = displacement_conditions(W_tdnns.sub(2))
     if pinched:
         free_edges = support
     else:
         free_edges = np.concatenate((facet_tags.find(3), facet_tags.find(4)))
-        bcs_surface_tdnns.append(zero_condition(W_surface_tdnns.sub(1), 1, support))
-    bcs_surface_tdnns.append(zero_condition(W_surface_tdnns.sub(0), 1, free_edges))
+        bcs_tdnns.append(zero_condition(W_tdnns.sub(1), 1, support))
+    bcs_tdnns.append(zero_condition(W_tdnns.sub(0), 1, free_edges))
 
-    surface_tdnns_solution = solve(
-        a_surface_tdnns, load(v_s_tdnns), bcs_surface_tdnns, "demo_shell_surface_tdnns_"
-    )
-    u_surface_tdnns = ufl.split(surface_tdnns_solution)[2]
+    solution_tdnns = solve(a_tdnns, load(v_tdnns), bcs_tdnns, "demo_shell_surface_tdnns_")
+    uh_tdnns = ufl.split(solution_tdnns)[2]
     if pinched:
         solution_full = solve(
-            surface_stiffness(u_s, theta, v_s, psi, psri=False),
+            stiffness(u, theta, v, psi, psri=False),
             rhs,
-            bcs_surface,
+            bcs,
             "demo_shell_surface_full_",
         )
-        u_surface_full, _ = ufl.split(solution_full)
+        uh_full, _ = ufl.split(solution_full)
         ref = 1.8248e-5
         for name, displacement in (
-            ("Naghdi (PSRI)", u_surface),
-            ("TDNNS", u_surface_tdnns),
-            ("Naghdi (full integration)", u_surface_full),
+            ("Naghdi (PSRI)", uh),
+            ("TDNNS", uh_tdnns),
+            ("Naghdi (full integration)", uh_full),
         ):
             inward = np.array(
                 [integral(-displacement[2] * dP(1)), integral(displacement[2] * dP(2))]
@@ -701,16 +690,16 @@ def solve_shell(
                     f"{inward[0]:.6e}, {inward[1]:.6e} (reference {ref:.6e})"
                 )
     else:
-        work_surface_tdnns = integral(load(u_surface_tdnns))
-        relative_difference = abs(work_surface_tdnns - surface_work) / abs(surface_work)
+        work_tdnns = integral(load(uh_tdnns))
+        relative_difference = abs(work_tdnns - work) / abs(work)
         if double_precision:
             assert relative_difference < 5e-2
         if comm.rank == 0:
-            print(f"Gmsh TDNNS external work: {work_surface_tdnns:.6e}")
+            print(f"Gmsh TDNNS external work: {work_tdnns:.6e}")
             print(f"Gmsh TDNNS relative difference from Naghdi: {relative_difference:.3e}")
 
-    PETSc.garbage_cleanup(comm)
-    return surface_solution.sub(0)
+    PETSc.garbage_cleanup(comm)  # type: ignore[bad-argument-type]
+    return solution.sub(0)
 
 
 # -

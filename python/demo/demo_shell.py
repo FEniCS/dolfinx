@@ -157,10 +157,8 @@ else:
     cells = np.empty((0, 3), dtype=np.int64)
     coordinates = np.empty((0, 2), dtype=default_real_type)
 
-coordinate_element = element("Lagrange", "triangle", 1, shape=(2,), dtype=default_real_type)
-wrapped = mesh.create_mesh(
-    comm, cells, coordinate_element, coordinates, ghost_mode=mesh.GhostMode.shared_facet
-)
+domain = ufl.Mesh(element("Lagrange", "triangle", 1, shape=(2,), dtype=default_real_type))
+wrapped = mesh.create_mesh(comm, cells, domain, coordinates, ghost_mode=mesh.GhostMode.shared_facet)
 cmap = fem.coordinate_element(
     mesh.CellType.triangle, 1, dtype=default_real_type, discontinuous=True
 )
@@ -465,7 +463,7 @@ bcs_tdnns = diaphragm_conditions(W_tdnns.sub(2))
 bcs_tdnns.append(zero_condition(W_tdnns.sub(0), 1, ends))
 solution_tdnns = solve(a_tdnns, pinch_load(v_t), bcs_tdnns, "demo_shell_tdnns_")
 u_mixed = ufl.split(solution_tdnns)[2]
-PETSc.garbage_cleanup(comm)
+PETSc.garbage_cleanup(comm)  # type: ignore[bad-argument-type]
 # -
 
 # ## Benchmark deflection
