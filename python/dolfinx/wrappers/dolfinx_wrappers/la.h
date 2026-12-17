@@ -8,6 +8,7 @@
 
 #include "array.h"
 #include "numpy_dtype.h"
+#include <boost/multiprecision/cpp_int.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
@@ -61,24 +62,18 @@ void insert_matrix_values(
 {
   if (bs < 1)
     throw std::invalid_argument("Block size must be positive.");
-  const std::size_t num_values = x.size();
-  const std::size_t num_row_blocks = rows.size();
-  const std::size_t num_col_blocks = cols.size();
-
-  // Bound the block count before multiplying to avoid overflow.
-  const std::size_t max_blocks = num_values / bs / bs;
-  const bool too_many_blocks
-      = num_col_blocks != 0 and num_row_blocks > max_blocks / num_col_blocks;
-  if (too_many_blocks
-      or num_values != num_row_blocks * num_col_blocks * bs * bs)
+  // Widen the product so invalid sizes cannot wrap.
+  using boost::multiprecision::uint256_t;
+  const std::uint64_t block_area = std::uint64_t(bs) * bs;
+  if (uint256_t(rows.size()) * cols.size() * block_area != x.size())
   {
     throw std::invalid_argument(
         "x size must equal rows size * cols size * bs * bs.");
   }
 
-  const std::span x_span(x.data(), num_values);
-  const std::span rows_span(rows.data(), num_row_blocks);
-  const std::span cols_span(cols.data(), num_col_blocks);
+  const std::span x_span(x.data(), x.size());
+  const std::span rows_span(rows.data(), rows.size());
+  const std::span cols_span(cols.data(), cols.size());
 
   if constexpr (Add)
     A.add(x_span, rows_span, cols_span, bs, bs);
