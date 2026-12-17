@@ -26,14 +26,35 @@
 #include <functional>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
 
 using namespace dolfinx;
 
+// nvcc (13.3 to 13.5 at least) drops all but the first index of a
+// multidimensional subscript a[i, j] in the host code it generates for
+// templates, so DOLFINx host templates that index mdspans cannot be
+// compiled by nvcc. With nvcc, only what device code needs is compiled:
+// the linear algebra containers and the kernels. Other GPU compilers
+// also compile the host classes and checks below. The guard is bounded
+// by the last nvcc version known to be affected, so that newer versions
+// compile the host checks again.
+#if defined(__NVCC__)                                                          \
+    && (__CUDACC_VER_MAJOR__ < 13                                              \
+        || (__CUDACC_VER_MAJOR__ == 13 && __CUDACC_VER_MINOR__ <= 5))
+#define DOLFINX_TEST_NVCC_SUBSCRIPT_BUG
+#endif
+
 // Explicit instantiation compiles every non-template member, not only
 // those used below.
+template class la::Vector<float>;
+template class la::Vector<double>;
+template class la::MatrixCSR<float>;
+template class la::MatrixCSR<double>;
+
+#ifndef DOLFINX_TEST_NVCC_SUBSCRIPT_BUG
 #define DOLFINX_TEST_INSTANTIATE(T)                                            \
   template class mesh::Mesh<T>;                                                \
   template class mesh::Geometry<T>;                                            \
@@ -45,13 +66,12 @@ using namespace dolfinx;
   template class fem::Form<T>;                                                 \
   template class fem::DirichletBC<T>;                                          \
   template class fem::Expression<T>;                                           \
-  template class la::Vector<T>;                                                \
-  template class la::MatrixCSR<T>;                                             \
   template class geometry::BoundingBoxTree<T>;
 DOLFINX_TEST_INSTANTIATE(float)
 DOLFINX_TEST_INSTANTIATE(double)
 #undef DOLFINX_TEST_INSTANTIATE
 template class mesh::MeshTags<std::int32_t>;
+#endif
 
 // Check that MatrixCSR and Vector compile with thrust::device_vector as
 // storage. No object is constructed or run; explicit instantiation forces
@@ -61,17 +81,15 @@ template class mesh::MeshTags<std::int32_t>;
 #if __has_include(<thrust/device_vector.h>)
 #include <thrust/device_vector.h>
 template class la::Vector<float, thrust::device_vector<float>,
-                           thrust::device_vector<std::int32_t>>;
+                          thrust::device_vector<std::int32_t>>;
 template class la::Vector<double, thrust::device_vector<double>,
-                           thrust::device_vector<std::int32_t>>;
-template class la::MatrixCSR<float,
-                              thrust::device_vector<float>,
-                              thrust::device_vector<std::int32_t>,
-                              thrust::device_vector<std::int64_t>>;
-template class la::MatrixCSR<double,
-                              thrust::device_vector<double>,
-                              thrust::device_vector<std::int32_t>,
-                              thrust::device_vector<std::int64_t>>;
+                          thrust::device_vector<std::int32_t>>;
+template class la::MatrixCSR<float, thrust::device_vector<float>,
+                             thrust::device_vector<std::int32_t>,
+                             thrust::device_vector<std::int64_t>>;
+template class la::MatrixCSR<double, thrust::device_vector<double>,
+                             thrust::device_vector<std::int32_t>,
+                             thrust::device_vector<std::int64_t>>;
 #endif
 
 namespace dolfinx_test
@@ -84,7 +102,23 @@ __global__ void axpy(int n, double a, const double* x, double* y)
   if (i < n)
     y[i] += a * x[i];
 }
+
+/// Scale row i of A by s[i]: device code indexing an mdspan.
+__global__ void scale_rows(md::mdspan<double, md::dextents<std::size_t, 2>> A,
+                           const double* s)
+{
+  std::size_t i
+      = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < A.extent(0))
+  {
+    const double si = s[i];
+    for (std::size_t j = 0; j < A.extent(1); ++j)
+      A[i, j] *= si;
+  }
+}
 } // namespace dolfinx_test
+
+#ifndef DOLFINX_TEST_NVCC_SUBSCRIPT_BUG
 
 namespace
 {
@@ -120,7 +154,7 @@ bool check_interpolation(std::shared_ptr<mesh::Mesh<double>> mesh)
       {
         std::vector<double> f(x.extent(1));
         for (std::size_t p = 0; p < x.extent(1); ++p)
-          f[p] = x(0, p) + x(1, p);
+          f[p] = x[0, p] + x[1, p];
         return {std::move(f), {f.size()}};
       });
 
@@ -144,7 +178,7 @@ bool check_submesh(const mesh::Mesh<double>& mesh)
                               {
                                 std::vector<std::int8_t> marker(x.extent(1));
                                 for (std::size_t p = 0; p < x.extent(1); ++p)
-                                  marker[p] = x(0, p) <= 0.5;
+                                  marker[p] = x[0, p] <= 0.5;
                                 return marker;
                               });
   auto [submesh, cell_map, vertex_map, x_map]
@@ -220,16 +254,22 @@ std::pair<bool, bool> check_assembly(MPI_Comm comm)
 }
 } // namespace
 
+#endif
+
 //-----------------------------------------------------------------------------
-dolfinx_test::GpuCompilerResults
-dolfinx_test::gpu_compiler_host_code(MPI_Comm comm)
+std::optional<dolfinx_test::GpuCompilerResults>
+dolfinx_test::gpu_compiler_host_code([[maybe_unused]] MPI_Comm comm)
 {
+#ifdef DOLFINX_TEST_NVCC_SUBSCRIPT_BUG
+  return std::nullopt;
+#else
   auto mesh = std::make_shared<mesh::Mesh<double>>(mesh::create_rectangle(
       comm, {{{0.0, 0.0}, {1.0, 1.0}}}, {8, 8}, mesh::CellType::triangle));
   auto [assembly, assembly_with_bc] = check_assembly(comm);
-  return {.interpolation = check_interpolation(mesh),
-          .submesh = check_submesh(*mesh),
-          .assembly = assembly,
-          .assembly_with_bc = assembly_with_bc};
+  return GpuCompilerResults{.interpolation = check_interpolation(mesh),
+                            .submesh = check_submesh(*mesh),
+                            .assembly = assembly,
+                            .assembly_with_bc = assembly_with_bc};
+#endif
 }
 //-----------------------------------------------------------------------------

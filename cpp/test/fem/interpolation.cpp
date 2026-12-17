@@ -41,7 +41,7 @@ std::size_t stored_index(std::size_t i, std::size_t j)
 /// Value of stored component k at point p
 double stored_value(std::size_t k, x_t x, std::size_t p)
 {
-  return (k + 1) * x(0, p) + x(1, p) * x(1, p) - k * x(0, p) * x(1, p);
+  return (k + 1) * x[0, p] + x[1, p] * x[1, p] - k * x[0, p] * x[1, p];
 }
 } // namespace
 

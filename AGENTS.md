@@ -86,7 +86,7 @@ graph BT
 
 ## C++ style
 
-- **Standard**: Modern C++20. Use concepts (`std::floating_point T`,
+- **Standard**: Modern C++23. Use concepts (`std::floating_point T`,
   `std::integral`, `std::ranges` etc.) to constrain templates rather
   than SFINAE. Don't use C-style casts. `const`-correctness is
   encouraged. Use `constexpr` and `consteval` where possible.
@@ -111,7 +111,7 @@ graph BT
 
   for (std::size_t i = 0; i < A.extent(1); ++i)
     for (std::size_t j = 0; j < B.extent(0); ++j)
-      C(i, j) += A(j, i);
+      C[i, j] += A[j, i];
   ```
 
   Brace the body otherwise: when the control statement wraps onto a

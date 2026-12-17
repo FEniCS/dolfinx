@@ -197,10 +197,10 @@ create_rotation(const std::shared_ptr<fem::FunctionSpace<U>>& V, U scale,
         for (std::size_t p = 0; p < x.extent(1); ++p)
         {
           // Position relative to the centre of rotation
-          const U y = x(1, p) - centre[0];
-          const U z = x(2, p) - centre[1];
-          f(1, p) = scale * (y * cos_theta - z * sin_theta - y);
-          f(2, p) = scale * (y * sin_theta + z * cos_theta - z);
+          const U y = x[1, p] - centre[0];
+          const U z = x[2, p] - centre[1];
+          f[1, p] = scale * (y * cos_theta - z * sin_theta - y);
+          f[2, p] = scale * (y * sin_theta + z * cos_theta - z);
         }
 
         return {std::move(fdata), std::vector<std::size_t>{3, x.extent(1)}};
@@ -228,7 +228,7 @@ create_boundary_conditions(const std::shared_ptr<fem::FunctionSpace<U>>& V,
         std::vector<std::int8_t> marker(x.extent(1), false);
         for (std::size_t p = 0; p < x.extent(1); ++p)
         {
-          if (std::abs(x(0, p)) < eps)
+          if (std::abs(x[0, p]) < eps)
             marker[p] = true;
         }
         return marker;
@@ -241,7 +241,7 @@ create_boundary_conditions(const std::shared_ptr<fem::FunctionSpace<U>>& V,
         std::vector<std::int8_t> marker(x.extent(1), false);
         for (std::size_t p = 0; p < x.extent(1); ++p)
         {
-          if (std::abs(x(0, p) - 1) < eps)
+          if (std::abs(x[0, p] - 1) < eps)
             marker[p] = true;
         }
         return marker;
