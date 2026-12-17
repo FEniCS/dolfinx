@@ -734,6 +734,11 @@ TEST_CASE("Insert mismatched CSR data blocks", "[la_matrix]")
   A.mat_add_values(2)(row_blocks, col0, square);
   CHECK(std::ranges::equal(A.values(), square_expected));
 
+  A.mat_set_values(2)(row_blocks, col0, square);
+  CHECK(std::ranges::equal(A.values(), square_expected));
+  A.mat_set_values(Two{})(row_blocks, col0, square);
+  CHECK(std::ranges::equal(A.values(), square_expected));
+
   CHECK_THROWS_AS(A.mat_add_values(1, 0), std::invalid_argument);
 }
 

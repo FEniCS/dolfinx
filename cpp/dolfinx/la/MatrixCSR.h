@@ -104,6 +104,22 @@ public:
   /// Row pointer container type
   using rowptr_container_type = RowPtrContainer;
 
+  /// @brief Insertion functor for setting scalar entries in a matrix.
+  /// @return Function for setting values with data block size (1, 1).
+  auto mat_set_values()
+  {
+    return mat_set_values(std::integral_constant<int, 1>{});
+  }
+
+  /// @brief Insertion functor for setting square data blocks in a matrix.
+  /// @param[in] bs Data block size, an `int` or a
+  /// `std::integral_constant<int, N>`.
+  /// @return Function for setting values with data block size (bs, bs).
+  auto mat_set_values(impl::BlockSizeArg auto bs)
+  {
+    return mat_set_values(bs, bs);
+  }
+
   /// @brief Insertion functor for setting values in a matrix. It is
   /// typically used in finite element assembly functions.
   ///
@@ -122,13 +138,11 @@ public:
   /// @note The data and matrix block sizes may differ. See set().
   ///
   /// @param[in] bs0 Data row block size, an `int` or a
-  /// `std::integral_constant<int, N>`. Defaults to compile-time 1.
+  /// `std::integral_constant<int, N>`.
   /// @param[in] bs1 Data column block size, an `int` or a
-  /// `std::integral_constant<int, N>`. Defaults to compile-time 1.
+  /// `std::integral_constant<int, N>`.
   /// @return Function for setting values in the matrix.
-  template <impl::BlockSizeArg RowBS = std::integral_constant<int, 1>,
-            impl::BlockSizeArg ColBS = std::integral_constant<int, 1>>
-  auto mat_set_values(RowBS bs0 = {}, ColBS bs1 = {})
+  auto mat_set_values(impl::BlockSizeArg auto bs0, impl::BlockSizeArg auto bs1)
   {
     return mat_insert_values<false>(bs0, bs1);
   }
