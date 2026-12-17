@@ -156,7 +156,10 @@ void declare_discrete_operators(nanobind::module_& m)
         auto [bs0, bs1] = A.block_size();
         if (bs0 == 1 and bs1 == 1)
         {
-          dolfinx::fem::interpolation_matrix<T, U>(V0, V1, A.mat_add_values());
+          dolfinx::fem::interpolation_matrix<T, U>(
+              V0, V1,
+              A.mat_add_values(std::integral_constant<int, 1>{},
+                               std::integral_constant<int, 1>{}));
         }
         else if (bs0 == 2 and bs1 == 1)
         {
