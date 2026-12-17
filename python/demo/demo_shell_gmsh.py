@@ -281,6 +281,10 @@ def import_surface(R: float, length: float, *, pinched: bool) -> tuple[gmshio.Me
 # quadrature. Compute $h_K$ using {py:meth}`Mesh.h <dolfinx.mesh.Mesh.h>`
 # and store it in a cellwise constant function. In the code, `ufl.real`
 # marks real quantities so that comparisons are valid in complex builds.
+#
+# PSRI reduces locking but does not remove it: very thin shells in
+# bending can still lock unless the mesh is fine. The TDNNS formulation
+# with Regge interpolation below is the better choice for such shells.
 
 # ## Displacement formulation
 #
@@ -380,7 +384,7 @@ def regge_interpolator(surface: mesh.Mesh, J, T):
     V_reference = fem.functionspace(surface, reference_coordinates)
     xi = fem.Function(V_reference, dtype=PETSc.ScalarType)
     # Store the reference coordinates at each cell's DG1 nodes.
-    # FFCx cannot compile UFL's CellCoordinate in this form.
+    # FFCx does not support UFL's CellCoordinate.
     assert reference_coordinates.basix_element is not None
     xi.x.array.reshape(-1, 2)[V_reference.dofmap.list] = reference_coordinates.basix_element.points
     quadratic_powers = ((0, 0), (0, 1), (1, 1))
