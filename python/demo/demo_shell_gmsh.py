@@ -602,75 +602,44 @@ if comm.rank == 0:
 
 # ## Output
 #
-# Sample the displacement solution on a cubic visualization mesh.
+# Interpolate the geometry and displacement at equispaced cubic nodes.
+# Continuous cubics preserve the quadratic displacement and its cubic
+# bubble enrichment. The visualization mesh follows the Gmsh surface.
+#
 # Open `out_shell/shell_gmsh.vtkhdf` in ParaView and apply
 # **Warp By Vector** to the point-data array `u`. VTKHDF requires HDF5.
 
-
 # +
-def keep_cells_on_rank(
-    comm: MPI.Comm, nparts: int, centroids: np.ndarray, weights: np.ndarray | None
-) -> np.ndarray:
-    """Keep visualization cells on their source rank."""
-    return np.full(centroids.shape[0], comm.rank, dtype=np.int32)
-
-
-def write_shell_vtkhdf(filename: Path, displacement: fem.Function, coordinates: np.ndarray) -> None:
-    """Write cubic geometry and displacement with matching nodes."""
+out_folder = Path("out_shell")
+output_file = out_folder / "shell_gmsh.vtkhdf"
+if has_hdf5:
     from dolfinx.io import vtkhdf
 
-    V_output = displacement.function_space
-    source = V_output.mesh
-    index_map = V_output.dofmap.index_map
-    num_points = index_map.size_local
-    start = index_map.local_range[0]
-    num_cells = source.topology.index_map(source.topology.dim).size_local
-    cells = V_output.dofmap.list[:num_cells].astype(np.int64) + start
-    output_domain = ufl.Mesh(
-        element(
-            "Lagrange",
-            source.basix_cell(),
-            3,
-            lagrange_variant=basix.LagrangeVariant.equispaced,
-            shape=(3,),
-            dtype=default_real_type,
-        )
+    variant = basix.LagrangeVariant.equispaced
+    cmap = fem.coordinate_element(
+        surface.topology.cell_type, 3, variant=int(variant), dtype=default_real_type
     )
-    output_mesh = mesh.create_mesh(
-        source.comm,
-        cells,
-        output_domain,
-        coordinates[:num_points],
-        partitioner=mesh.create_geometric_cell_partitioner(keep_cells_on_rank),
+    msh_out = fem.interpolate_geometry(surface, cmap)
+    output_element = element(
+        "Lagrange",
+        surface.basix_cell(),
+        3,
+        lagrange_variant=variant,
+        shape=(3,),
+        dtype=default_real_type,
     )
-    # Mesh construction can reorder nodes. Recover the input ordering.
-    num_output_points = output_mesh.geometry.index_map().size_local
-    input_nodes = output_mesh.geometry.input_global_indices[:num_output_points] - start
-    assert np.all((input_nodes >= 0) & (input_nodes < num_points))
-    values = displacement.x.array.reshape(-1, 3)[input_nodes].real.copy()
-    vtkhdf.write_mesh(filename, output_mesh)
-    vtkhdf.write_point_data(filename, output_mesh, values.ravel(), 0.0)
+    V_out = fem.functionspace(surface, output_element)
+    displacement = fem.Function(V_out, dtype=PETSc.ScalarType)
+    displacement.interpolate(surface_solution.sub(0))
 
+    # Match geometry nodes to displacement dofs cell by cell.
+    values = np.empty_like(msh_out.geometry.x)
+    values[msh_out.geometry.dofmap] = displacement.x.array.reshape(-1, 3)[V_out.dofmap.list].real
+    num_nodes = msh_out.geometry.index_map().size_local
 
-output_element = element(
-    "DG",
-    surface.basix_cell(),
-    3,
-    lagrange_variant=basix.LagrangeVariant.equispaced,
-    shape=(3,),
-    dtype=default_real_type,
-)
-out_folder = Path("out_shell")
-if has_hdf5:
     out_folder.mkdir(exist_ok=True)
-    V_surface_out = fem.functionspace(surface, output_element)
-    surface_displacement = fem.Function(V_surface_out, dtype=PETSc.ScalarType)
-    surface_displacement.interpolate(surface_solution.sub(0))
-    write_shell_vtkhdf(
-        out_folder / "shell_gmsh.vtkhdf",
-        surface_displacement,
-        V_surface_out.tabulate_dof_coordinates(),
-    )
+    vtkhdf.write_mesh(output_file, msh_out)
+    vtkhdf.write_point_data(output_file, msh_out, values[:num_nodes].ravel(), 0.0)
 # -
 
 # Release the PETSc factorisations in the same order on all ranks.
@@ -695,7 +664,7 @@ if has_hdf5 and comm.rank == 0:
     except ModuleNotFoundError:
         print("Install 'pyvista' to plot the shell: 'python3 -m pip install pyvista'")
     else:
-        grid = pyvista.read(out_folder / "shell_gmsh.vtkhdf")
+        grid = pyvista.read(output_file)
         grid.point_data["displacement_magnitude"] = np.linalg.norm(grid.point_data["u"], axis=1)
         warp_factor = min(1000.0, 0.15 * length / grid.point_data["displacement_magnitude"].max())
         warped = grid.warp_by_vector("u", factor=warp_factor)
