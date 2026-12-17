@@ -95,7 +95,7 @@ void insert_matrix_values(
   auto insert = [&A, x_span, rows_span, cols_span](auto block_size)
   {
     if constexpr (Add)
-      A.add(x_span, rows_span, cols_span, block_size);
+      A.add(x_span, rows_span, cols_span, block_size, block_size);
     else
       A.set(x_span, rows_span, cols_span, block_size, block_size);
   };
