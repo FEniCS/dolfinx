@@ -28,7 +28,6 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <type_traits>
 #include <vector>
 
 #if defined(HAS_SUPERLU_DIST)
@@ -73,21 +72,10 @@ void insert_matrix_values(
   const std::span rows_span(rows.data(), rows.size());
   const std::span cols_span(cols.data(), cols.size());
 
-  auto insert = [&A, x_span, rows_span, cols_span](auto block_size)
-  {
-    if constexpr (Add)
-      A.add(x_span, rows_span, cols_span, block_size, block_size);
-    else
-      A.set(x_span, rows_span, cols_span, block_size, block_size);
-  };
-  if (bs == 1)
-    insert(std::integral_constant<int, 1>{});
-  else if (bs == 2)
-    insert(std::integral_constant<int, 2>{});
-  else if (bs == 3)
-    insert(std::integral_constant<int, 3>{});
+  if constexpr (Add)
+    A.add(x_span, rows_span, cols_span, bs, bs);
   else
-    insert(bs);
+    A.set(x_span, rows_span, cols_span, bs, bs);
 }
 
 /// Declare linear algebra objects (Vector, MatrixCSR) for a given scalar type
