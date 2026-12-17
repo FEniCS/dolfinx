@@ -69,9 +69,8 @@ concept BlockSizeArg = std::same_as<std::remove_cvref_t<T>, int>
 /// @param[in] col Column index to find.
 /// @return Position of `col` in `cols`, or `end` if the row does not
 /// contain it.
-template <typename V, std::integral T>
-std::size_t csr_position(const V& cols, std::size_t begin, std::size_t end,
-                         T col)
+std::size_t csr_position(const auto& cols, std::size_t begin, std::size_t end,
+                         std::integral auto col)
 {
   // Use iterators (not raw pointers): works for both host containers
   // (std::vector) and GPU containers (thrust::device_vector, whose .data()

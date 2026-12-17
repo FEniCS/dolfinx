@@ -201,8 +201,8 @@ public:
   /// matrix entry is individual. In the "expanded" case, the sparsity
   /// is expanded for every entry in the block, and the block size of
   /// the matrix is set to `(1, 1)`.
-  template <SparsityImplementation T>
-  MatrixCSR(const T& p, BlockMode mode = BlockMode::compact);
+  MatrixCSR(const SparsityImplementation auto& p,
+            BlockMode mode = BlockMode::compact);
 
   // Copy constructor (deleted). Copying deep-copies the matrix data and
   // duplicates the communicator, which is collective.
@@ -808,8 +808,8 @@ private:
 
 /** @copydoc MatrixCSR::MatrixCSR */
 template <typename U, typename V, typename W, typename X>
-template <SparsityImplementation SparsityType>
-MatrixCSR<U, V, W, X>::MatrixCSR(const SparsityType& p, BlockMode mode)
+MatrixCSR<U, V, W, X>::MatrixCSR(const SparsityImplementation auto& p,
+                                 BlockMode mode)
     : _index_maps({p.index_map(0), p.index_map(1)}), _block_mode(mode),
       _bs({p.block_size(0), p.block_size(1)}),
       _data(p.graph().first.size() * _bs[0] * _bs[1], 0),
