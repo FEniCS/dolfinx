@@ -438,6 +438,9 @@ def regge_interpolator(surface: mesh.Mesh, J, T):
 # the CAD surface and verify that a rigid rotation produces zero strain.
 # For the panel, compare the external work from the two formulations.
 # The balance of elastic energy and external work checks the solve.
+# In single precision, round-off dominates the panel solves and the
+# computed displacements are unreliable, so checks that depend on a
+# solve are applied in double precision only.
 # For the cylinder, compare both inward deflections with the benchmark
 # value $1.8248\times10^{-5}$ {cite:t}`shell-gmsh-belytschko1985stress`.
 # Repeat the Naghdi solve on the same graded mesh with degree-six
