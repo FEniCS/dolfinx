@@ -30,6 +30,7 @@
 #include <numeric>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -691,21 +692,40 @@ TEST_CASE("Linear Algebra CSR Matrix", "[la_matrix]")
   CHECK_NOTHROW(test_stacked_sparsity_pattern_blocks());
 }
 
-TEST_CASE("Reject incompatible CSR insertion block sizes", "[la_matrix]")
+TEST_CASE("Insert mismatched CSR data blocks", "[la_matrix]")
 {
-  auto map = std::make_shared<common::IndexMap>(MPI_COMM_WORLD, 1);
+  auto map = std::make_shared<common::IndexMap>(MPI_COMM_WORLD, 2);
   la::SparsityPattern pattern(MPI_COMM_WORLD, {map, map}, {2, 3});
   pattern.insert(0, 0);
+  pattern.insert(0, 1);
   pattern.finalize();
   la::MatrixCSR<double> A(pattern);
 
-  const std::array<std::int32_t, 1> rows{1}, cols{0};
+  const std::array<std::int32_t, 1> rows{1}, col0{0}, col1{1};
   const std::array<double, 3> values{1, 2, 3};
-  CHECK_THROWS_AS((A.mat_add_values<1, 3>()), std::invalid_argument);
-  CHECK_THROWS_AS((A.mat_set_values<1, 3>()), std::invalid_argument);
-  CHECK_THROWS_AS((A.add<1, 3>(values, rows, cols)), std::invalid_argument);
-  CHECK_THROWS_AS((A.set<1, 3>(values, rows, cols)), std::invalid_argument);
-  CHECK(std::ranges::all_of(A.values(), [](double v) { return v == 0; }));
+  A.mat_add_values<1, 3>()(rows, col0, values);
+  const std::array<double, 12> expected{0, 0, 0, 1, 2, 3, 0, 0, 0, 0, 0, 0};
+  CHECK(std::ranges::equal(A.values(), expected));
+
+  // Data block 1 starts at scalar column 2 and spans both matrix blocks.
+  const std::array<double, 2> crossing{4, 5};
+  const std::array<double, 12> added{0, 0, 0, 1, 2, 7, 0, 0, 0, 5, 0, 0};
+  A.mat_add_values(1, 2)(rows, col1, crossing);
+  CHECK(std::ranges::equal(A.values(), added));
+
+  using One = std::integral_constant<int, 1>;
+  using Two = std::integral_constant<int, 2>;
+  const std::array<double, 12> assigned{0, 0, 0, 1, 2, 4, 0, 0, 0, 5, 0, 0};
+  A.mat_set_values(One{}, Two{})(rows, col1, crossing);
+  CHECK(std::ranges::equal(A.values(), assigned));
+
+  const std::array<double, 2> increments{3, 0};
+  A.add(increments, rows, col1, One{}, 2);
+  CHECK(std::ranges::equal(A.values(), added));
+  A.set(crossing, rows, col1, 1, Two{});
+  CHECK(std::ranges::equal(A.values(), assigned));
+
+  CHECK_THROWS_AS(A.mat_add_values(1, 0), std::invalid_argument);
 }
 
 TEST_CASE("Set diagonal on shared rows", "[la_matrix_set_diagonal_shared]")

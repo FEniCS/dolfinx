@@ -9,7 +9,6 @@
 #include "array.h"
 #include "pycoeff.h"
 #include <array>
-#include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/types.h>
 #include <dolfinx/fem/DofMap.h>
@@ -400,34 +399,11 @@ void declare_assembly_functions(nanobind::module_& m)
         const int bs1 = dofmap1.bs();
         if (bs0 != index_bs or bs1 != index_bs)
         {
-          // Subspace dofmaps may use scalar indices into a blocked parent.
-          // Expand the other argument as needed for scalar insertion.
-          auto unroll = [](std::span<const std::int32_t> blocks, int bs,
-                           std::vector<std::int32_t>& indices)
-              -> std::span<const std::int32_t>
-          {
-            if (bs == 1)
-              return blocks;
-
-            indices.resize(blocks.size() * bs);
-            for (std::size_t i = 0; i < blocks.size(); ++i)
-              for (int j = 0; j < bs; ++j)
-                indices[i * bs + j] = blocks[i] * bs + j;
-            return indices;
-          };
-
-          std::vector<std::int32_t> scalar_rows, scalar_cols;
-          auto mat_add = [&A, &unroll, &scalar_rows, &scalar_cols, bs0,
-                          bs1](std::span<const std::int32_t> rows,
-                               std::span<const std::int32_t> cols,
-                               std::span<const T> values)
-          {
-            A.add(values, unroll(rows, bs0, scalar_rows),
-                  unroll(cols, bs1, scalar_cols));
-            return 0;
-          };
+          // Subspace dofmaps can use a different block size from the
+          // parent index map and matrix.
           dolfinx::fem::assemble_matrix(
-              mat_add, a, std::span(constants.data(), constants.size()),
+              A.mat_add_values(bs0, bs1), a,
+              std::span(constants.data(), constants.size()),
               dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
               _dof_marker1);
         }

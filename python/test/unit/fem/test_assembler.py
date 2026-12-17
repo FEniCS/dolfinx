@@ -166,14 +166,16 @@ def test_basic_assembly(mode, dtype) -> None:
 
 
 @pytest.mark.parametrize("block_mode", [la.BlockMode.compact, la.BlockMode.expanded])
-def test_assemble_subspace_into_parent_matrix(block_mode) -> None:
-    domain = create_unit_square(MPI.COMM_WORLD, 4, 3)
+@dtype_parametrize
+def test_assemble_subspace_into_parent_matrix(block_mode, dtype) -> None:
+    xtype = dtype(0).real.dtype
+    domain = create_unit_square(MPI.COMM_WORLD, 4, 3, dtype=xtype)
     V = functionspace(domain, ("Lagrange", 1, (2,)))
     V0 = V.sub(0)
     assert V0.dofmap.bs == 1 and V0.dofmap.index_map_bs == 2
     u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
     u0, v0 = ufl.TrialFunction(V0), ufl.TestFunction(V0)
-    pattern = form(inner(u, v) * dx, dtype=np.float64)
+    pattern = form(inner(u, v) * dx, dtype=dtype)
 
     forms = [
         (inner(ufl.grad(u0), v) * dx, inner(ufl.grad(u[0]), v) * dx),
@@ -181,11 +183,11 @@ def test_assemble_subspace_into_parent_matrix(block_mode) -> None:
     ]
     for subspace_form, parent_form in forms:
         A = fem.create_matrix(pattern, block_mode=block_mode)
-        assemble_matrix(A, form(subspace_form, dtype=np.float64))
-        B = assemble_matrix(form(parent_form, dtype=np.float64), block_mode=block_mode)
+        assemble_matrix(A, form(subspace_form, dtype=dtype))
+        B = assemble_matrix(form(parent_form, dtype=dtype), block_mode=block_mode)
         A.scatter_reverse()
         B.scatter_reverse()
-        np.testing.assert_allclose(A.to_dense(), B.to_dense(), atol=1e-13)
+        np.testing.assert_allclose(A.to_dense(), B.to_dense(), atol=10 * np.finfo(xtype).eps)
 
 
 def nest_matrix_norm(A):
