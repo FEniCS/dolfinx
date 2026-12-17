@@ -29,6 +29,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 #if defined(HAS_SUPERLU_DIST)
@@ -94,7 +95,8 @@ void insert_matrix_values(
     if constexpr (Add)
       A.template add<BS, BS>(x_span, rows_span, cols_span);
     else
-      A.template set<BS, BS>(x_span, rows_span, cols_span);
+      A.set(x_span, rows_span, cols_span, std::integral_constant<int, BS>{},
+            std::integral_constant<int, BS>{});
   };
   if (bs == 1)
     insert.template operator()<1>();

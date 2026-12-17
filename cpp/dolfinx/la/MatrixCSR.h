@@ -230,21 +230,6 @@ public:
     std::ranges::fill(_data, x);
   }
 
-  /// @brief Set values using compile-time data block sizes.
-  /// See `set(x, rows, cols, bs0, bs1)` for the insertion contract.
-  /// @tparam BS0 Data row block size.
-  /// @tparam BS1 Data column block size.
-  /// @param[in] x Flattened row-major data.
-  /// @param[in] rows Process-local row block indices.
-  /// @param[in] cols Process-local column block indices.
-  template <int BS0, int BS1>
-  void set(std::span<const value_type> x, std::span<const std::int32_t> rows,
-           std::span<const std::int32_t> cols)
-  {
-    set(x, rows, cols, std::integral_constant<int, BS0>{},
-        std::integral_constant<int, BS1>{});
-  }
-
   /// @brief Set matrix values using the given data block sizes.
   ///
   /// Data and matrix block sizes may differ. A data block addressed by
