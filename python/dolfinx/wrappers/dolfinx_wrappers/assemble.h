@@ -408,17 +408,8 @@ void declare_assembly_functions(nanobind::module_& m)
         }
         const int bs0 = dofmap0.bs();
         const int bs1 = dofmap1.bs();
-        if (index_bs > 3 or bs0 != index_bs or bs1 != index_bs)
-        {
-          // Use runtime sizes for large blocks and subspace dofmaps with
-          // block sizes that differ from the parent index map.
-          dolfinx::fem::assemble_matrix(
-              A.mat_add_values(bs0, bs1), a,
-              std::span(constants.data(), constants.size()),
-              dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
-              _dof_marker1);
-        }
-        else if (index_bs == 1)
+        const bool matching_block_sizes = bs0 == index_bs and bs1 == index_bs;
+        if (matching_block_sizes and index_bs == 1)
         {
           dolfinx::fem::assemble_matrix(
               A.mat_add_values(), a,
@@ -426,7 +417,7 @@ void declare_assembly_functions(nanobind::module_& m)
               dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
               _dof_marker1);
         }
-        else if (index_bs == 2)
+        else if (matching_block_sizes and index_bs == 2)
         {
           auto mat_add = A.mat_add_values(std::integral_constant<int, 2>{});
           dolfinx::fem::assemble_matrix(
@@ -434,11 +425,21 @@ void declare_assembly_functions(nanobind::module_& m)
               dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
               _dof_marker1);
         }
-        else if (index_bs == 3)
+        else if (matching_block_sizes and index_bs == 3)
         {
           auto mat_add = A.mat_add_values(std::integral_constant<int, 3>{});
           dolfinx::fem::assemble_matrix(
               mat_add, a, std::span(constants.data(), constants.size()),
+              dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
+              _dof_marker1);
+        }
+        else
+        {
+          // Use runtime sizes for large blocks and subspace dofmaps with
+          // block sizes that differ from the parent index map.
+          dolfinx::fem::assemble_matrix(
+              A.mat_add_values(bs0, bs1), a,
+              std::span(constants.data(), constants.size()),
               dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
               _dof_marker1);
         }
