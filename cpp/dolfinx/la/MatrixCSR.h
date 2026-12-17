@@ -104,18 +104,12 @@ public:
   /// Row pointer container type
   using rowptr_container_type = RowPtrContainer;
 
-  /// @brief Insertion functor for setting scalar entries in a matrix.
-  /// @return Function for setting values with data block size (1, 1).
-  auto mat_set_values()
-  {
-    return mat_set_values(std::integral_constant<int, 1>{});
-  }
-
   /// @brief Insertion functor for setting square data blocks in a matrix.
   /// @param[in] bs Data block size, an `int` or a
-  /// `std::integral_constant<int, N>`.
+  /// `std::integral_constant<int, N>`. Defaults to compile-time 1.
   /// @return Function for setting values with data block size (bs, bs).
-  auto mat_set_values(impl::BlockSizeArg auto bs)
+  template <impl::BlockSizeArg BS = std::integral_constant<int, 1>>
+  auto mat_set_values(BS bs = {})
   {
     return mat_set_values(bs, bs);
   }
