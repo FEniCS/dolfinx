@@ -1387,7 +1387,11 @@ def _wrap_cell_reorder(
 
 
 def _create_mesh_coordinate_element(
-    e: ufl.Mesh | basix.finite_element.FiniteElement | basix.ufl._BasixElement | _CoordinateElement,
+    e: ufl.Mesh
+    | basix.finite_element.FiniteElement
+    | basix.ufl._BasixElement
+    | basix.ufl._BlockedElement
+    | _CoordinateElement,
     gdim: int,
 ) -> tuple[_CoordinateElement, ufl.Mesh | None]:
     """Create a coordinate element and UFL domain from a mesh element."""
@@ -1413,7 +1417,11 @@ def _create_mesh_coordinate_element(
 def create_mesh(
     comm: _MPI.Comm,
     cells: npt.NDArray[np.int64],
-    e: ufl.Mesh | basix.finite_element.FiniteElement | basix.ufl._BasixElement | _CoordinateElement,
+    e: ufl.Mesh
+    | basix.finite_element.FiniteElement
+    | basix.ufl._BasixElement
+    | basix.ufl._BlockedElement
+    | _CoordinateElement,
     x: npt.NDArray[np.floating],
     partitioner: _MeshPartitioner = None,
     ghost_mode: GhostMode = GhostMode.none,
@@ -1427,8 +1435,8 @@ def create_mesh(
         comm: MPI communicator to define the mesh on.
         cells: Cells of the mesh. ``cells[i]`` are the 'nodes' of
             cell ``i``.
-        e: UFL mesh. The mesh scalar type is determined by the scalar
-            type of ``e``.
+        e: UFL mesh or coordinate element. The mesh scalar type is
+            determined by the scalar type of ``e``.
         x: Mesh geometry ('node' coordinates), with shape
             ``(num_nodes, gdim)``.
         partitioner: ``None``, a partitioner function, or a pair
