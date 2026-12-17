@@ -22,7 +22,6 @@
 #include <dolfinx/la/MatrixCSR.h>
 #include <dolfinx/la/SparsityPattern.h>
 #include <dolfinx/mesh/Mesh.h>
-#include <format>
 #include <functional>
 #include <memory>
 #include <nanobind/nanobind.h>
@@ -153,7 +152,8 @@ void declare_discrete_operators(nanobind::module_& m)
         // Build operator
         dolfinx::la::MatrixCSR<T> A(sp);
 
-        auto [bs0, bs1] = A.block_size();
+        const int bs0 = V1.dofmap()->bs();
+        const int bs1 = V0.dofmap()->bs();
         if (bs0 == 1 and bs1 == 1)
         {
           dolfinx::fem::interpolation_matrix<T, U>(
@@ -201,10 +201,8 @@ void declare_discrete_operators(nanobind::module_& m)
         }
         else
         {
-          throw std::invalid_argument(std::format(
-              "Interpolation matrix not supported between block sizes "
-              "{} and {}.",
-              bs0, bs1));
+          dolfinx::fem::interpolation_matrix<T, U>(V0, V1,
+                                                   A.mat_add_values(bs0, bs1));
         }
 
         return A;
