@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Sequence
+from operator import index
 from typing import TYPE_CHECKING, Generic, TypeVar
 
 from mpi4py import MPI as _MPI
@@ -268,7 +269,7 @@ def _data_block_size(bs: int | Sequence[int]) -> list[int]:
     if isinstance(bs, (int, np.integer)):
         return [int(bs), int(bs)]
     bs0, bs1 = bs
-    return [int(bs0), int(bs1)]
+    return [index(bs0), index(bs1)]
 
 
 class MatrixCSR(Generic[Scalar]):

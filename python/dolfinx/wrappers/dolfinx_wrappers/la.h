@@ -19,6 +19,7 @@
 #include <dolfinx/la/matmul.h>
 #include <dolfinx/la/mattrans.h>
 #include <dolfinx/la/utils.h>
+#include <memory>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/array.h>
@@ -74,14 +75,23 @@ void mat_insert(dolfinx::la::MatrixCSR<T>& A,
   const std::span cols_span(cols.data(), cols.size());
 
   // Rows of x are blocks of bs[0] unrolled rows
-  const std::int32_t max_row = A.num_all_rows() * A.block_size()[0] / bs[0];
+  const auto [mat_bs0, mat_bs1] = A.block_size();
+  const std::int64_t max_row = std::int64_t(A.num_all_rows()) * mat_bs0 / bs[0];
   if (std::ranges::any_of(rows_span, [max_row](std::int32_t r)
                           { return r < 0 or r >= max_row; }))
   {
     throw std::out_of_range("Index out of range in rows array.");
   }
-  if (std::ranges::any_of(cols_span, [](std::int32_t c) { return c < 0; }))
+  const std::shared_ptr<const dolfinx::common::IndexMap> col_map
+      = A.index_map(1);
+  const std::int64_t num_cols
+      = std::int64_t(col_map->size_local()) + col_map->num_ghosts();
+  const std::int64_t max_col = num_cols * mat_bs1 / bs[1];
+  if (std::ranges::any_of(cols_span, [max_col](std::int32_t c)
+                          { return c < 0 or c >= max_col; }))
+  {
     throw std::out_of_range("Index out of range in cols array.");
+  }
 
   visit_block_size(bs,
                    [&A, &x_span, &rows_span, &cols_span](auto bs0, auto bs1)

@@ -219,7 +219,7 @@ void insert_blocked_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
       std::size_t row_end = row_ptr[row + i + 1];
       for (std::size_t c = 0; c < nc; ++c)
       {
-        const std::int32_t col = xcols[c] * bs1;
+        const std::int64_t col = std::int64_t(xcols[c]) * bs1;
         const std::size_t d = csr_position(cols, row_begin, row_end, col);
         if (d == row_end)
           throw std::out_of_range("Entry not in sparsity");
@@ -291,7 +291,7 @@ void insert_nonblocked_csr(U&& data, const V& cols, const W& row_ptr,
     for (decltype(+bs0) i = 0; i < bs0; ++i)
     {
       // Map data row i to row block_row of matrix block row p
-      const std::int32_t row = xrows[r] * bs0 + i;
+      const std::int64_t row = std::int64_t(xrows[r]) * bs0 + i;
       const std::int32_t p = row / mbs0;
       const std::int32_t block_row = row % mbs0;
 
@@ -309,7 +309,7 @@ void insert_nonblocked_csr(U&& data, const V& cols, const W& row_ptr,
       // right, which is measurably slower for sub-space insertion.
       auto cit0 = std::next(cols.begin(), row_ptr[p]);
       auto cit1 = std::next(cols.begin(), row_ptr[p + 1]);
-      auto locate = [&cit1](auto first, std::int32_t q)
+      auto locate = [&cit1](auto first, std::int64_t q)
       {
         auto it = std::lower_bound(first, cit1, q);
         if (it == cit1 or *it != q)
@@ -324,8 +324,8 @@ void insert_nonblocked_csr(U&& data, const V& cols, const W& row_ptr,
           throw std::out_of_range("Entry not in sparsity");
 #endif
         // Map data column j to column block_col of matrix block column q
-        const std::int32_t col = xcols[c] * bs1;
-        std::int32_t q = col / mbs1;
+        const std::int64_t col = std::int64_t(xcols[c]) * bs1;
+        std::int64_t q = col / mbs1;
         std::int32_t block_col = col % mbs1;
         auto it = locate(cit0, q);
         for (decltype(+bs1) j = 0; j < bs1; ++j, ++block_col)

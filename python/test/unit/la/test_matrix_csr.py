@@ -403,6 +403,38 @@ def test_add_set_unaligned_blocks(dtype, mat_bs, bs, block_mode) -> None:
     assert np.array_equal(A.to_dense(), X)
 
 
+@pytest.mark.parametrize("op", ["add", "set"])
+@pytest.mark.parametrize("block_mode", [BlockMode.compact, BlockMode.expanded])
+def test_insert_column_block_out_of_range(op, block_mode) -> None:
+    comm = MPI.COMM_WORLD
+    sp = sparsity_pattern(comm, [index_map(comm, 1), index_map(comm, 3)], [1, 2])
+    sp.insert(np.array([0], dtype=np.int32), np.arange(3, dtype=np.int32))
+    sp.finalize()
+    A = matrix_csr(sp, block_mode, dtype=np.float64)
+
+    rows = np.array([0], dtype=np.int32)
+    values = np.ones(4)
+    # Column 1 spans beyond the local extent. Scaling 2**30 by 4 can overflow.
+    for col in (1, 2**30):
+        with pytest.raises(IndexError, match="cols array"):
+            getattr(A, op)(values, rows, np.array([col], dtype=np.int32), (1, 4))
+        assert not np.any(A.data)
+
+
+@pytest.mark.parametrize("op", ["add", "set"])
+def test_insert_block_size_requires_integers(op) -> None:
+    A = matrix_csr(create_test_sparsity(6, 1), dtype=np.float64)
+    rows = np.array([2], dtype=np.int32)
+    cols = np.array([2], dtype=np.int32)
+    values = np.ones(2)
+    with pytest.raises(TypeError):
+        getattr(A, op)(values, rows, cols, (1, 2.9))
+    assert not np.any(A.data)
+
+    getattr(A, op)(values, rows, cols, (np.int32(1), np.int64(2)))
+    assert np.count_nonzero(A.data) == 2
+
+
 @pytest.mark.parametrize("dtype", [np.float32, np.float64, np.complex64, np.complex128])
 def test_bad_entry(dtype) -> None:
     sp = create_test_sparsity(6, 1)
