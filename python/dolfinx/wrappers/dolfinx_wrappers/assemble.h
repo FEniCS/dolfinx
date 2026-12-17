@@ -406,15 +406,12 @@ void declare_assembly_functions(nanobind::module_& m)
           throw std::invalid_argument(
               "Non-square blocksize unsupported in Python.");
         }
-        if (index_bs > 9)
-          throw std::invalid_argument("Block size not supported in Python.");
-
         const int bs0 = dofmap0.bs();
         const int bs1 = dofmap1.bs();
-        if (bs0 != index_bs or bs1 != index_bs)
+        if (index_bs > 9 or bs0 != index_bs or bs1 != index_bs)
         {
-          // Subspace dofmaps can use a different block size from the
-          // parent index map and matrix.
+          // Use runtime sizes for large blocks and subspace dofmaps with
+          // block sizes that differ from the parent index map.
           dolfinx::fem::assemble_matrix(
               A.mat_add_values(bs0, bs1), a,
               std::span(constants.data(), constants.size()),

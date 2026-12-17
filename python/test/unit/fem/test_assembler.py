@@ -190,6 +190,33 @@ def test_assemble_subspace_into_parent_matrix(block_mode, dtype) -> None:
         np.testing.assert_allclose(A.to_dense(), B.to_dense(), atol=10 * np.finfo(xtype).eps)
 
 
+@pytest.mark.parametrize("block_mode", [la.BlockMode.compact, la.BlockMode.expanded])
+def test_assemble_large_blocks(block_mode) -> None:
+    bs = 10
+    domain = create_unit_square(MPI.COMM_WORLD, 4, 3)
+    V = functionspace(domain, ("Lagrange", 1, (bs,)))
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    mass = form(inner(u, v) * dx)
+    A = assemble_matrix(mass, block_mode=block_mode)
+    A.scatter_reverse()
+
+    V0 = V.sub(0)
+    u0, v0 = ufl.TrialFunction(V0), ufl.TestFunction(V0)
+    B = fem.create_matrix(mass, block_mode=block_mode)
+    assemble_matrix(B, form(inner(u0, v0) * dx))
+    B.scatter_reverse()
+
+    Q, _ = V0.collapse()
+    q, r = ufl.TrialFunction(Q), ufl.TestFunction(Q)
+    M = assemble_matrix(form(inner(q, r) * dx))
+    M.scatter_reverse()
+
+    np.testing.assert_allclose(A.to_dense(), np.kron(M.to_dense(), np.eye(bs)))
+    component = np.zeros((bs, bs))
+    component[0, 0] = 1
+    np.testing.assert_allclose(B.to_dense(), np.kron(M.to_dense(), component))
+
+
 def nest_matrix_norm(A):
     """Return norm of a MatNest matrix."""
     assert A.getType() == "nest"
