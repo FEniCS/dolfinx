@@ -79,8 +79,8 @@ comm = MPI.COMM_WORLD
 # The quadratic triangles approximate the CAD surface: their nodes lie on
 # it, while points between nodes need not. The mesh has topological
 # dimension two and geometric dimension three. Tag the shell, clamped
-# arc, opening rims and free edges as physical groups. Only the clamped
-# arc has essential boundary conditions; all other edges are traction-free.
+# arc, opening rims and free edges as physical groups. The panel is
+# clamped along one rim and the other edges are mechanically free.
 # The TDNNS formulation below integrates over interior facets, which in
 # parallel requires cells ghosted across facets, so the mesh is built with
 # `shared_facet` ghosting rather than the default.
@@ -89,8 +89,8 @@ comm = MPI.COMM_WORLD
 # {doc}`demo_shell`. Remove the two end caps from the CAD volume, embed
 # two load points in the lateral surface, and refine the mesh around
 # them. The closed mesh includes the entire circumference and length.
-# The two rims are tagged for the diaphragm conditions. A tagged vertex
-# on one rim fixes the remaining axial translation.
+# Tag the rims for the transverse displacement constraints. A tagged
+# vertex on one rim fixes the remaining axial translation.
 
 
 # +
@@ -253,7 +253,7 @@ def import_surface(R: float, length: float, *, pinched: bool) -> tuple[gmshio.Me
 # e&=\operatorname{sym}(T^T\nabla_\Sigma u\,T),\\
 # k&=\operatorname{sym}\left[T^T\left(\nabla_\Sigma\eta
 #       +(\nabla_\Sigma u)^T\nabla_\Sigma n\right)T\right],\\
-# \gamma&=T^T\left[\eta+(\nabla_\Sigma u)^T n\right].
+# \gamma_T&=T^T\left[\eta+(\nabla_\Sigma u)^T n\right].
 # \end{aligned}
 # $$
 #
@@ -261,14 +261,15 @@ def import_surface(R: float, length: float, *, pinched: bool) -> tuple[gmshio.Me
 # component to the in-plane displacement spin using
 # $d=\theta\cdot n-\tfrac12\operatorname{curl}_\Sigma u\cdot n$, which
 # vanishes for a rigid rotation. The stabilisation follows the linear
-# shell tour of {cite:t}`bleyer2024tours`. Find $(u,\theta)$ such that,
-# for all admissible $(v,\psi)$,
+# shell tour of {cite:t}`shell-gmsh-bleyer2024tours`. Find $(u,\theta)$
+# in the discrete trial space such that for all admissible
+# finite-element tests $(v,\psi)$,
 #
 # $$
 # \begin{aligned}
 # \int_\Sigma\Big[&t\,C(e(u)):e(v)
 #   +\frac{t^3}{12}C(k(u,\theta)):k(v,\psi)
-#   +\kappa_s\mu t\,\gamma(u,\theta)\cdot\gamma(v,\psi)\\
+#   +\kappa_s\mu t\,\gamma_T(u,\theta)\cdot\gamma_T(v,\psi)\\
 #   &+\frac{Et^3}{h_K^2}d(u,\theta)\,d(v,\psi)\Big]\,\mathrm{d}A
 #   =\ell(v),
 # \end{aligned}
@@ -289,15 +290,21 @@ def import_surface(R: float, length: float, *, pinched: bool) -> tuple[gmshio.Me
 #
 # Clamp the tagged panel arc and apply inward pressure. On the cylinder,
 # fix the two transverse displacement components at each rim and pin
-# the axial component at one vertex. Use vertex integrals to apply the
-# two opposing inward point forces.
+# the axial component at one vertex. As in {doc}`demo_shell`, the
+# director is free at both rims. The published benchmark also fixes
+# rotation about the cylinder axis. Apply the two opposing inward
+# point forces by evaluating the finite-element tests at the tagged
+# vertices.
 
 # ## TDNNS formulation
 #
-# On the cylinder, the tangential director change was an independent
-# unknown. Here we follow {cite:t}`neunteufel2024shells` and use the
-# transverse shear strain $\gamma$ instead, a tangential field with
-# continuous tangential component. The director change is then
+# The parametrised demo uses the director change as an independent
+# field. Here, following {cite:t}`shell-gmsh-neunteufel2024shells`, the
+# independent field $\gamma$ is the transverse shear vector in ambient
+# coordinates. It is tangent to the surface and its component along an
+# edge is continuous. Its tangent-frame components are $T^T\gamma$,
+# the same shear quantity denoted by $\gamma_T$ in the Naghdi form.
+# The director change is
 #
 # $$
 # \eta(u,\gamma)=\gamma-(\nabla_\Sigma u)^T n.
@@ -325,7 +332,8 @@ def import_surface(R: float, length: float, *, pinched: bool) -> tuple[gmshio.Me
 # $\sigma_{mm}=\sigma m\cdot m$ is continuous. On an interior edge, the
 # two contributions $-\eta\cdot m$ sum to the linearised change in the
 # dihedral angle between the cells when $\gamma=0$. The moment has the
-# sign of $k$, which is opposite to that of {cite:t}`neunteufel2024shells`.
+# sign of $k$, which is opposite to the sign in
+# {cite:t}`shell-gmsh-neunteufel2024shells`.
 #
 # With $C_b=(t^3/12)C$, find $(\sigma,\gamma,u)$ such that, for all
 # admissible $(\tau,\delta,v)$,
@@ -339,16 +347,18 @@ def import_surface(R: float, length: float, *, pinched: bool) -> tuple[gmshio.Me
 # \end{aligned}
 # $$
 #
-# The operator $\mathcal{R}$ interpolates the membrane strain into
+# The first equation enforces the moment-curvature law weakly through
+# $b$. The operator $\mathcal{R}$ interpolates the membrane strain into
 # degree-one Regge elements to alleviate membrane locking. It preserves
 # the first two moments of the tangential-tangential component on each
 # edge and the cell mean of the pulled-back strain.
 #
 # Use quadratic displacement with degree-one HHJ moments and degree-one
 # second-kind Nédélec shear. The mapped moment and shear fields are
-# tangent to the surface, so they need neither a tangent basis nor
-# drilling stabilisation. On the clamped arc, set $u$ and the tangential
-# component of $\gamma$ to zero; the edge term weakly enforces
+# tangent to the surface and represented in ambient coordinates. The
+# bending compliance and Regge membrane strain are evaluated in the
+# tangent frame $T$. On the clamped arc, set $u$ and the component of
+# $\gamma$ along the edge to zero. The edge term weakly enforces
 # $\eta\cdot m=0$. Set $\sigma_{mm}=0$ on the other panel edges and
 # on both cylinder rims, where the director is free.
 
@@ -429,11 +439,12 @@ def regge_interpolator(surface: mesh.Mesh, J, T):
 # For the panel, compare the external work from the two formulations.
 # The balance of elastic energy and external work checks the solve.
 # For the cylinder, compare both inward deflections with the benchmark
-# value $1.8248\times10^{-5}$ {cite:t}`belytschko1985stress`.
-# Repeat the Naghdi solve with full integration on the same graded
-# mesh. The deflections are 0.8 to 1.0% below the reference with full
-# integration and 1.2 to 1.3% above it with PSRI. The parametrised
-# cylinder in {doc}`demo_shell` shows a larger effect of quadrature.
+# value $1.8248\times10^{-5}$ {cite:t}`shell-gmsh-belytschko1985stress`.
+# Repeat the Naghdi solve on the same graded mesh with degree-six
+# quadrature for every stiffness term. The deflections are 0.8 to
+# 1.0% below the reference with full integration and 1.2 to 1.3% above
+# it with PSRI. The parametrised cylinder in {doc}`demo_shell` shows
+# a larger effect of quadrature.
 
 
 # +
@@ -735,9 +746,11 @@ def solve_shell(
 
 # ## Output
 #
-# Interpolate the geometry and the displacement onto equispaced cubic
-# nodes and write VTKHDF point data. Open `out_shell/shell_gmsh.vtkhdf`
-# for the panel or `out_shell/shell_gmsh_pinched.vtkhdf` for the cylinder
+# With HDF5 support, export the real part of the Naghdi displacement
+# computed with PSRI. Interpolate the geometry and displacement onto
+# equispaced cubic nodes and write VTKHDF point data. Open
+# `out_shell/shell_gmsh.vtkhdf` for the panel or
+# `out_shell/shell_gmsh_pinched.vtkhdf` for the cylinder
 # in ParaView and apply **Warp By Vector** to `u`. With PyVista installed,
 # also render both solutions and save screenshots with the same stems.
 # Set `PYVISTA_OFF_SCREEN=true` to render without opening windows.
@@ -839,5 +852,6 @@ write_output(cylinder_displacement, 300.0, 600.0, pinched=True)
 
 # ## References
 # ```{bibliography}
-# :filter: docname in docnames
+# :filter: cited
+# :keyprefix: shell-gmsh-
 # ```

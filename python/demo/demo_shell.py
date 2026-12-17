@@ -22,14 +22,14 @@
 # * {download}`Jupyter notebook <./demo_shell.ipynb>`
 # ```
 #
-# Solve the pinched-cylinder benchmark {cite:t}`belytschko1985stress`
-# with the linear Naghdi and tangential-displacement normal-normal-stress
-# (TDNNS) formulations. The full cylinder is loaded by two opposing radial
-# point forces at midspan and supported by rigid end diaphragms.
+# Solve the full pinched cylinder with the linear Naghdi and
+# tangential-displacement normal-normal-stress (TDNNS) formulations.
+# Use the geometry, material and opposing radial midpoint loads of
+# {cite:t}`belytschko1985stress` with the rim conditions specified below.
 # This demo illustrates how to build a mesh with periodic connectivity,
 # assemble point loads using vertex integrals, and use bubble enrichment
 # with different quadrature rules in the same form.
-# See {doc}`Shell on an embedded Gmsh surface <demo_shell_gmsh>` for
+# See {doc}`Shells on embedded Gmsh surfaces <demo_shell_gmsh>` for
 # the formulation on a general curved mesh.
 #
 # The model includes transverse shear deformation and assumes small
@@ -81,14 +81,20 @@
 # For isotropic plane stress, set $\mu=E/[2(1+\nu)]$ and
 # $\lambda_{\mathrm{ps}}=E\nu/(1-\nu^2)$, and define
 # $C(e)=2\mu e+\lambda_{\mathrm{ps}}\operatorname{tr}(e)I$.
-# The diaphragms fix the two transverse displacement components at both
-# ends. The axial displacement and director change are free there. Pin
-# the axial displacement at one vertex to remove the remaining rigid
-# translation. Write $x_+=\Phi(0,L/2)$, $x_-=\Phi(\pi R,L/2)$ and let
-# $P$ be the magnitude of each inward point load. The load functional is
-# $\ell(v)=P(v_3(x_-)-v_3(x_+))$.
+# At both rims fix the transverse components $u_1$ and $u_3$. The axial
+# component $u_2$ and the director change are free along the rims. Pin
+# $u_2$ at one rim vertex to remove rigid axial translation. The published
+# diaphragm conditions also fix rotation about the cylinder axis, which
+# corresponds to $\beta_1=0$. Here that rotation is free.
 #
-# Find $(u,\beta)$ such that, for all admissible $(v,\delta)$,
+# Let $\omega$ be the parameter domain. The two load vertices are
+# $q_+=(0,L/2)$ and $q_-=(\pi R,L/2)$. For a finite-element test
+# displacement $v$, the two inward forces, each of magnitude $P$, give
+# $\ell(v)=P(v_3(q_-)-v_3(q_+))$. The vertex integrals evaluate these
+# point values directly.
+#
+# Find $(u,\beta)$ in the discrete trial space such that for all
+# admissible finite-element tests $(v,\delta)$,
 #
 # $$
 # \int_\omega\left[t C(e(u)):e(v)
@@ -310,9 +316,9 @@ assert rigid_norm / area < 100 * np.finfo(default_real_type).eps ** 2
 # ## Displacement formulation
 #
 # Assemble the point forces with vertex integrals on the tagged load
-# vertices. Also solve with full integration on the same mesh to show
-# how quadrature affects the deflection. Reuse the loads and diaphragm
-# constraints for TDNNS.
+# vertices. In the full-integration comparison, use degree-six
+# quadrature for every stiffness term on the same mesh. Reuse the
+# loads and rim constraints for TDNNS.
 
 # +
 u, beta = ufl.TrialFunctions(W)
@@ -397,9 +403,10 @@ del problem, problem_full
 # \end{aligned}
 # $$
 #
-# The first equation is the bending constitutive law, $\sigma=C_b k$, and
-# the second is equilibrium. The system is symmetric and indefinite; we
-# use a direct solver.
+# The first equation enforces the moment-curvature law weakly through
+# the discrete curvature pairing, including its facet terms. The second
+# equation enforces equilibrium. The system is indefinite, so we use
+# a direct solver.
 #
 # Discretise $\sigma$ with Hellan--Herrmann--Johnson (HHJ) elements and
 # $\beta$ with second-kind Nédélec elements. The director is free at the
@@ -494,8 +501,9 @@ PETSc.garbage_cleanup(comm)
 
 # ## Benchmark deflection
 #
-# Compare the inward radial displacement at each load with the reference
-# value $1.8248\times10^{-5}$ {cite:t}`belytschko1985stress`.
+# Compare the inward radial displacement at each load with the
+# published reference $1.8248\times10^{-5}$
+# {cite:t}`belytschko1985stress`, which uses the axial rotation restraint.
 # With the same elements and mesh, Naghdi gives a deflection 4.7%
 # below the reference with full integration and 0.9% above it with
 # PSRI. The TDNNS deflection is 1.7% above the reference. The
@@ -523,6 +531,7 @@ for name, displacement in (
 
 # ## Output
 #
+# Export the real part of the Naghdi displacement computed with PSRI.
 # Interpolate the geometry and displacement at equispaced cubic nodes.
 # Continuous cubics preserve the quadratic displacement and its cubic
 # bubble enrichment. Map the parameter mesh onto the cylinder for output.
