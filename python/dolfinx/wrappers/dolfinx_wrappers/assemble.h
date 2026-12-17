@@ -10,7 +10,6 @@
 #include "block_size.h"
 #include "pycoeff.h"
 #include <array>
-#include <basix/mdspan.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/types.h>
