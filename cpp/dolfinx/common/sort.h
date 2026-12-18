@@ -463,7 +463,8 @@ std::vector<std::int32_t> banded_sort(std::span<const S> x,
 /// @param[in] x Columns to sort by, most (`x[0]`) to least
 /// (`x.back()`) significant, e.g. a `std::vector` of `std::span`s or
 /// of `std::vector`s. To exclude a column from the sort key, omit it.
-/// @param[in] num_threads Number of threads to use. Must be >= 1.
+/// @param[in] num_threads Maximum number of threads to use; small
+/// inputs use fewer (see common::num_sub_ranges). Must be >= 1.
 /// @return Permutation array such that `x[k][perm[i]] <=
 /// x[k][perm[i + 1]]` for every column `k`.
 /// @pre All columns in `x` have equal length.
