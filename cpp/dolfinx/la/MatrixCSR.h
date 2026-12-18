@@ -400,11 +400,7 @@ public:
   {
     check_not_finalized();
     if (_comm.comm() == MPI_COMM_NULL)
-    {
-      throw std::runtime_error(
-          "MatrixCSR::scatter_rev_begin() called on matrix with no "
-          "scatter_rev communication plan.");
-    }
+      setup_scatter_rev();
 
     const std::int32_t local_size0 = _index_maps[0]->size_local();
     const std::int32_t num_ghosts0 = _index_maps[0]->num_ghosts();

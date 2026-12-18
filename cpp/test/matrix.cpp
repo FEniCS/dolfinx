@@ -710,7 +710,7 @@ TEST_CASE("Matrix product and transpose with no-neighbour ranks",
   CHECK_NOTHROW(test_matmul_transpose_no_neighbours<double>());
 }
 
-TEST_CASE("MatrixCSR with reverse scatter disabled", "[la_matrix]")
+TEST_CASE("MatrixCSR lazy reverse scatter setup", "[la_matrix]")
 {
   const int size = dolfinx::MPI::size(MPI_COMM_WORLD);
   std::vector<std::int64_t> ghosts;
@@ -732,10 +732,11 @@ TEST_CASE("MatrixCSR with reverse scatter disabled", "[la_matrix]")
   }
   sp.finalize();
 
-  la::MatrixCSR<double> A(sp, la::BlockMode::compact, false);
+  la::MatrixCSR<double> A(sp);
   la::MatrixCSR<double> B(sp);
   CHECK(A.row_ptr() == B.row_ptr());
   CHECK(A.cols() == B.cols());
+  // Before setup_scatter_rev(), comm() falls back to the row index map comm.
   CHECK(A.comm() == map->comm());
 
   // Each rank assembles the full diagonal locally in A. In B the
@@ -747,10 +748,16 @@ TEST_CASE("MatrixCSR with reverse scatter disabled", "[la_matrix]")
   B.scatter_rev();
   CHECK(A.values() == B.values());
   CHECK(A.squared_norm() == B.squared_norm());
-  CHECK_THROWS_AS(A.scatter_rev(), std::runtime_error);
+
+  // scatter_rev_end() without a preceding scatter_rev_begin() throws.
   CHECK_THROWS_AS(A.scatter_rev_end(), std::runtime_error);
 
+  // Copy before setup: scatter_rev_end() also throws.
   la::MatrixCSR<float> C(A);
   CHECK(C.squared_norm() == A.squared_norm());
-  CHECK_THROWS_AS(C.scatter_rev_begin(), std::runtime_error);
+  CHECK_THROWS_AS(C.scatter_rev_end(), std::runtime_error);
+
+  // scatter_rev_begin() lazily sets up the communication plan on first call.
+  CHECK_NOTHROW(A.scatter_rev_begin());
+  CHECK_NOTHROW(A.scatter_rev_end());
 }
