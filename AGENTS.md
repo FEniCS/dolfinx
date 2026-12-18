@@ -184,8 +184,7 @@ graph BT
   (`IndexMap::size_local`, `IndexMap::num_ghosts`) — not elsewhere.
 - **Parameters**: pass read-only strings as `std::string_view`, not
   `const std::string&`. Use `std::span` for contiguous read-only array
-  views, unless the parameter is generic (a template parameter or
-  `auto`), and `mdspan` for read-only multi-dimensional views. Reserve
+  views, and `mdspan` for read-only multi-dimensional views. Reserve
   `std::vector`/`std::string` for parameters that are stored, mutated
   in place, or are container element types.
 - **Documentation**: Doxygen-style `///` comments above declarations.
