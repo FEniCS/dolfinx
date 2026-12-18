@@ -33,10 +33,13 @@ TEMPLATE_TEST_CASE("Test radix sort", "[vector][template]", std::int8_t,
   vec.reserve(vec_size);
 
   // Uniform values in [-10000, 10000], clipped to the type. 8-bit types
-  // are not valid for std::uniform_int_distribution.
-  std::uniform_int_distribution<std::int64_t> distribution(
-      std::max<std::int64_t>(-10000, std::numeric_limits<TestType>::min()),
-      std::min<std::int64_t>(10000, std::numeric_limits<TestType>::max()));
+  // are not valid for std::uniform_int_distribution. Compare with
+  // std::cmp_* as std::uint64_t's max does not fit in std::int64_t.
+  constexpr TestType tmin = std::numeric_limits<TestType>::min();
+  constexpr TestType tmax = std::numeric_limits<TestType>::max();
+  constexpr std::int64_t lo = std::cmp_less(-10000, tmin) ? tmin : -10000;
+  constexpr std::int64_t hi = std::cmp_greater(10000, tmax) ? tmax : 10000;
+  std::uniform_int_distribution<std::int64_t> distribution(lo, hi);
   std::mt19937 engine;
   std::generate_n(std::back_inserter(vec), vec_size, [&distribution, &engine]()
                   { return static_cast<TestType>(distribution(engine)); });
