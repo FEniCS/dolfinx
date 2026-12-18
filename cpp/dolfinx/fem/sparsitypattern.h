@@ -31,18 +31,16 @@ namespace dolfinx::fem
 {
 namespace impl
 {
-template <std::floating_point U>
-void check_sparsity_block_size(const FunctionSpace<U>& space, int bs)
+template <dolfinx::scalar T, std::floating_point U>
+void check_sparsity_block_sizes(const Form<T, U>& a, std::array<int, 2> bs)
 {
-  for (const std::shared_ptr<const DofMap>& dofmap : space.dofmaps())
+  // All cell types in a space use the same block sizes.
+  if (a.function_spaces()[0]->dofmaps().front()->bs() != bs[0]
+      or a.function_spaces()[1]->dofmaps().front()->bs() != bs[1])
   {
-    if (dofmap->bs() != bs)
-    {
-      throw std::invalid_argument(
-          "Dofmap block size must match the sparsity pattern block size. "
-          "For a subspace, collapse it before creating the matrix, or "
-          "assemble into a matrix created for the parent space.");
-    }
+    throw std::invalid_argument(
+        "Dofmap block size must match the sparsity pattern block size. "
+        "Collapse the subspace or assemble into a parent-space matrix.");
   }
 }
 } // namespace impl
@@ -99,8 +97,7 @@ la::SparsityPattern create_sparsity_pattern(const Form<T, U>& a)
                               dofmaps[1].get().index_map};
   const std::array bs
       = {dofmaps[0].get().index_map_bs(), dofmaps[1].get().index_map_bs()};
-  for (int i = 0; i < 2; ++i)
-    impl::check_sparsity_block_size(*a.function_spaces()[i], bs[i]);
+  impl::check_sparsity_block_sizes(a, bs);
 
   la::SparsityPattern pattern(mesh->comm(), index_maps, bs);
   build_sparsity_pattern(pattern, a);
@@ -123,9 +120,8 @@ void build_sparsity_pattern(la::SparsityPattern& pattern, const Form<T, U>& a)
         "Cannot create sparsity pattern. Form is not a bilinear.");
   }
 
-  for (int i = 0; i < 2; ++i)
-    impl::check_sparsity_block_size(*a.function_spaces()[i],
-                                    pattern.block_size(i));
+  impl::check_sparsity_block_sizes(
+      a, {pattern.block_size(0), pattern.block_size(1)});
 
   std::shared_ptr mesh = a.mesh();
   assert(mesh);
