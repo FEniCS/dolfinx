@@ -840,6 +840,7 @@ MatrixCSR<U, V, W, X>::MatrixCSR(const SparsityType& p, BlockMode mode)
   }
 }
 
+template <typename U, typename V, typename W, typename X>
 void MatrixCSR<U, V, W, X>::setup_scatter_rev()
 {
   // Some short-hand
