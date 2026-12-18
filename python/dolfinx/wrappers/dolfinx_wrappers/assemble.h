@@ -363,9 +363,6 @@ void declare_assembly_functions(nanobind::module_& m)
         std::span<const std::int8_t> _dof_marker1(dof_marker1.data(),
                                                   dof_marker1.size());
 
-        // All cell types of a mixed-topology mesh use the same block sizes.
-        const auto& dofmap0 = *a.function_spaces().at(0)->dofmaps().front();
-        const auto& dofmap1 = *a.function_spaces().at(1)->dofmaps().front();
         auto assemble = [&a, &constants, &coefficients, &_dof_marker0,
                          &_dof_marker1](auto mat_add)
         {
@@ -375,8 +372,9 @@ void declare_assembly_functions(nanobind::module_& m)
               dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
               _dof_marker1);
         };
-        const int bs0 = dofmap0.bs();
-        const int bs1 = dofmap1.bs();
+        // All cell types of a mixed-topology mesh use the same block sizes.
+        const int bs0 = a.function_spaces().at(0)->dofmaps().front()->bs();
+        const int bs1 = a.function_spaces().at(1)->dofmaps().front()->bs();
         if (bs0 == 1 and bs1 == 1)
           assemble(A.mat_add_values());
         else if (bs0 == 2 and bs1 == 2)

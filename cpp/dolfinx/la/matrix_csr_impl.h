@@ -139,9 +139,9 @@ void insert_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
       std::size_t di = d * bs0 * bs1;
       std::size_t xi = c * bs1;
       assert(di < data.size());
-      for (decltype(+bs0) i = 0; i < bs0; ++i)
+      for (int i = 0; i < bs0; ++i)
       {
-        for (decltype(+bs1) j = 0; j < bs1; ++j)
+        for (int j = 0; j < bs1; ++j)
           op(data[di + j], xr[xi + j]);
         di += bs1;
         xi += nc * bs1;
@@ -185,7 +185,7 @@ void insert_blocked_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
 #endif
     const std::int64_t row = std::int64_t(xrows[r]) * bs0;
 
-    for (decltype(+bs0) i = 0; i < bs0; ++i)
+    for (int i = 0; i < bs0; ++i)
     {
       using T = typename X::value_type;
       const T* xr = x.data() + (r * bs0 + i) * nc * bs1;
@@ -208,7 +208,7 @@ void insert_blocked_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
 
         assert(d + bs1 <= data.size());
         std::size_t xi = c * bs1;
-        for (decltype(+bs1) j = 0; j < bs1; ++j)
+        for (int j = 0; j < bs1; ++j)
           op(data[d + j], xr[xi + j]);
       }
     }

@@ -370,20 +370,19 @@ void test_matrix()
   p.finalize();
 
   using T = float;
-  constexpr std::integral_constant<int, 1> scalar{};
   la::MatrixCSR<T> A(p);
   A.add(std::vector<decltype(A)::value_type>{1}, std::vector{0}, std::vector{0},
-        scalar, scalar);
+        1, 1);
   A.add(std::vector<decltype(A)::value_type>{2.3}, std::vector{4},
-        std::vector{5}, scalar, scalar);
+        std::vector{5}, 1, 1);
 
 #ifndef NDEBUG
   CHECK_THROWS_WITH(A.add(std::vector<T>{1},
                           std::vector<std::int32_t>{A.num_all_rows()},
-                          std::vector<std::int32_t>{0}, scalar, scalar),
+                          std::vector<std::int32_t>{0}, 1, 1),
                     "Local row out of range");
   CHECK_THROWS_WITH(A.add(std::vector<T>{1}, std::vector<std::int32_t>{-1},
-                          std::vector<std::int32_t>{0}, scalar, scalar),
+                          std::vector<std::int32_t>{0}, 1, 1),
                     "Local row out of range");
 
   // Non-blocked insertion into a blocked matrix checks the block row,
@@ -397,13 +396,13 @@ void test_matrix()
     la::MatrixCSR<T> B(p1);
     CHECK_THROWS_WITH(B.add(std::vector<T>{1},
                             std::vector<std::int32_t>{2 * B.num_all_rows()},
-                            std::vector<std::int32_t>{0}, scalar, scalar),
+                            std::vector<std::int32_t>{0}, 1, 1),
                       "Local row out of range");
     CHECK_THROWS_WITH(B.add(std::vector<T>{1}, std::vector<std::int32_t>{-1},
-                            std::vector<std::int32_t>{0}, scalar, scalar),
+                            std::vector<std::int32_t>{0}, 1, 1),
                       "Local row out of range");
     CHECK_THROWS_WITH(B.add(std::vector<T>{1}, std::vector<std::int32_t>{0},
-                            std::vector<std::int32_t>{-1}, scalar, scalar),
+                            std::vector<std::int32_t>{-1}, 1, 1),
                       "Entry not in sparsity");
   }
 
@@ -418,25 +417,21 @@ void test_matrix()
     p1.finalize();
     la::MatrixCSR<T> B(p1);
     const std::vector<T> x{1, 2, 3, 4};
-    constexpr std::integral_constant<int, 2> block_size{};
 
     // Last block row is incomplete: 5 rows is not a multiple of 2
-    CHECK_THROWS_WITH(
-        (B.add(x, std::vector<std::int32_t>{2}, std::vector<std::int32_t>{0},
-               block_size, block_size)),
-        "Local row out of range");
+    CHECK_THROWS_WITH((B.add(x, std::vector<std::int32_t>{2},
+                             std::vector<std::int32_t>{0}, 2, 2)),
+                      "Local row out of range");
 
     // Column 1 is missing, column 2 follows column 0
-    CHECK_THROWS_WITH(
-        (B.add(x, std::vector<std::int32_t>{0}, std::vector<std::int32_t>{0},
-               block_size, block_size)),
-        "Entry not in sparsity");
+    CHECK_THROWS_WITH((B.add(x, std::vector<std::int32_t>{0},
+                             std::vector<std::int32_t>{0}, 2, 2)),
+                      "Entry not in sparsity");
 
     // Column 3 is missing, column 2 ends the row
-    CHECK_THROWS_WITH(
-        (B.add(x, std::vector<std::int32_t>{0}, std::vector<std::int32_t>{1},
-               block_size, block_size)),
-        "Entry not in sparsity");
+    CHECK_THROWS_WITH((B.add(x, std::vector<std::int32_t>{0},
+                             std::vector<std::int32_t>{1}, 2, 2)),
+                      "Entry not in sparsity");
   }
 #endif
 

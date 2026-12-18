@@ -413,7 +413,7 @@ def test_bad_entry(dtype) -> None:
 
     sp = create_test_sparsity(3, 2)
     mat2 = matrix_csr(sp, BlockMode.compact, dtype=dtype)
-    # set unblocked in bs=2 matrix (tests insert_nonblocked_csr)
+    # Add unblocked data to a bs=2 matrix (tests insert_mismatched_csr)
     with pytest.raises(IndexError):
         mat2.add(np.array([2.0, 3.0, 4.0, 5.0], dtype=dtype), np.array([0, 1]), np.array([0, 1]), 1)
 
