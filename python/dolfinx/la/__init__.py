@@ -382,7 +382,7 @@ class MatrixCSR(Generic[Scalar]):
 
         Note:
             If ``bs > 1`` and the matrix block size is 1 (including
-            :attr:`BlockMode.expanded`), Release builds check only the
+            ``BlockMode.expanded``), Release builds check only the
             first column of each data block against the sparsity
             pattern. Inserting a block that is only partly in the
             pattern is then undefined behavior.
