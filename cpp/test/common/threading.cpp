@@ -11,8 +11,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/threading.h>
+#include <functional>
 #include <limits>
 #include <mutex>
+#include <numeric>
 #include <ranges>
 #include <span>
 #include <stdexcept>
@@ -145,6 +147,82 @@ TEST_CASE("Concatenate sub-range buffers", "[threading]")
     for (const std::vector<int>& c : chunks)
       CHECK(c.capacity() == 0);
   }
+}
+
+TEST_CASE("View or concatenate sub-range buffers", "[threading]")
+{
+  std::vector<int> storage{9};
+
+  SECTION("No buffers")
+  {
+    CHECK(dolfinx::common::view_or_concatenate(std::vector<std::vector<int>>{},
+                                               storage)
+              .empty());
+  }
+
+  SECTION("A single buffer is viewed, not copied")
+  {
+    const std::vector<std::vector<int>> chunks{{1, 2, 3}};
+    std::span<const int> v
+        = dolfinx::common::view_or_concatenate(chunks, storage);
+    CHECK(v.data() == chunks.front().data());
+    CHECK(v.size() == 3);
+    CHECK(storage == std::vector<int>{9});
+  }
+
+  SECTION("Several buffers are joined in order into storage")
+  {
+    const std::vector<std::vector<int>> chunks{{}, {1, 2}, {}, {3}, {}};
+    std::span<const int> v
+        = dolfinx::common::view_or_concatenate(chunks, storage);
+    CHECK(v.data() == storage.data());
+    CHECK(std::ranges::equal(v, std::vector<int>{1, 2, 3}));
+  }
+}
+
+TEST_CASE("counting_scatter", "[threading]")
+{
+  const std::int64_t n
+      = GENERATE(0, 1, 7, 1000, 3 * dolfinx::common::min_sub_range_size + 17);
+  const int num_threads = GENERATE(1, 2, 3, 8);
+  constexpr std::size_t num_keys = 5;
+
+  // Uneven keys, with key 3 unused
+  auto key = [](std::int64_t i) -> std::size_t
+  {
+    const std::size_t k = (i * 7) % 11 % 4;
+    return k == 3 ? 4 : k;
+  };
+
+  std::vector<std::int64_t> out(n, -1);
+  const std::vector<std::int32_t> key_count = dolfinx::common::counting_scatter(
+      n, num_keys, num_threads,
+      [&key](std::int64_t i0, std::int64_t i1, std::span<std::int32_t> c)
+      {
+        for (std::int64_t i = i0; i < i1; ++i)
+          ++c[key(i)];
+      },
+      [&key, &out](std::int64_t i0, std::int64_t i1,
+                   std::span<std::int32_t> pos)
+      {
+        for (std::int64_t i = i0; i < i1; ++i)
+          out[pos[key(i)]++] = i;
+      });
+
+  // Items ordered by key, and by index within a key
+  std::vector<std::int64_t> ref(n);
+  std::iota(ref.begin(), ref.end(), 0);
+  std::ranges::stable_sort(ref, std::less{}, key);
+  CHECK(out == ref);
+
+  REQUIRE(key_count.size() == num_keys);
+  for (std::size_t k = 0; k < num_keys; ++k)
+  {
+    CHECK(key_count[k]
+          == std::ranges::count_if(ref, [&key, k](std::int64_t i)
+                                   { return key(i) == k; }));
+  }
+  CHECK(key_count[3] == 0);
 }
 
 TEST_CASE("for_each_range_offsets", "[threading]")
