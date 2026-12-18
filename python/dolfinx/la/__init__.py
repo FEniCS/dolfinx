@@ -366,9 +366,26 @@ class MatrixCSR(Generic[Scalar]):
     ) -> None:
         """Add a block of values in the matrix.
 
-        Every addressed entry must be within the local matrix (including
-        ghosts) and present in its sparsity pattern. Out-of-range indices
-        can cause undefined behavior.
+        Args:
+            x: Row-major values, of size
+                ``rows.size * bs * cols.size * bs``.
+            rows: Process-local row block indices, including ghost rows.
+            cols: Process-local column block indices.
+            bs: Data block size.
+
+        Raises:
+            ValueError: If ``bs`` is not positive or ``x`` has the wrong
+                size.
+            IndexError: If a row block is outside the local matrix, a
+                column index is negative, or an entry is not in the
+                sparsity pattern.
+
+        Note:
+            If ``bs > 1`` and the matrix block size is 1 (including
+            :attr:`BlockMode.expanded`), Release builds check only the
+            first column of each data block against the sparsity
+            pattern. Inserting a block that is only partly in the
+            pattern is then undefined behavior.
         """
         self._cpp_object.add(x, rows, cols, bs)  # type: ignore[arg-type]
 
@@ -381,9 +398,26 @@ class MatrixCSR(Generic[Scalar]):
     ) -> None:
         """Set a block of values in the matrix.
 
-        Every addressed entry must be within the local matrix (including
-        ghosts) and present in its sparsity pattern. Out-of-range indices
-        can cause undefined behavior.
+        Args:
+            x: Row-major values, of size
+                ``rows.size * bs * cols.size * bs``.
+            rows: Process-local row block indices, including ghost rows.
+            cols: Process-local column block indices.
+            bs: Data block size.
+
+        Raises:
+            ValueError: If ``bs`` is not positive or ``x`` has the wrong
+                size.
+            IndexError: If a row block is outside the local matrix, a
+                column index is negative, or an entry is not in the
+                sparsity pattern.
+
+        Note:
+            If ``bs > 1`` and the matrix block size is 1 (including
+            :attr:`BlockMode.expanded`), Release builds check only the
+            first column of each data block against the sparsity
+            pattern. Inserting a block that is only partly in the
+            pattern is then undefined behavior.
         """
         self._cpp_object.set(x, rows, cols, bs)  # type: ignore[arg-type]
 
