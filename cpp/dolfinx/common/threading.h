@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <exception>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <ranges>
 #include <span>
@@ -184,7 +185,8 @@ std::vector<I> for_each_range_offsets(std::int64_t n, int num_threads,
 /// @param[in] scatter Called as `scatter(i0, i1, pos)` to place each
 /// item of `[i0, i1)` with key `k`, in order, at position `pos[k]++`.
 /// @return Number of items with each key.
-/// @note Uses `num_keys` counts per sub-range.
+/// @note Uses `num_keys` counts per sub-range, each sub-range's
+/// counts padded to whole cache lines.
 template <typename C, typename S>
   requires std::invocable<const C&, std::int64_t, std::int64_t,
                           std::span<std::int32_t>>
@@ -194,10 +196,20 @@ std::vector<std::int32_t> counting_scatter(std::int64_t n, std::size_t num_keys,
                                            int num_threads, const C& count,
                                            const S& scatter)
 {
+  // Pad each sub-range's table to whole, aligned cache lines, so that
+  // threads updating their tables do not share cache lines
+  constexpr std::size_t line_size = 64 / sizeof(std::int32_t);
+  const std::size_t stride = (num_keys + line_size - 1) / line_size * line_size;
   const int num_ranges = num_sub_ranges(n, num_threads);
-  std::vector<std::int32_t> pos(num_ranges * num_keys, 0);
-  auto range_pos = [&pos, num_keys](int t)
-  { return std::span<std::int32_t>(pos.data() + t * num_keys, num_keys); };
+  std::vector<std::int32_t> storage(num_ranges * stride + line_size, 0);
+  void* data = storage.data();
+  std::size_t space = storage.size() * sizeof(std::int32_t);
+  std::span<std::int32_t> pos(
+      static_cast<std::int32_t*>(std::align(
+          64, num_ranges * stride * sizeof(std::int32_t), data, space)),
+      num_ranges * stride);
+  auto range_pos = [pos, stride, num_keys](int t)
+  { return pos.subspan(t * stride, num_keys); };
 
   for_each_range(n, num_threads,
                  [&count, &range_pos](int t, std::int64_t i0, std::int64_t i1)
@@ -210,7 +222,7 @@ std::vector<std::int32_t> counting_scatter(std::int64_t n, std::size_t num_keys,
   {
     const std::int32_t start = offset;
     for (int t = 0; t < num_ranges; ++t)
-      offset += std::exchange(pos[t * num_keys + k], offset);
+      offset += std::exchange(pos[t * stride + k], offset);
     key_count[k] = offset - start;
   }
 
