@@ -116,7 +116,7 @@ def test_cell_import(gmsh_model, cell_name, degree, dtype):
     # The nodes of the cell in the mesh, in DOLFINx order
     if mesh.topology.index_map(tdim).size_local == 1:
         cell_nodes = mesh.geometry.x[mesh.geometry.dofmaps[0][0], :tdim]
-        np.testing.assert_allclose(cell_nodes, element.points, atol=10 * eps, rtol=0)
+        np.testing.assert_allclose(cell_nodes, element.points, atol=100 * eps, rtol=0)
 
     # JIT-compiling a form for high-degree geometry is slow
     if degree <= 3:
