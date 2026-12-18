@@ -17,7 +17,6 @@
 #include <span>
 #include <stdexcept>
 #include <thread>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -32,6 +31,28 @@ inline int num_sub_ranges(std::int64_t n, int num_threads)
 {
   return std::max<std::int64_t>(1, std::min<std::int64_t>(num_threads, n));
 }
+
+/// @brief A function on sub-ranges, called as `f(i0, i1)` or, to also
+/// receive the sub-range index, `f(t, i0, i1)`.
+template <typename F>
+concept sub_range_function
+    = std::invocable<const F&, std::int64_t, std::int64_t>
+      or std::invocable<const F&, int, std::int64_t, std::int64_t>;
+
+/// @cond
+namespace impl
+{
+template <sub_range_function F>
+decltype(auto) call_sub_range(const F& f, int t, std::int64_t i0,
+                              std::int64_t i1)
+{
+  if constexpr (std::invocable<const F&, int, std::int64_t, std::int64_t>)
+    return f(t, i0, i1);
+  else
+    return f(i0, i1);
+}
+} // namespace impl
+/// @endcond
 
 /// @brief Apply a function to non-overlapping sub-ranges of `[0, n)`
 /// using multiple threads.
@@ -53,19 +74,9 @@ inline int num_sub_ranges(std::int64_t n, int num_threads)
 /// >= 1.
 /// @param[in] f Function to call. Must be safe to call concurrently on
 /// non-overlapping sub-ranges.
-template <typename F>
-  requires std::invocable<const F&, std::int64_t, std::int64_t>
-           or std::invocable<const F&, int, std::int64_t, std::int64_t>
+template <sub_range_function F>
 void for_each_range(std::int64_t n, int num_threads, const F& f)
 {
-  auto call = [&f](int t, std::int64_t i0, std::int64_t i1)
-  {
-    if constexpr (std::invocable<const F&, int, std::int64_t, std::int64_t>)
-      f(t, i0, i1);
-    else
-      f(i0, i1);
-  };
-
   if (num_threads < 1)
     throw std::invalid_argument("num_threads must be >= 1.");
   if (n < 0)
@@ -74,19 +85,19 @@ void for_each_range(std::int64_t n, int num_threads, const F& f)
   num_threads = num_sub_ranges(n, num_threads);
   if (num_threads == 1)
   {
-    call(0, 0, n);
+    impl::call_sub_range(f, 0, 0, n);
     return;
   }
 
   // Declared before the threads, so it outlives them if thread creation
   // throws
   std::vector<std::exception_ptr> errors(num_threads);
-  auto f_t = [&call, &errors, n, num_threads](int t)
+  auto f_t = [&f, &errors, n, num_threads](int t)
   {
     try
     {
       auto [i0, i1] = local_range(t, n, num_threads);
-      call(t, i0, i1);
+      impl::call_sub_range(f, t, i0, i1);
     }
     catch (...)
     {
@@ -125,24 +136,14 @@ void for_each_range(std::int64_t n, int num_threads, const F& f)
 /// @return Exclusive prefix sums of the counts: entry `t` is the total
 /// count of the sub-ranges before sub-range `t`, and the last entry is
 /// the total. Size common::num_sub_ranges + 1.
-template <std::integral I = std::int32_t, typename F>
-  requires std::invocable<const F&, std::int64_t, std::int64_t>
-           or std::invocable<const F&, int, std::int64_t, std::int64_t>
+template <std::integral I = std::int32_t, sub_range_function F>
 std::vector<I> for_each_range_offsets(std::int64_t n, int num_threads,
                                       const F& f)
 {
   std::vector<I> offsets(num_sub_ranges(n, num_threads) + 1, 0);
   for_each_range(
-      n, num_threads,
-      [&f, &offsets](int t, std::int64_t i0, std::int64_t i1)
-      {
-        if constexpr (std::invocable<const F&, int, std::int64_t, std::int64_t>)
-        {
-          offsets[t + 1] = static_cast<I>(f(t, i0, i1));
-        }
-        else
-          offsets[t + 1] = static_cast<I>(f(i0, i1));
-      });
+      n, num_threads, [&f, &offsets](int t, std::int64_t i0, std::int64_t i1)
+      { offsets[t + 1] = static_cast<I>(impl::call_sub_range(f, t, i0, i1)); });
   std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
   return offsets;
 }
@@ -209,8 +210,8 @@ std::vector<std::int32_t> counting_scatter(std::int64_t n, std::size_t num_keys,
 /// `std::numeric_limits<T>::max()` and
 /// `std::numeric_limits<T>::lowest()`.
 template <typename T>
-  requires std::is_arithmetic_v<T>
-std::pair<T, T> minmax(std::span<const T> x, int num_threads)
+  requires std::integral<T> or std::floating_point<T>
+std::pair<T, T> parallel_minmax(std::span<const T> x, int num_threads)
 {
   std::vector<std::pair<T, T>> range_t(
       num_sub_ranges(x.size(), num_threads),
