@@ -221,7 +221,7 @@ def test_distribute(num_threads) -> None:
     """Rows reach their owner and ghost ranks, independent of the thread count."""
     comm = MPI.COMM_WORLD
     rng = np.random.default_rng(comm.rank)
-    num_rows, degree = 500 + 100 * comm.rank, 4
+    num_rows, degree = 40_000 + 1_000 * comm.rank, 4
     offset = comm.exscan(num_rows) or 0
     rows = np.arange(offset, offset + num_rows, dtype=np.int64)
     data = 10 * rows[:, None] + np.arange(degree, dtype=np.int64)

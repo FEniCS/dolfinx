@@ -46,7 +46,7 @@ TEST_CASE("Create Function Space (mismatch of elements)", "[functionspace]")
 TEST_CASE("Threaded dofmap data matches serial", "[functionspace]")
 {
   mesh::Mesh<double> mesh = mesh::create_box<double>(
-      MPI_COMM_WORLD, {{{0, 0, 0}, {1, 1, 1}}}, {5, 4, 3},
+      MPI_COMM_WORLD, {{{0, 0, 0}, {1, 1, 1}}}, {20, 20, 20},
       mesh::CellType::tetrahedron, {}, mesh::GhostMode::shared_facet);
   std::shared_ptr<mesh::Topology> topology = mesh.topology();
   topology->create_entities(1);
