@@ -23,14 +23,26 @@
 
 namespace dolfinx::common
 {
+/// @brief Default minimum number of items in a sub-range of
+/// common::for_each_range, so that small ranges use fewer threads.
+/// Starting a thread takes several microseconds; for sorting and
+/// similar per-item work, threads pay off from a few thousand items
+/// each.
+inline constexpr std::int64_t min_sub_range_size = 4096;
+
 /// @brief Number of sub-ranges common::for_each_range splits `[0, n)`
-/// into: `min(num_threads, n)`, and at least one.
+/// into: `min(num_threads, n / min_size)`, and at least one.
 /// @param[in] n Size of the range.
 /// @param[in] num_threads Maximum number of threads. Must be >= 1.
+/// @param[in] min_size Minimum number of items in a sub-range. Pass 1
+/// when each item is a large amount of work, e.g. a whole sub-range of
+/// a larger problem. Must be >= 1.
 /// @return Number of sub-ranges.
-inline int num_sub_ranges(std::int64_t n, int num_threads)
+inline int num_sub_ranges(std::int64_t n, int num_threads,
+                          std::int64_t min_size = min_sub_range_size)
 {
-  return std::max<std::int64_t>(1, std::min<std::int64_t>(num_threads, n));
+  return std::max<std::int64_t>(
+      1, std::min<std::int64_t>(num_threads, n / min_size));
 }
 
 /// @brief A function on sub-ranges, called as `f(i0, i1)` or, to also
@@ -58,10 +70,11 @@ decltype(auto) call_sub_range(const F& f, int t, std::int64_t i0,
 /// @brief Apply a function to non-overlapping sub-ranges of `[0, n)`
 /// using multiple threads.
 ///
-/// `[0, n)` is split by common::local_range into `min(num_threads, n)`
-/// (at least one) contiguous sub-ranges, and `f(i0, i1)` is called once
-/// for each sub-range `[i0, i1)`. The first sub-range is processed by
-/// the calling thread. Returns when all calls have completed.
+/// `[0, n)` is split by common::local_range into
+/// common::num_sub_ranges contiguous sub-ranges, and `f(i0, i1)` is
+/// called once for each sub-range `[i0, i1)`. The first sub-range is
+/// processed by the calling thread. Returns when all calls have
+/// completed.
 ///
 /// If `f` is invocable as `f(t, i0, i1)`, it is also passed the
 /// sub-range index `t`, which increases with `i0`. Use it to index
@@ -75,15 +88,20 @@ decltype(auto) call_sub_range(const F& f, int t, std::int64_t i0,
 /// >= 1.
 /// @param[in] f Function to call. Must be safe to call concurrently on
 /// non-overlapping sub-ranges.
+/// @param[in] min_size Minimum number of items in a sub-range, as for
+/// common::num_sub_ranges.
 template <sub_range_function F>
-void for_each_range(std::int64_t n, int num_threads, const F& f)
+void for_each_range(std::int64_t n, int num_threads, const F& f,
+                    std::int64_t min_size = min_sub_range_size)
 {
   if (num_threads < 1)
     throw std::invalid_argument("num_threads must be >= 1.");
   if (n < 0)
     throw std::invalid_argument("Range size must be non-negative.");
+  if (min_size < 1)
+    throw std::invalid_argument("min_size must be >= 1.");
 
-  num_threads = num_sub_ranges(n, num_threads);
+  num_threads = num_sub_ranges(n, num_threads, min_size);
   if (num_threads == 1)
   {
     impl::call_sub_range(f, 0, 0, n);
