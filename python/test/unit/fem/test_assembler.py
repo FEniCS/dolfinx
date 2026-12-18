@@ -190,6 +190,27 @@ def test_assemble_subspace_into_parent_matrix(block_mode, dtype) -> None:
         np.testing.assert_allclose(A.to_dense(), B.to_dense(), atol=10 * np.finfo(xtype).eps)
 
 
+@pytest.mark.parametrize(
+    "subspace_test, subspace_trial", [(True, True), (True, False), (False, True)]
+)
+def test_create_matrix_subspace_block_size(subspace_test, subspace_trial) -> None:
+    domain = create_unit_square(MPI.COMM_WORLD, 4, 3)
+    V = functionspace(domain, ("Lagrange", 1, (3,)))
+    V0 = V.sub(2)
+    u = ufl.TrialFunction(V0 if subspace_trial else V)
+    v = ufl.TestFunction(V0 if subspace_test else V)
+    a = form(inner(u if subspace_trial else u[2], v if subspace_test else v[2]) * dx)
+
+    with pytest.raises(ValueError, match="Dofmap block size must match"):
+        fem.create_matrix(a)
+
+    pattern = fem.create_sparsity_pattern(
+        form(inner(ufl.TrialFunction(V), ufl.TestFunction(V)) * dx)
+    )
+    with pytest.raises(ValueError, match="Dofmap block size must match"):
+        fem.build_sparsity_pattern(pattern, a)
+
+
 @pytest.mark.parametrize("block_mode", [la.BlockMode.compact, la.BlockMode.expanded])
 @pytest.mark.parametrize("vector_test", [True, False])
 def test_assemble_non_square_block_sizes(block_mode, vector_test) -> None:

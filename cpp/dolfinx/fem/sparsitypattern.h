@@ -29,6 +29,24 @@
 
 namespace dolfinx::fem
 {
+namespace impl
+{
+template <std::floating_point U>
+void check_sparsity_block_size(const FunctionSpace<U>& space, int bs)
+{
+  for (const std::shared_ptr<const DofMap>& dofmap : space.dofmaps())
+  {
+    if (dofmap->bs() != bs)
+    {
+      throw std::invalid_argument(
+          "Dofmap block size must match the sparsity pattern block size. "
+          "For a subspace, collapse it before creating the matrix, or "
+          "assemble into a matrix created for the parent space.");
+    }
+  }
+}
+} // namespace impl
+
 /// @brief Extract test (0) and trial (1) function spaces pairs for each
 /// bilinear form for a rectangular array of forms.
 ///
@@ -62,6 +80,8 @@ extract_function_spaces(const std::vector<std::vector<const Form<T, U>*>>& a)
 /// for calling SparsityPattern::assemble.
 /// @param[in] a A bilinear form
 /// @return The corresponding sparsity pattern
+/// @throws std::invalid_argument If a dofmap block size differs from its
+/// index map block size.
 template <dolfinx::scalar T, std::floating_point U>
 la::SparsityPattern create_sparsity_pattern(const Form<T, U>& a)
 {
@@ -79,6 +99,8 @@ la::SparsityPattern create_sparsity_pattern(const Form<T, U>& a)
                               dofmaps[1].get().index_map};
   const std::array bs
       = {dofmaps[0].get().index_map_bs(), dofmaps[1].get().index_map_bs()};
+  for (int i = 0; i < 2; ++i)
+    impl::check_sparsity_block_size(*a.function_spaces()[i], bs[i]);
 
   la::SparsityPattern pattern(mesh->comm(), index_maps, bs);
   build_sparsity_pattern(pattern, a);
@@ -90,6 +112,8 @@ la::SparsityPattern create_sparsity_pattern(const Form<T, U>& a)
 /// for calling SparsityPattern::assemble.
 /// @param[in] pattern The sparsity pattern to add to
 /// @param[in] a A bilinear form
+/// @throws std::invalid_argument If a dofmap block size differs from the
+/// corresponding sparsity pattern block size.
 template <dolfinx::scalar T, std::floating_point U>
 void build_sparsity_pattern(la::SparsityPattern& pattern, const Form<T, U>& a)
 {
@@ -98,6 +122,10 @@ void build_sparsity_pattern(la::SparsityPattern& pattern, const Form<T, U>& a)
     throw std::invalid_argument(
         "Cannot create sparsity pattern. Form is not a bilinear.");
   }
+
+  for (int i = 0; i < 2; ++i)
+    impl::check_sparsity_block_size(*a.function_spaces()[i],
+                                    pattern.block_size(i));
 
   std::shared_ptr mesh = a.mesh();
   assert(mesh);

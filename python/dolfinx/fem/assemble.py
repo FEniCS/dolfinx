@@ -155,6 +155,12 @@ def create_matrix(a: Form, block_mode: la.BlockMode | None = None) -> la.MatrixC
 
     Returns:
         A sparse matrix that the form can be assembled into.
+
+    Raises:
+        ValueError: If a dofmap block size differs from its index map
+            block size. For a subspace with this layout, collapse it to
+            create an independent matrix, or assemble the form into a
+            matrix created for the parent space.
     """
     sp = create_sparsity_pattern(a)
     sp.finalize()
