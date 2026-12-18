@@ -349,7 +349,7 @@ sorted_unique(const std::vector<std::span<const std::int64_t>>& lists,
   std::int64_t vmax = std::numeric_limits<std::int64_t>::lowest();
   for (std::span<const std::int64_t> l : lists)
   {
-    auto [lmin, lmax] = common::minmax(l, num_threads);
+    auto [lmin, lmax] = common::parallel_minmax(l, num_threads);
     vmin = std::min(vmin, lmin);
     vmax = std::max(vmax, lmax);
   }
