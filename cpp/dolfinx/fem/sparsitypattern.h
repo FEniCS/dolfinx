@@ -29,21 +29,6 @@
 
 namespace dolfinx::fem
 {
-namespace impl
-{
-inline void
-check_sparsity_index_map(const DofMap& dofmap,
-                         const std::shared_ptr<const common::IndexMap>& map)
-{
-  if (dofmap.bs() != dofmap.index_map_bs() and dofmap.index_map == map)
-  {
-    throw std::invalid_argument(
-        "Subspace dof indices are incompatible with the parent index map. "
-        "Collapse the subspace or assemble into a parent-space matrix.");
-  }
-}
-} // namespace impl
-
 /// @brief Extract test (0) and trial (1) function spaces pairs for each
 /// bilinear form for a rectangular array of forms.
 ///
@@ -96,8 +81,6 @@ la::SparsityPattern create_sparsity_pattern(const Form<T, U>& a)
                               dofmaps[1].get().index_map};
   const std::array bs
       = {dofmaps[0].get().index_map_bs(), dofmaps[1].get().index_map_bs()};
-  for (int i = 0; i < 2; ++i)
-    impl::check_sparsity_index_map(dofmaps[i], index_maps[i]);
 
   la::SparsityPattern pattern(mesh->comm(), index_maps, bs);
   build_sparsity_pattern(pattern, a);
@@ -120,13 +103,6 @@ void build_sparsity_pattern(la::SparsityPattern& pattern, const Form<T, U>& a)
   {
     throw std::invalid_argument(
         "Cannot create sparsity pattern. Form is not a bilinear.");
-  }
-
-  // All cell types in a space share the index map and block sizes.
-  for (int i = 0; i < 2; ++i)
-  {
-    impl::check_sparsity_index_map(*a.function_spaces()[i]->dofmaps().front(),
-                                   pattern.input_index_map(i));
   }
 
   std::shared_ptr mesh = a.mesh();

@@ -201,13 +201,15 @@ def test_create_matrix_subspace_block_size(subspace_test, subspace_trial) -> Non
     v = ufl.TestFunction(V0 if subspace_test else V)
     a = form(inner(u if subspace_trial else u[2], v if subspace_test else v[2]) * dx)
 
-    with pytest.raises(ValueError, match="incompatible with the parent index map"):
+    msg = "incompatible with the parent index map"
+    with pytest.raises(ValueError, match=msg):
         fem.create_matrix(a)
 
+    # Rejected whatever the pattern block size
     index_map = V.dofmap.index_map
     for bs in (1, 3):
         pattern = la.sparsity_pattern(domain.comm, [index_map, index_map], [bs, bs])
-        with pytest.raises(ValueError, match="incompatible with the parent index map"):
+        with pytest.raises(ValueError, match=msg):
             fem.build_sparsity_pattern(pattern, a)
 
 
