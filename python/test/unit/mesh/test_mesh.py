@@ -754,6 +754,25 @@ def test_create_mesh_cell_reordering_exception() -> None:
         _mesh.create_mesh(MPI.COMM_SELF, cells, domain, x, reorder_fn=reorder)
 
 
+def test_create_mesh_blocked_element() -> None:
+    """Check that a blocked coordinate element can be passed directly."""
+    comm = MPI.COMM_WORLD
+    if comm.rank == 0:
+        cells = np.array([[0, 1, 2], [1, 3, 2]], dtype=np.int64)
+        x = np.array([[0, 0], [1, 0], [0, 1], [1, 1]], dtype=default_real_type)
+    else:
+        cells = np.empty((0, 3), dtype=np.int64)
+        x = np.empty((0, 2), dtype=default_real_type)
+    e = element("Lagrange", "triangle", 1, shape=(2,), dtype=default_real_type)
+    msh = _mesh.create_mesh(comm, cells, e, x)
+    domain = msh.ufl_domain()
+    assert domain is not None
+    assert domain.ufl_coordinate_element() == e
+    cell_map = msh.topology.index_map(2)
+    assert cell_map is not None
+    assert cell_map.size_global == 2
+
+
 @pytest.mark.skip_in_parallel
 def test_create_mesh_unreferenced_nodes() -> None:
     """Nodes that no cell references are dropped from the geometry."""
