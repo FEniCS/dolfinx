@@ -72,7 +72,8 @@ inline constexpr _unsigned_projection unsigned_projection{};
 /// dolfinx::radix_sort(i, [&a](auto i){ return a[i]; }); // yields i = {2, 0,
 /// 1} and a[i] = {1, 2, 3};
 /// @endcode
-/// @tparam BITS The number of bits to sort at a time.
+/// @tparam BITS Number of bits to sort at a time. At most half the
+/// key width is used, e.g. 4 bits for 8-bit keys.
 /// @tparam P Projection type to be applied on range elements to produce
 /// a sorting index.
 /// @tparam R Type of the range to sort.
@@ -84,9 +85,7 @@ template <int BITS = 8, typename P = std::identity,
           std::ranges::random_access_range R>
 constexpr void radix_sort(R&& range, P proj = {})
 {
-  using bits_t = std::make_unsigned_t<
-      std::remove_cvref_t<std::invoke_result_t<P, std::iter_value_t<R>>>>;
-  constexpr bits_t _BITS = BITS;
+  static_assert(BITS >= 1, "BITS must be positive");
 
   // Value type
   using T = std::iter_value_t<R>;
@@ -97,29 +96,28 @@ constexpr void radix_sort(R&& range, P proj = {})
 
   if constexpr (!std::is_same_v<uI, I>)
   {
-    radix_sort<_BITS>(std::forward<R>(range), [&proj](const T& e) -> uI
-                      { return unsigned_projection(proj(e)); });
+    radix_sort<BITS>(std::forward<R>(range), [&proj](const T& e) -> uI
+                     { return unsigned_projection(proj(e)); });
     return;
   }
 
   if (range.size() <= 1)
     return;
 
-  // Sort N bits at a time
-  static_assert(BITS < std::numeric_limits<uI>::digits,
-                "BITS must be smaller than the key width");
-  constexpr std::size_t bucket_size = std::size_t{1} << _BITS;
-  uI mask = (uI(1) << _BITS) - 1;
+  // Sort `digit` bits at a time. Wider digits than half the key would
+  // make the counters cost more than the sort.
+  constexpr int digit = std::min(BITS, std::numeric_limits<uI>::digits / 2);
+  constexpr std::size_t bucket_size = std::size_t{1} << digit;
+  uI mask = (uI(1) << digit) - 1;
   constexpr uI top_bit = uI(1) << (sizeof(uI) * 8 - 1);
 
-  // Adjacency list arrays for computing insertion position. counter is
-  // pre-filled below with the first pass's histogram (bucketing on the
-  // low BITS bits, which is always the correct pass-0 bucket regardless
-  // of the top-bit special case), so that pass can skip a second full
-  // traversal to build it. Heap-allocated: with 16-bit digits they
-  // take 1 MiB, more than a worker thread's stack on some platforms.
+  // Count per bucket, then the bucket's insertion cursor. Pre-filled
+  // below with the first pass's histogram (bucketing on the low `digit`
+  // bits, which is always the correct pass-0 bucket regardless of the
+  // top-bit special case), so that pass can skip a second traversal.
+  // Heap-allocated: with 16-bit digits it takes 512 KiB, as much as a
+  // worker thread's whole stack on some platforms.
   std::vector<std::size_t> counter(bucket_size, 0);
-  std::vector<std::size_t> offset(bucket_size);
 
   // Single pass computing the maximum projected value, whether all
   // elements share the top bit (in which case it carries no ordering
@@ -143,7 +141,7 @@ constexpr void radix_sort(R&& range, P proj = {})
   I its = 0;
   while (max_value)
   {
-    max_value >>= _BITS;
+    max_value >>= digit;
     its++;
   }
 
@@ -163,18 +161,17 @@ constexpr void radix_sort(R&& range, P proj = {})
         counter[(proj(c) & mask) >> mask_offset]++;
     }
 
-    // Exclusive prefix sum, used directly as the insertion cursor for
-    // each bucket
-    std::exclusive_scan(counter.begin(), counter.end(), offset.begin(),
+    // In-place exclusive prefix sum: counts become insertion cursors
+    std::exclusive_scan(counter.begin(), counter.end(), counter.begin(),
                         std::size_t{0});
     for (auto c : current_perm)
     {
       uI bucket = (proj(c) & mask) >> mask_offset;
-      next_perm[offset[bucket]++] = c;
+      next_perm[counter[bucket]++] = c;
     }
 
-    mask = mask << _BITS;
-    mask_offset += _BITS;
+    mask = mask << digit;
+    mask_offset += digit;
 
     std::swap(current_perm, next_perm);
   }
@@ -269,24 +266,15 @@ bool row_less(std::span<const S> x, std::int32_t a, std::int32_t b,
 
 /// @brief Stable radix sort of `rows` by columns `x`, most (`x[0]`) to
 /// least significant. 16-bit digits only pay off for many rows: each
-/// pass zeroes 2^16 counters. 1-byte keys use 4-bit digits, as
-/// radix_sort() requires digits narrower than the key.
+/// pass zeroes 2^16 counters.
 template <typename S>
 void radix_sort_rows(std::span<std::int32_t> rows, std::span<const S> x)
 {
-  using T = typename S::value_type;
   for (const S& col : x | std::views::reverse)
   {
     auto key = [col](std::int32_t i) { return col[i]; };
-    if constexpr (sizeof(T) == 1)
-      radix_sort<4>(rows, key);
-    else if constexpr (sizeof(T) >= 4)
-    {
-      if (rows.size() > (1 << 16))
-        radix_sort<16>(rows, key);
-      else
-        radix_sort<8>(rows, key);
-    }
+    if (rows.size() > (1 << 16))
+      radix_sort<16>(rows, key);
     else
       radix_sort<8>(rows, key);
   }
