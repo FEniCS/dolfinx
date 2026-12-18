@@ -25,7 +25,7 @@ TEMPLATE_TEST_CASE("Test radix sort", "[vector][template]", std::int16_t,
                    std::int32_t, std::int64_t, std::uint16_t, std::uint32_t,
                    std::uint64_t)
 {
-  auto vec_size = GENERATE(100, 1000, 10000);
+  auto vec_size = GENERATE(100, 1000, 10000, 70000);
   std::vector<TestType> vec;
   vec.reserve(vec_size);
 
@@ -188,4 +188,44 @@ TEMPLATE_TEST_CASE("Test column-major argsort", "[sort]", std::int16_t,
     CHECK(dolfinx::sort_by_perm(xm, num_threads) == ref);
     CHECK(dolfinx::sort_by_perm(x, num_threads) == ref);
   }
+}
+
+TEMPLATE_TEST_CASE("Test column-major argsort (wide first column)", "[sort]",
+                   std::int8_t, std::uint8_t, std::int16_t, std::int32_t,
+                   std::int64_t)
+{
+  using T = TestType;
+
+  // First-column range wider than the number of rows, so no serial
+  // counting sort. 200000 rows give threaded groups of more than 2^16
+  // rows, which radix sort with 16-bit digits on worker threads.
+  const std::size_t shape0 = GENERATE(100, 1000, 200000);
+  const std::size_t shape1 = GENERATE(1, 2, 3);
+
+  std::mt19937 engine;
+  std::uniform_int_distribution<std::int64_t> dist(
+      std::numeric_limits<T>::lowest(),
+      std::min<std::int64_t>(std::numeric_limits<T>::max(), 100'000'000));
+  std::vector<std::vector<T>> cols(shape1, std::vector<T>(shape0));
+  for (std::vector<T>& c : cols)
+  {
+    std::ranges::generate(c, [&dist, &engine]()
+                          { return static_cast<T>(dist(engine)); });
+  }
+
+  std::vector<std::int32_t> ref(shape0);
+  std::iota(ref.begin(), ref.end(), 0);
+  std::ranges::stable_sort(ref,
+                           [&cols](std::int32_t a, std::int32_t b)
+                           {
+                             for (const std::vector<T>& c : cols)
+                             {
+                               if (c[a] != c[b])
+                                 return c[a] < c[b];
+                             }
+                             return false;
+                           });
+
+  for (int num_threads : {1, 2, 3, 7})
+    CHECK(dolfinx::sort_by_perm(cols, num_threads) == ref);
 }
