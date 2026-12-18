@@ -218,14 +218,8 @@ public:
   /// matrix entry is individual. In the "expanded" case, the sparsity
   /// is expanded for every entry in the block, and the block size of
   /// the matrix is set to `(1, 1)`.
-  /// @param[in] enable_scatter_rev Build the communication plan for
-  /// reverse scattering ghost rows. Set to false only when each rank
-  /// assembles complete owned rows. All ranks must use the same value.
-  /// If disabled, the row and column layout is unchanged and calling
-  /// scatter_rev(), scatter_rev_begin() or scatter_rev_end() throws.
   template <SparsityImplementation T>
-  MatrixCSR(const T& p, BlockMode mode = BlockMode::compact,
-            bool enable_scatter_rev = true);
+  MatrixCSR(const T& p, BlockMode mode = BlockMode::compact);
 
   // Copy constructor (deleted). Copying deep-copies the matrix data and
   // duplicates the communicator, which is collective.
@@ -389,6 +383,10 @@ public:
     scatter_rev_end();
   }
 
+  /// @brief Setup the communication pattern for reverse scatter of ghost
+  /// rows to their owning ranks.
+  void setup_scatter_rev();
+
   /// @brief Begin transfer of ghost row data to owning ranks, where it
   /// will be accumulated into existing owned rows.
   ///
@@ -400,7 +398,14 @@ public:
   /// only occurs with `scatter_rev_end()`.
   void scatter_rev_begin()
   {
-    check_scatter_rev();
+    check_not_finalized();
+    if (_comm.comm() == MPI_COMM_NULL)
+    {
+      throw std::runtime_error(
+          "MatrixCSR::scatter_rev_begin() called on matrix with no "
+          "scatter_rev communication plan.");
+    }
+
     const std::int32_t local_size0 = _index_maps[0]->size_local();
     const std::int32_t num_ghosts0 = _index_maps[0]->num_ghosts();
     const int bs2 = _bs[0] * _bs[1];
@@ -452,7 +457,14 @@ public:
   /// zeroed.
   void scatter_rev_end()
   {
-    check_scatter_rev();
+    check_not_finalized();
+    if (_comm.comm() == MPI_COMM_NULL)
+    {
+      throw std::runtime_error(
+          "MatrixCSR::scatter_rev_end() called on matrix with no "
+          "scatter_rev communication plan.");
+    }
+
     int status = MPI_Wait(&_request.request(), MPI_STATUS_IGNORE);
     dolfinx::MPI::check_error(_comm.comm(), status);
 
@@ -726,14 +738,6 @@ private:
     }
   }
 
-  void check_scatter_rev() const
-  {
-    check_not_finalized();
-
-    if (_comm.comm() == MPI_COMM_NULL)
-      throw std::runtime_error("Reverse scatter was disabled at construction.");
-  }
-
   // Combine x into the matrix entries by op(entry, value), dispatching
   // on the matrix and data block sizes. Implements set() and add().
   template <int BS0, int BS1, typename OP>
@@ -764,8 +768,7 @@ private:
 /** @copydoc MatrixCSR::MatrixCSR */
 template <typename U, typename V, typename W, typename X>
 template <SparsityImplementation SparsityType>
-MatrixCSR<U, V, W, X>::MatrixCSR(const SparsityType& p, BlockMode mode,
-                                 bool enable_scatter_rev)
+MatrixCSR<U, V, W, X>::MatrixCSR(const SparsityType& p, BlockMode mode)
     : _index_maps({p.index_map(0), p.index_map(1)}), _block_mode(mode),
       _bs({p.block_size(0), p.block_size(1)}),
       _data(p.graph().first.size() * _bs[0] * _bs[1], 0),
@@ -839,11 +842,10 @@ MatrixCSR<U, V, W, X>::MatrixCSR(const SparsityType& p, BlockMode mode,
                            std::back_inserter(_off_diagonal_offset),
                            std::plus{});
   }
+}
 
-  // Skip reverse-scatter setup when owned rows are complete.
-  if (!enable_scatter_rev)
-    return;
-
+void MatrixCSR<U, V, W, X>::setup_scatter_rev()
+{
   // Some short-hand
   std::array local_size
       = {_index_maps[0]->size_local(), _index_maps[1]->size_local()};
@@ -856,7 +858,7 @@ MatrixCSR<U, V, W, X>::MatrixCSR(const SparsityType& p, BlockMode mode,
   std::span dest_ranks = _index_maps[0]->dest();
 
   // Create neighbourhood communicator (owner <- ghost)
-  MPI_Comm comm;
+  MPI_Comm comm = MPI_COMM_NULL;
   MPI_Dist_graph_create_adjacent(_index_maps[0]->comm(), dest_ranks.size(),
                                  dest_ranks.data(), MPI_UNWEIGHTED,
                                  src_ranks.size(), src_ranks.data(),
