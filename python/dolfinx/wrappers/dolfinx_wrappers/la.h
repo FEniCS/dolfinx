@@ -8,6 +8,7 @@
 
 #include "array.h"
 #include "numpy_dtype.h"
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstddef>
@@ -82,6 +83,19 @@ void insert_matrix_values(
   const std::span x_span(x.data(), x.size());
   const std::span rows_span(rows.data(), rows.size());
   const std::span cols_span(cols.data(), cols.size());
+
+  // Kernels check indices only in debug builds. Data block row r covers
+  // scalar rows [r * bs, (r + 1) * bs).
+  const std::int64_t num_scalar_rows
+      = std::int64_t(A.num_all_rows()) * A.block_size()[0];
+  if (std::ranges::any_of(
+          rows_span, [bs, num_scalar_rows](std::int32_t r)
+          { return r < 0 or (std::int64_t(r) + 1) * bs > num_scalar_rows; }))
+  {
+    throw std::out_of_range("Index out of range in rows array.");
+  }
+  if (std::ranges::any_of(cols_span, [](std::int32_t c) { return c < 0; }))
+    throw std::out_of_range("Index out of range in cols array.");
 
   if constexpr (Add)
     A.add(x_span, rows_span, cols_span, bs, bs);

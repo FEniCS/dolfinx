@@ -183,7 +183,7 @@ void insert_blocked_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
     if (xrows[r] < 0 or xrows[r] >= (std::ssize(row_ptr) - 1) / bs0)
       throw std::out_of_range("Local row out of range");
 #endif
-    const std::int32_t row = xrows[r] * bs0;
+    const std::int64_t row = std::int64_t(xrows[r]) * bs0;
 
     for (decltype(+bs0) i = 0; i < bs0; ++i)
     {

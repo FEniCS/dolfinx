@@ -377,6 +377,27 @@ def test_insert_column_block_out_of_range(op) -> None:
     assert not np.any(A.data)
 
 
+@pytest.mark.parametrize("op", ["add", "set"])
+@pytest.mark.parametrize("row", [-1, 2, 1431655766])
+def test_insert_row_block_out_of_range(op, row) -> None:
+    A = matrix_csr(create_test_sparsity(6, 1))
+    # Row 2 ends past the last row; 1431655766 * 3 wraps to 2 in 32-bit.
+    rows = np.array([row], dtype=np.int32)
+    cols = np.array([0], dtype=np.int32)
+    with pytest.raises(IndexError, match="rows array"):
+        getattr(A, op)(np.ones(9), rows, cols, 3)
+    assert not np.any(A.data)
+
+
+@pytest.mark.parametrize("op", ["add", "set"])
+def test_insert_negative_column(op) -> None:
+    A = matrix_csr(create_test_sparsity(6, 1))
+    rows = np.array([0], dtype=np.int32)
+    cols = np.array([-1], dtype=np.int32)
+    with pytest.raises(IndexError, match="cols array"):
+        getattr(A, op)(np.ones(1), rows, cols, 1)
+
+
 @pytest.mark.parametrize("dtype", [np.float32, np.float64, np.complex64, np.complex128])
 def test_bad_entry(dtype) -> None:
     sp = create_test_sparsity(6, 1)
