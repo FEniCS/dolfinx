@@ -8,16 +8,21 @@
 
 #include "array.h"
 #include "numpy_dtype.h"
+#include <array>
 #include <bit>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/Scatterer.h>
+#include <dolfinx/common/types.h>
 #include <dolfinx/la/MatrixCSR.h>
+#include <dolfinx/la/SparsityPattern.h>
 #include <dolfinx/la/Vector.h>
 #include <dolfinx/la/matmul.h>
 #include <dolfinx/la/mattrans.h>
 #include <dolfinx/la/utils.h>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <nanobind/nanobind.h>
@@ -25,16 +30,18 @@
 #include <nanobind/stl/array.h>
 #include <nanobind/stl/complex.h>
 #include <nanobind/stl/shared_ptr.h>
-#include <nanobind/stl/string_view.h>
 #include <nanobind/stl/vector.h>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #if defined(HAS_SUPERLU_DIST)
 #include <dolfinx/la/superlu_dist.h>
+#include <nanobind/stl/string_view.h>
+#include <new>
 #endif
 
 namespace dolfinx_wrappers
