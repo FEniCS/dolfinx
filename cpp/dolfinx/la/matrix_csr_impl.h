@@ -264,6 +264,7 @@ void insert_mismatched_csr(U&& data, const V& cols, const W& row_ptr,
     std::int32_t block_row = row % mbs0;
     for (int i = 0; i < bs0; ++p, block_row = 0)
     {
+      // The bs0 == 1 test lets a compile-time 1 fold the loop.
       const int ni = bs0 == 1 ? 1 : std::min<int>(bs0 - i, mbs0 - block_row);
       const typename X::value_type* xr = x.data() + (r * bs0 + i) * x_row_size;
       auto first = cols.begin() + row_ptr[p];
@@ -285,6 +286,7 @@ void insert_mismatched_csr(U&& data, const V& cols, const W& row_ptr,
           if (it == last or *it != q)
             throw std::out_of_range("Entry not in sparsity");
 
+          // As for ni.
           const int nj
               = bs1 == 1 ? 1 : std::min<int>(bs1 - j, mbs1 - block_col);
           const std::size_t d = it - cols.begin();

@@ -366,11 +366,6 @@ void declare_assembly_functions(nanobind::module_& m)
         // All cell types of a mixed-topology mesh use the same block sizes.
         const auto& dofmap0 = *a.function_spaces().at(0)->dofmaps().front();
         const auto& dofmap1 = *a.function_spaces().at(1)->dofmaps().front();
-        if (dofmap0.index_map_bs() != dofmap1.index_map_bs())
-        {
-          throw std::invalid_argument(
-              "Non-square blocksize unsupported in Python.");
-        }
         auto assemble = [&a, &constants, &coefficients, &_dof_marker0,
                          &_dof_marker1](auto mat_add)
         {

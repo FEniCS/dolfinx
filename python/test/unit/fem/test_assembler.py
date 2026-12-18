@@ -191,6 +191,41 @@ def test_assemble_subspace_into_parent_matrix(block_mode, dtype) -> None:
 
 
 @pytest.mark.parametrize("block_mode", [la.BlockMode.compact, la.BlockMode.expanded])
+@pytest.mark.parametrize("vector_test", [True, False])
+def test_assemble_non_square_block_sizes(block_mode, vector_test) -> None:
+    """Check a form on spaces with different block sizes against its action."""
+    domain = create_unit_square(MPI.COMM_WORLD, 5, 4)
+    V = functionspace(domain, ("Lagrange", 1, (2,)))
+    Q = functionspace(domain, ("Lagrange", 2))
+    if vector_test:
+        p, v = ufl.TrialFunction(Q), ufl.TestFunction(V)
+        a = inner(ufl.grad(p), v) * dx
+        trial_space = Q
+    else:
+        u, q = ufl.TrialFunction(V), ufl.TestFunction(Q)
+        a = inner(u, ufl.grad(q)) * dx
+        trial_space = V
+
+    A = assemble_matrix(form(a), block_mode=block_mode)
+    A.scatter_reverse()
+
+    f = Function(trial_space)
+    f.x.array[:] = np.random.default_rng(3).random(f.x.array.size)
+    f.x.scatter_forward()
+    b = assemble_vector(form(ufl.action(a, f)))
+    b.scatter_reverse(la.InsertMode.add)
+
+    # The matrix column map can have more ghosts than the trial space.
+    bs1 = A.block_size[1]
+    x = la.vector(A.index_map(1), bs1)
+    num_owned = A.index_map(1).size_local * bs1
+    x.array[:num_owned] = f.x.array[:num_owned]
+    x.scatter_forward()
+    y = A.to_scipy() @ x.array
+    np.testing.assert_allclose(y, b.array[: y.size], rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("block_mode", [la.BlockMode.compact, la.BlockMode.expanded])
 @pytest.mark.parametrize("bs", [4, 10])
 def test_assemble_large_blocks(block_mode, bs) -> None:
     domain = create_unit_square(MPI.COMM_WORLD, 4, 3)
