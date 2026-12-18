@@ -201,14 +201,31 @@ def test_create_matrix_subspace_block_size(subspace_test, subspace_trial) -> Non
     v = ufl.TestFunction(V0 if subspace_test else V)
     a = form(inner(u if subspace_trial else u[2], v if subspace_test else v[2]) * dx)
 
-    with pytest.raises(ValueError, match="Dofmap block size must match"):
+    with pytest.raises(ValueError, match="incompatible with the parent index map"):
         fem.create_matrix(a)
 
-    pattern = fem.create_sparsity_pattern(
-        form(inner(ufl.TrialFunction(V), ufl.TestFunction(V)) * dx)
-    )
-    with pytest.raises(ValueError, match="Dofmap block size must match"):
-        fem.build_sparsity_pattern(pattern, a)
+    index_map = V.dofmap.index_map
+    for bs in (1, 3):
+        pattern = la.sparsity_pattern(domain.comm, [index_map, index_map], [bs, bs])
+        with pytest.raises(ValueError, match="incompatible with the parent index map"):
+            fem.build_sparsity_pattern(pattern, a)
+
+
+def test_build_sparsity_pattern_custom_block_sizes() -> None:
+    domain = create_unit_square(MPI.COMM_WORLD, 4, 3)
+    V = functionspace(domain, ("Lagrange", 1))
+    a = form(inner(ufl.TrialFunction(V), ufl.TestFunction(V)) * dx)
+
+    index_map = V.dofmap.index_map
+    blocked = la.sparsity_pattern(domain.comm, [index_map, index_map], [2, 2])
+    fem.build_sparsity_pattern(blocked, a)
+    blocked.finalize()
+
+    scalar = fem.create_sparsity_pattern(a)
+    scalar.finalize()
+    np.testing.assert_array_equal(blocked.graph[0], scalar.graph[0])
+    np.testing.assert_array_equal(blocked.graph[1], scalar.graph[1])
+    assert tuple(la.matrix_csr(blocked).block_size) == (2, 2)
 
 
 @pytest.mark.parametrize("block_mode", [la.BlockMode.compact, la.BlockMode.expanded])
