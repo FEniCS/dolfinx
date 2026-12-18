@@ -363,7 +363,8 @@ void counting_sort(const R& rows, std::span<std::int32_t> out,
 /// radix_sort_rows(). Rows of a band stay in input order, so the
 /// result equals the serial one. With one sub-range, the rows are
 /// sorted by counting_sort().
-/// @pre `width < x.front().size()` or `num_threads > 1`.
+/// @pre `width < x.front().size()`, or common::num_sub_ranges of
+/// `x.front().size()` and `num_threads` is greater than one.
 template <typename S>
 std::vector<std::int32_t> banded_sort(std::span<const S> x,
                                       typename S::value_type x0_min,
@@ -422,6 +423,7 @@ std::vector<std::int32_t> banded_sort(std::span<const S> x,
                                  band_start.end() - 1, target));
   }
 
+  // Each item is a group of rows, so one group per thread
   common::for_each_range(
       num_ranges, num_threads,
       [&group_band, &band_start, &banded, &perm, x, x0_min, shift, width,
@@ -452,7 +454,8 @@ std::vector<std::int32_t> banded_sort(std::span<const S> x,
             radix_sort_rows(rows_out, x);
           }
         }
-      });
+      },
+      1);
 
   return perm;
 }
@@ -498,7 +501,7 @@ std::vector<std::int32_t> sort_by_perm(const R& x, int num_threads = 1)
 
   auto [x0_min, x0_max] = common::parallel_minmax(cols.front(), num_threads);
   const std::uint64_t width = sort_impl::unsigned_distance(x0_max, x0_min);
-  if (width < shape0 or num_threads > 1)
+  if (width < shape0 or common::num_sub_ranges(shape0, num_threads) > 1)
     return sort_impl::banded_sort(std::span(cols), x0_min, width, num_threads);
 
   std::vector<std::int32_t> perm(shape0);
