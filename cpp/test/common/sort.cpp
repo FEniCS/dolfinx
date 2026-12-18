@@ -229,3 +229,20 @@ TEMPLATE_TEST_CASE("Test column-major argsort (wide first column)", "[sort]",
   for (int num_threads : {1, 2, 3, 7})
     CHECK(dolfinx::sort_by_perm(cols, num_threads) == ref);
 }
+
+TEST_CASE("Test rows_equal", "[sort]")
+{
+  // Rows 0 and 2 are equal; row 1 differs from both in column 1 only
+  const std::vector<std::vector<std::int64_t>> cols{{4, 4, 4}, {-1, 7, -1}};
+  const std::vector<std::span<const std::int64_t>> x(cols.begin(), cols.end());
+  for (std::int32_t a : {0, 1, 2})
+  {
+    for (std::int32_t b : {0, 1, 2})
+    {
+      const bool equal = a == b or a + b == 2;
+      CHECK(dolfinx::rows_equal(cols, a, b) == equal);
+      CHECK(dolfinx::rows_equal(x, a, b) == equal);
+      CHECK(dolfinx::rows_equal(std::span(x), a, b) == equal);
+    }
+  }
+}

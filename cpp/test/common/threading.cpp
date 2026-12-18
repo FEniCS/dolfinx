@@ -149,8 +149,9 @@ TEST_CASE("Threaded minmax", "[threading]")
   for (std::size_t i = 0; i < n; ++i)
     x[i] = static_cast<std::int64_t>((i * 7919) % 1009) - 500;
 
-  auto [x_min, x_max] = dolfinx::common::parallel_minmax(
-      std::span<const std::int64_t>(x), num_threads);
+  auto [x_min, x_max] = dolfinx::common::parallel_minmax(x, num_threads);
+  CHECK(dolfinx::common::parallel_minmax(std::span(x), num_threads)
+        == std::pair(x_min, x_max));
   if (n == 0)
   {
     CHECK(x_min == std::numeric_limits<std::int64_t>::max());

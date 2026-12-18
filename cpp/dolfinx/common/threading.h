@@ -14,6 +14,7 @@
 #include <exception>
 #include <limits>
 #include <numeric>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <thread>
@@ -203,16 +204,21 @@ std::vector<std::int32_t> counting_scatter(std::int64_t n, std::size_t num_keys,
 }
 
 /// @brief Minimum and maximum of values, using multiple threads.
-/// @param[in] x Values.
+/// @param[in] values Values, e.g. a `std::vector` or `std::span`.
 /// @param[in] num_threads Maximum number of threads to use. Must be
 /// >= 1.
-/// @return Minimum and maximum of `x`. If `x` is empty,
+/// @return Minimum and maximum of `values`. If `values` is empty,
 /// `std::numeric_limits<T>::max()` and
-/// `std::numeric_limits<T>::lowest()`.
-template <typename T>
-  requires std::integral<T> or std::floating_point<T>
-std::pair<T, T> parallel_minmax(std::span<const T> x, int num_threads)
+/// `std::numeric_limits<T>::lowest()`, where `T` is the value type.
+template <typename R>
+  requires std::ranges::contiguous_range<R> and std::ranges::sized_range<R>
+           and (std::integral<std::ranges::range_value_t<R>>
+                or std::floating_point<std::ranges::range_value_t<R>>)
+std::pair<std::ranges::range_value_t<R>, std::ranges::range_value_t<R>>
+parallel_minmax(const R& values, int num_threads)
 {
+  using T = std::ranges::range_value_t<R>;
+  const std::span<const T> x(values);
   std::vector<std::pair<T, T>> range_t(
       num_sub_ranges(x.size(), num_threads),
       {std::numeric_limits<T>::max(), std::numeric_limits<T>::lowest()});

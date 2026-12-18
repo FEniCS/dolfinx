@@ -509,15 +509,17 @@ std::vector<std::int32_t> sort_by_perm(const R& x, int num_threads = 1)
 }
 
 /// @brief Test whether two rows of a column-major 2D array are equal.
-/// @param[in] x Columns of the array.
+/// @param[in] x Columns of the array, e.g. a `std::vector` or
+/// `std::span` of `std::span`s or of `std::vector`s.
 /// @param[in] a First row.
 /// @param[in] b Second row.
 /// @return `true` if `x[k][a] == x[k][b]` for every column `k`.
-template <typename S>
-bool rows_equal(std::span<const S> x, std::int32_t a, std::int32_t b)
+template <std::ranges::input_range R>
+  requires std::ranges::random_access_range<std::ranges::range_reference_t<R>>
+bool rows_equal(const R& x, std::int32_t a, std::int32_t b)
 {
   return std::ranges::all_of(x,
-                             [a, b](const S& col) { return col[a] == col[b]; });
+                             [a, b](auto&& col) { return col[a] == col[b]; });
 }
 
 /// @brief Visit the runs of equal entries of `perm` that start at
