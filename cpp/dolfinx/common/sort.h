@@ -10,7 +10,6 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <boost/sort/sample_sort/sample_sort.hpp>
 #include <cassert>
 #include <concepts>
 #include <cstdint>
@@ -73,7 +72,8 @@ inline constexpr _unsigned_projection unsigned_projection{};
 /// dolfinx::radix_sort(i, [&a](auto i){ return a[i]; }); // yields i = {2, 0,
 /// 1} and a[i] = {1, 2, 3};
 /// @endcode
-/// @tparam BITS The number of bits to sort at a time.
+/// @tparam BITS Number of bits to sort at a time. At most half the
+/// key width is used, e.g. 4 bits for 8-bit keys.
 /// @tparam P Projection type to be applied on range elements to produce
 /// a sorting index.
 /// @tparam R Type of the range to sort.
@@ -85,9 +85,7 @@ template <int BITS = 8, typename P = std::identity,
           std::ranges::random_access_range R>
 constexpr void radix_sort(R&& range, P proj = {})
 {
-  using bits_t = std::make_unsigned_t<
-      std::remove_cvref_t<std::invoke_result_t<P, std::iter_value_t<R>>>>;
-  constexpr bits_t _BITS = BITS;
+  static_assert(BITS >= 1, "BITS must be positive");
 
   // Value type
   using T = std::iter_value_t<R>;
@@ -98,26 +96,28 @@ constexpr void radix_sort(R&& range, P proj = {})
 
   if constexpr (!std::is_same_v<uI, I>)
   {
-    radix_sort<_BITS>(std::forward<R>(range), [&proj](const T& e) -> uI
-                      { return unsigned_projection(proj(e)); });
+    radix_sort<BITS>(std::forward<R>(range), [&proj](const T& e) -> uI
+                     { return unsigned_projection(proj(e)); });
     return;
   }
 
   if (range.size() <= 1)
     return;
 
-  // Sort N bits at a time
-  constexpr uI bucket_size = 1 << _BITS;
-  uI mask = (uI(1) << _BITS) - 1;
+  // Sort `digit` bits at a time. Wider digits than half the key would
+  // make the counters cost more than the sort.
+  constexpr int digit = std::min(BITS, std::numeric_limits<uI>::digits / 2);
+  constexpr std::size_t bucket_size = std::size_t{1} << digit;
+  uI mask = (uI(1) << digit) - 1;
   constexpr uI top_bit = uI(1) << (sizeof(uI) * 8 - 1);
 
-  // Adjacency list arrays for computing insertion position. counter is
-  // pre-filled below with the first pass's histogram (bucketing on the
-  // low BITS bits, which is always the correct pass-0 bucket regardless
-  // of the top-bit special case), so that pass can skip a second full
-  // traversal to build it.
-  std::array<I, bucket_size> counter{};
-  std::array<I, bucket_size> offset;
+  // Count per bucket, then the bucket's insertion cursor. Pre-filled
+  // below with the first pass's histogram (bucketing on the low `digit`
+  // bits, which is always the correct pass-0 bucket regardless of the
+  // top-bit special case), so that pass can skip a second traversal.
+  // Heap-allocated: with 16-bit digits it takes 512 KiB, as much as a
+  // worker thread's whole stack on some platforms.
+  std::vector<std::size_t> counter(bucket_size, 0);
 
   // Single pass computing the maximum projected value, whether all
   // elements share the top bit (in which case it carries no ordering
@@ -141,7 +141,7 @@ constexpr void radix_sort(R&& range, P proj = {})
   I its = 0;
   while (max_value)
   {
-    max_value >>= _BITS;
+    max_value >>= digit;
     its++;
   }
 
@@ -161,17 +161,17 @@ constexpr void radix_sort(R&& range, P proj = {})
         counter[(proj(c) & mask) >> mask_offset]++;
     }
 
-    // Exclusive prefix sum, used directly as the insertion cursor for
-    // each bucket
-    std::exclusive_scan(counter.begin(), counter.end(), offset.begin(), I(0));
+    // In-place exclusive prefix sum: counts become insertion cursors
+    std::exclusive_scan(counter.begin(), counter.end(), counter.begin(),
+                        std::size_t{0});
     for (auto c : current_perm)
     {
       uI bucket = (proj(c) & mask) >> mask_offset;
-      next_perm[offset[bucket]++] = c;
+      next_perm[counter[bucket]++] = c;
     }
 
-    mask = mask << _BITS;
-    mask_offset += _BITS;
+    mask = mask << digit;
+    mask_offset += digit;
 
     std::swap(current_perm, next_perm);
   }
@@ -264,6 +264,22 @@ bool row_less(std::span<const S> x, std::int32_t a, std::int32_t b,
   return false;
 }
 
+/// @brief Stable radix sort of `rows` by columns `x`, most (`x[0]`) to
+/// least significant. 16-bit digits only pay off for many rows: each
+/// pass zeroes 2^16 counters.
+template <typename S>
+void radix_sort_rows(std::span<std::int32_t> rows, std::span<const S> x)
+{
+  for (const S& col : x | std::views::reverse)
+  {
+    auto key = [col](std::int32_t i) { return col[i]; };
+    if (rows.size() > (1 << 16))
+      radix_sort<16>(rows, key);
+    else
+      radix_sort<8>(rows, key);
+  }
+}
+
 /// @brief Stable sort of rows of a column-major 2D array: counting sort
 /// on the first column, then a stable sort of each run of equal
 /// first-column values on the other columns.
@@ -297,17 +313,20 @@ void counting_sort(const R& rows, std::span<std::int32_t> out,
   if (x.size() == 1)
     return;
 
-  // Stable sort of each bucket on the remaining columns. Buckets are
-  // typically small, so insertion sort is used below a size limit.
+  // Stable sort of each bucket on the remaining columns: insertion
+  // sort for small buckets, radix sort for large ones.
   auto less
       = [x](std::int32_t a, std::int32_t b) { return row_less(x, a, b, 1); };
   constexpr std::int32_t insertion_sort_max = 32;
+  constexpr std::int32_t radix_sort_min = 512;
   std::int32_t b0 = 0;
   for (std::size_t b = 0; b < num_buckets; ++b)
   {
     const std::int32_t b1 = offsets[b];
-    if (b1 - b0 > insertion_sort_max)
-      std::stable_sort(out.begin() + b0, out.begin() + b1, less);
+    if (b1 - b0 > radix_sort_min)
+      radix_sort_rows(out.subspan(b0, b1 - b0), x.subspan(1));
+    else if (b1 - b0 > insertion_sort_max)
+      std::ranges::stable_sort(out.subspan(b0, b1 - b0), less);
     else
     {
       for (std::int32_t i = b0 + 1; i < b1; ++i)
@@ -323,18 +342,21 @@ void counting_sort(const R& rows, std::span<std::int32_t> out,
   }
 }
 
-/// @brief counting_sort() of all rows, using up to `num_threads`
-/// threads.
+/// @brief Sort all rows, using up to `num_threads` threads.
 ///
 /// Rows are scattered stably into coarse bands of buckets, using
 /// per-thread band counts. The bands are split into balanced groups,
-/// and each group is sorted by counting_sort() on one thread. Rows of
-/// a band stay in input order, so the result equals the serial one.
-/// With one sub-range, the rows are sorted serially.
+/// and each group is sorted on one thread: by counting_sort() if its
+/// buckets are at most four times its rows, otherwise by
+/// radix_sort_rows(). Rows of a band stay in input order, so the
+/// result equals the serial one. With one sub-range, the rows are
+/// sorted by counting_sort().
+/// @pre `width < x.front().size()`, or common::num_sub_ranges of
+/// `x.front().size()` and `num_threads` is greater than one.
 template <typename S>
-std::vector<std::int32_t>
-counting_sort(std::span<const S> x, typename S::value_type x0_min,
-              std::size_t num_buckets, int num_threads)
+std::vector<std::int32_t> banded_sort(std::span<const S> x,
+                                      typename S::value_type x0_min,
+                                      std::uint64_t width, int num_threads)
 {
   const S x0 = x.front();
   const std::size_t n = x0.size();
@@ -342,17 +364,18 @@ counting_sort(std::span<const S> x, typename S::value_type x0_min,
   std::vector<std::int32_t> perm(n);
   if (num_ranges == 1)
   {
-    counting_sort(std::views::iota(std::int32_t(0), std::int32_t(n)),
-                  std::span(perm), x, x0_min, 0, num_buckets);
+    counting_sort(
+        std::views::iota(std::int32_t{0}, static_cast<std::int32_t>(n)),
+        std::span(perm), x, x0_min, 0, width + 1);
     return perm;
   }
 
   // Bands of 2^shift buckets
   const std::size_t max_bands = 256 * static_cast<std::size_t>(num_threads);
   int shift = 0;
-  while (((num_buckets - 1) >> shift) >= max_bands)
+  while ((width >> shift) >= max_bands)
     ++shift;
-  const std::size_t num_bands = ((num_buckets - 1) >> shift) + 1;
+  const std::size_t num_bands = (width >> shift) + 1;
   auto band = [x0, x0_min, shift](std::size_t i) -> std::size_t
   { return unsigned_distance(x0[i], x0_min) >> shift; };
 
@@ -382,16 +405,17 @@ counting_sort(std::span<const S> x, typename S::value_type x0_min,
   for (int g = 1; g < num_ranges; ++g)
   {
     const std::int32_t target = n * g / num_ranges;
-    group_band[g]
-        = std::distance(band_start.begin(),
-                        std::lower_bound(band_start.begin() + group_band[g - 1],
-                                         band_start.end() - 1, target));
+    group_band[g] = std::ranges::distance(
+        band_start.begin(),
+        std::ranges::lower_bound(band_start.begin() + group_band[g - 1],
+                                 band_start.end() - 1, target));
   }
 
+  // Each item is a group of rows, so one group per thread
   common::for_each_range(
       num_ranges, num_threads,
-      [&group_band, &band_start, &banded, &perm, x, x0_min, shift,
-       num_buckets](std::size_t g0, std::size_t g1)
+      [&group_band, &band_start, &banded, &perm, x, x0_min, shift, width,
+       num_bands](std::size_t g0, std::size_t g1)
       {
         for (std::size_t g = g0; g < g1; ++g)
         {
@@ -399,15 +423,27 @@ counting_sort(std::span<const S> x, typename S::value_type x0_min,
           const std::size_t r0 = band_start[b0], r1 = band_start[b1];
           if (r0 == r1)
             continue;
-          const std::uint64_t bucket0 = std::uint64_t(b0) << shift;
-          const std::uint64_t bucket1 = std::min<std::uint64_t>(
-              std::uint64_t(b1) << shift, num_buckets);
-          counting_sort(
-              std::span<const std::int32_t>(banded.get() + r0, r1 - r0),
-              std::span<std::int32_t>(perm.data() + r0, r1 - r0), x, x0_min,
-              bucket0, bucket1 - bucket0);
+          std::span<const std::int32_t> rows_in(banded.get() + r0, r1 - r0);
+          std::span<std::int32_t> rows_out(perm.data() + r0, r1 - r0);
+
+          // Buckets [bucket0, bucket_last] of the group
+          const std::uint64_t bucket0 = static_cast<std::uint64_t>(b0) << shift;
+          const std::uint64_t bucket_last
+              = b1 == num_bands ? width
+                                : (static_cast<std::uint64_t>(b1) << shift) - 1;
+          if (bucket_last - bucket0 < 4 * (r1 - r0))
+          {
+            counting_sort(rows_in, rows_out, x, x0_min, bucket0,
+                          bucket_last - bucket0 + 1);
+          }
+          else
+          {
+            std::ranges::copy(rows_in, rows_out.begin());
+            radix_sort_rows(rows_out, x);
+          }
         }
-      });
+      },
+      1);
 
   return perm;
 }
@@ -420,14 +456,15 @@ counting_sort(std::span<const S> x, typename S::value_type x0_min,
 /// If the range of the first column, `max - min + 1`, is no larger than
 /// the number of rows, rows are bucketed by a counting sort on the
 /// first column and each bucket is sorted on the other columns.
-/// Otherwise a serial sort radix sorts the columns (comparison sorts
-/// for key types narrower than 32 bits) and a threaded sort uses a
-/// parallel comparison sort.
+/// Otherwise a serial sort radix sorts the columns, and a threaded sort
+/// scatters rows into bands of first-column values that are sorted
+/// concurrently.
 ///
 /// @param[in] x Columns to sort by, most (`x[0]`) to least
 /// (`x.back()`) significant, e.g. a `std::vector` of `std::span`s or
 /// of `std::vector`s. To exclude a column from the sort key, omit it.
-/// @param[in] num_threads Number of threads to use. Must be >= 1.
+/// @param[in] num_threads Maximum number of threads to use; small
+/// inputs use fewer (see common::num_sub_ranges). Must be >= 1.
 /// @return Permutation array such that `x[k][perm[i]] <=
 /// x[k][perm[i + 1]]` for every column `k`.
 /// @pre All columns in `x` have equal length.
@@ -451,47 +488,30 @@ std::vector<std::int32_t> sort_by_perm(const R& x, int num_threads = 1)
   if (shape0 == 0)
     return {};
 
-  auto [x0_min, x0_max] = common::minmax(cols.front(), num_threads);
-  if (const std::uint64_t width = sort_impl::unsigned_distance(x0_max, x0_min);
-      width < shape0)
-  {
-    return sort_impl::counting_sort(std::span(cols), x0_min, width + 1,
-                                    num_threads);
-  }
+  auto [x0_min, x0_max] = common::parallel_minmax(cols.front(), num_threads);
+  const std::uint64_t width = sort_impl::unsigned_distance(x0_max, x0_min);
+  if (width < shape0 or common::num_sub_ranges(shape0, num_threads) > 1)
+    return sort_impl::banded_sort(std::span(cols), x0_min, width, num_threads);
 
   std::vector<std::int32_t> perm(shape0);
   std::iota(perm.begin(), perm.end(), 0);
-  auto less = [c = std::span(cols)](std::int32_t a, std::int32_t b)
-  { return sort_impl::row_less(c, a, b, 0); };
-  if (num_threads > 1)
-  {
-    // Stable, so no tie-break is needed
-    boost::sort::sample_sort(perm.begin(), perm.end(), less, num_threads);
-  }
-  else if constexpr (sizeof(T) < sizeof(std::int32_t))
-    std::ranges::stable_sort(perm, less);
-  else
-  {
-    for (std::span<const T> column : cols | std::views::reverse)
-    {
-      assert(column.size() == shape0);
-      radix_sort<16>(perm, [column](std::int32_t i) { return column[i]; });
-    }
-  }
+  sort_impl::radix_sort_rows(std::span(perm), std::span(cols));
 
   return perm;
 }
 
 /// @brief Test whether two rows of a column-major 2D array are equal.
-/// @param[in] x Columns of the array.
+/// @param[in] x Columns of the array, e.g. a `std::vector` or
+/// `std::span` of `std::span`s or of `std::vector`s.
 /// @param[in] a First row.
 /// @param[in] b Second row.
 /// @return `true` if `x[k][a] == x[k][b]` for every column `k`.
-template <typename S>
-bool rows_equal(std::span<const S> x, std::int32_t a, std::int32_t b)
+template <std::ranges::input_range R>
+  requires std::ranges::random_access_range<std::ranges::range_reference_t<R>>
+bool rows_equal(const R& x, std::int32_t a, std::int32_t b)
 {
   return std::ranges::all_of(x,
-                             [a, b](const S& col) { return col[a] == col[b]; });
+                             [a, b](auto&& col) { return col[a] == col[b]; });
 }
 
 /// @brief Visit the runs of equal entries of `perm` that start at
@@ -509,7 +529,8 @@ bool rows_equal(std::span<const S> x, std::int32_t a, std::int32_t b)
 /// @param[in] equal Equality of two entries of `perm`.
 /// @param[in] f Called as `f(first, last)` for each run of positions
 /// `[first, last)`.
-/// @return Positions `[begin, end)` spanned by the visited runs.
+/// @return Positions `[begin, end)` spanned by the visited runs;
+/// `begin == end == p1` if no run starts in `[p0, p1)`.
 template <typename Eq, typename F>
 std::array<std::size_t, 2> for_each_run(std::span<const std::int32_t> perm,
                                         std::size_t p0, std::size_t p1,

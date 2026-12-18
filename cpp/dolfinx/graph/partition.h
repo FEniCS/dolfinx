@@ -171,42 +171,6 @@ struct Partitioner
 /// @todo Add a function that sends data to the 'owner'
 namespace build
 {
-/// @brief Distribute adjacency list nodes to destination ranks.
-///
-/// The global index of the `i`th node (row) in `list` is assumed to be
-/// `i` plus the offset for this rank, i.e. the number of nodes owned by
-/// lower-ranked processes.
-///
-/// @note Collective.
-///
-/// @note The neighbourhood communicator is built with
-/// MPI::compute_graph_edges_nbx, which discovers incoming edges from
-/// the outgoing edges alone via the scalable NBX consensus algorithm,
-/// keeping the communication pattern sparse. This is not free: it
-/// costs one or more non-blocking consensus rounds, so calling this
-/// function repeatedly (e.g. once per cell type) has a real cost.
-///
-/// @param[in] comm MPI Communicator that `list`/`destinations` are
-/// distributed across.
-/// @param[in] list The adjacency list to distribute.
-/// @param[in] destinations Destination rank(s) for the `i`th node in
-/// `list`. The first rank is the 'owner' of the node; any further ranks
-/// receive it as a ghost.
-/// @return
-/// 1. Received adjacency list for this process. Nodes owned by this
-///    process come first, followed by any ghost nodes.
-/// 2. Source rank of each node in (1), i.e. the rank it was sent from.
-/// 3. Original global index of each node in (1).
-/// 4. Owning rank of the ghost nodes among (1). This has one entry per
-///    ghost node -- the trailing entries of (1) -- not one entry per
-///    node of (1).
-/// @note This overload is serial. Use the fixed-degree overload below
-/// for a threaded distribution.
-std::tuple<graph::AdjacencyList<std::int64_t>, std::vector<int>,
-           std::vector<std::int64_t>, std::vector<int>>
-distribute(MPI_Comm comm, const graph::AdjacencyList<std::int64_t>& list,
-           const graph::AdjacencyList<std::int32_t>& destinations);
-
 /// @brief Distribute rows of a fixed-degree array to destination ranks.
 ///
 /// The global index of the `i`th row of `list` is assumed to be `i`
@@ -270,7 +234,8 @@ distribute(MPI_Comm comm, std::span<const std::int64_t> list,
 /// @param[in] ghost_indices List of ghost global indices.
 /// @param[in] ghost_owners The owning rank for each entry in
 /// `ghost_indices`.
-/// @param[in] num_threads Number of threads to use.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
+/// @throws std::invalid_argument If `num_threads < 1`.
 /// @return New global indices for the ghost indices.
 std::vector<std::int64_t>
 compute_ghost_indices(MPI_Comm comm,
@@ -287,7 +252,7 @@ compute_ghost_indices(MPI_Comm comm,
 ///
 /// @param[in] global Adjacency list with global link indices.
 /// @param[in] local Adjacency list with local, contiguous link indices.
-/// @param[in] num_threads Number of threads. Must be >= 1.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
 /// @return Map from local index to global index, which if applied to
 /// the local adjacency list indices would yield the global adjacency
 /// list.
@@ -303,7 +268,7 @@ compute_local_to_global(std::span<const std::int64_t> global,
 /// indices
 /// @param[in] local1_to_global Map from local1 indices to global
 /// indices
-/// @param[in] num_threads Number of threads. Must be >= 1.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
 /// @return Map from local0 indices to local1 indices
 std::vector<std::int32_t>
 compute_local_to_local(std::span<const std::int64_t> local0_to_global,

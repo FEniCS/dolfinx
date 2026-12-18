@@ -376,6 +376,7 @@ def distribute(
     comm: _MPI.Comm,
     list: npt.NDArray[np.int64],
     destinations: AdjacencyList[np.int32],
+    num_threads: int = 1,
 ) -> tuple[
     npt.NDArray[np.int64], npt.NDArray[np.int32], npt.NDArray[np.int64], npt.NDArray[np.int32]
 ]:
@@ -395,6 +396,7 @@ def distribute(
         destinations: Destination rank(s) for the ith row of ``list``.
             The first rank is the 'owner' of the row; any further ranks
             receive it as a ghost.
+        num_threads: Number of threads to use. Must be >= 1.
 
     Returns:
         Tuple of (received rows, source rank of each received row,
@@ -407,6 +409,7 @@ def distribute(
         comm,
         np.ascontiguousarray(list, dtype=np.int64),
         destinations._cpp_object,  # type: ignore[arg-type]
+        num_threads,
     )
 
 
