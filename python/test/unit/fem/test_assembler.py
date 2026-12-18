@@ -222,7 +222,8 @@ def test_assemble_non_square_block_sizes(block_mode, vector_test) -> None:
     x.array[:num_owned] = f.x.array[:num_owned]
     x.scatter_forward()
     y = A.to_scipy() @ x.array
-    np.testing.assert_allclose(y, b.array[: y.size], rtol=1e-12, atol=1e-12)
+    tol = float(100 * np.finfo(default_scalar_type()).eps)
+    np.testing.assert_allclose(y, b.array[: y.size], rtol=tol, atol=tol)
 
 
 @pytest.mark.parametrize("block_mode", [la.BlockMode.compact, la.BlockMode.expanded])
