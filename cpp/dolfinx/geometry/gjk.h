@@ -113,13 +113,15 @@ NearestPoint<T> nearest_segment(const std::array<T, 12>& s, int i0, int i1)
   const std::array<T, 3> b = vertex(s, i1);
   const std::array<T, 3> t = sub3(b, a);
 
-  // Origin projects to a + u t, u = -a.t / t.t. a.t is computed
-  // directly, not as a.a - a.b, to avoid cancellation.
+  // Origin projects to a + u t, u = -a.t / t.t. a.t and b.t are
+  // computed directly: u <= 0 iff a.t >= 0, u >= 1 iff b.t <= 0.
+  // Testing u >= 1 as -a.t >= t.t cancels near b.
   const T at = dot3(a, t);
+  const T bt = dot3(b, t);
   const T tt = dot3(t, t);
   if (at >= 0 or tt == 0)
     return {a, 1u << i0};
-  else if (-at >= tt)
+  else if (bt <= 0)
     return {b, 1u << i1};
   else
   {

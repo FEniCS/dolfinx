@@ -323,6 +323,20 @@ def test_thin_triangle_far_from_origin() -> None:
     assert np.linalg.norm(gjk(p, tri)) <= tol
 
 
+@pytest.mark.parametrize("dtype, h", [(np.float32, 1e-4), (np.float64, 1e-8)])
+def test_flat_tetrahedron_point_above_vertex(dtype, h) -> None:
+    """Check convergence when the closest point is within rounding of a vertex.
+
+    The point lies at height h above vertex 0 of a flat tetrahedron. On
+    the closest edge, the projection of the point is within rounding of
+    vertex 0.
+    """
+    cell = np.array([[0, 0, 0], [1, 0, 0], [1, 0, h], [2, 1, 2 * h]], dtype=dtype)
+    point = np.array([0, 0, h], dtype=dtype)
+    distance = np.linalg.norm(gjk(point, cell))
+    assert np.isclose(distance, point[2], rtol=10 * np.finfo(dtype).eps, atol=0)
+
+
 @pytest.mark.skip_in_parallel
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_collision_2nd_order_triangle(dtype) -> None:
