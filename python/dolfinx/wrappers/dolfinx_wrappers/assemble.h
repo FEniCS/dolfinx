@@ -152,58 +152,29 @@ void declare_discrete_operators(nanobind::module_& m)
         // Build operator
         dolfinx::la::MatrixCSR<T> A(sp);
 
+        auto build = [&V0, &V1](auto mat_add)
+        { dolfinx::fem::interpolation_matrix<T, U>(V0, V1, mat_add); };
+        using One = std::integral_constant<int, 1>;
+        using Two = std::integral_constant<int, 2>;
+        using Three = std::integral_constant<int, 3>;
         const int bs0 = V1.dofmap()->bs();
         const int bs1 = V0.dofmap()->bs();
         if (bs0 == 1 and bs1 == 1)
-        {
-          dolfinx::fem::interpolation_matrix<T, U>(
-              V0, V1,
-              A.mat_add_values(std::integral_constant<int, 1>{},
-                               std::integral_constant<int, 1>{}));
-        }
+          build(A.mat_add_values());
         else if (bs0 == 2 and bs1 == 1)
-        {
-          dolfinx::fem::interpolation_matrix<T, U>(
-              V0, V1,
-              A.mat_add_values(std::integral_constant<int, 2>{},
-                               std::integral_constant<int, 1>{}));
-        }
+          build(A.mat_add_values(Two{}, One{}));
         else if (bs0 == 1 and bs1 == 2)
-        {
-          dolfinx::fem::interpolation_matrix<T, U>(
-              V0, V1,
-              A.mat_add_values(std::integral_constant<int, 1>{},
-                               std::integral_constant<int, 2>{}));
-        }
+          build(A.mat_add_values(One{}, Two{}));
         else if (bs0 == 2 and bs1 == 2)
-        {
-          dolfinx::fem::interpolation_matrix<T, U>(
-              V0, V1, A.mat_add_values(std::integral_constant<int, 2>{}));
-        }
+          build(A.mat_add_values(Two{}));
         else if (bs0 == 3 and bs1 == 1)
-        {
-          dolfinx::fem::interpolation_matrix<T, U>(
-              V0, V1,
-              A.mat_add_values(std::integral_constant<int, 3>{},
-                               std::integral_constant<int, 1>{}));
-        }
+          build(A.mat_add_values(Three{}, One{}));
         else if (bs0 == 1 and bs1 == 3)
-        {
-          dolfinx::fem::interpolation_matrix<T, U>(
-              V0, V1,
-              A.mat_add_values(std::integral_constant<int, 1>{},
-                               std::integral_constant<int, 3>{}));
-        }
+          build(A.mat_add_values(One{}, Three{}));
         else if (bs0 == 3 and bs1 == 3)
-        {
-          dolfinx::fem::interpolation_matrix<T, U>(
-              V0, V1, A.mat_add_values(std::integral_constant<int, 3>{}));
-        }
+          build(A.mat_add_values(Three{}));
         else
-        {
-          dolfinx::fem::interpolation_matrix<T, U>(V0, V1,
-                                                   A.mat_add_values(bs0, bs1));
-        }
+          build(A.mat_add_values(bs0, bs1));
 
         return A;
       },
@@ -219,10 +190,7 @@ void declare_discrete_operators(nanobind::module_& m)
 
         // Build operator
         dolfinx::la::MatrixCSR<T> A(sp);
-        dolfinx::fem::discrete_curl<U, T>(
-            V0, V1,
-            A.mat_set_values(std::integral_constant<int, 1>{},
-                             std::integral_constant<int, 1>{}));
+        dolfinx::fem::discrete_curl<U, T>(V0, V1, A.mat_set_values());
         return A;
       },
       nb::arg("V0"), nb::arg("V1"));
@@ -239,9 +207,7 @@ void declare_discrete_operators(nanobind::module_& m)
         dolfinx::la::MatrixCSR<T> A(sp);
         dolfinx::fem::discrete_gradient<T, U>(
             *V0.mesh()->topology_mutable(), {*V0.element(), *V0.dofmap()},
-            {*V1.element(), *V1.dofmap()},
-            A.mat_set_values(std::integral_constant<int, 1>{},
-                             std::integral_constant<int, 1>{}));
+            {*V1.element(), *V1.dofmap()}, A.mat_set_values());
         return A;
       },
       nb::arg("V0"), nb::arg("V1"));
@@ -400,49 +366,30 @@ void declare_assembly_functions(nanobind::module_& m)
         // All cell types of a mixed-topology mesh use the same block sizes.
         const auto& dofmap0 = *a.function_spaces().at(0)->dofmaps().front();
         const auto& dofmap1 = *a.function_spaces().at(1)->dofmaps().front();
-        const int index_bs = dofmap0.index_map_bs();
-        if (index_bs != dofmap1.index_map_bs())
+        if (dofmap0.index_map_bs() != dofmap1.index_map_bs())
         {
           throw std::invalid_argument(
               "Non-square blocksize unsupported in Python.");
         }
-        const int bs0 = dofmap0.bs();
-        const int bs1 = dofmap1.bs();
-        const bool matching_block_sizes = bs0 == index_bs and bs1 == index_bs;
-        if (matching_block_sizes and index_bs == 1)
+        auto assemble = [&a, &constants, &coefficients, &_dof_marker0,
+                         &_dof_marker1](auto mat_add)
         {
           dolfinx::fem::assemble_matrix(
-              A.mat_add_values(), a,
+              mat_add, a,
               std::span<const T>(constants.data(), constants.size()),
               dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
               _dof_marker1);
-        }
-        else if (matching_block_sizes and index_bs == 2)
-        {
-          auto mat_add = A.mat_add_values(std::integral_constant<int, 2>{});
-          dolfinx::fem::assemble_matrix(
-              mat_add, a, std::span(constants.data(), constants.size()),
-              dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
-              _dof_marker1);
-        }
-        else if (matching_block_sizes and index_bs == 3)
-        {
-          auto mat_add = A.mat_add_values(std::integral_constant<int, 3>{});
-          dolfinx::fem::assemble_matrix(
-              mat_add, a, std::span(constants.data(), constants.size()),
-              dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
-              _dof_marker1);
-        }
+        };
+        const int bs0 = dofmap0.bs();
+        const int bs1 = dofmap1.bs();
+        if (bs0 == 1 and bs1 == 1)
+          assemble(A.mat_add_values());
+        else if (bs0 == 2 and bs1 == 2)
+          assemble(A.mat_add_values(std::integral_constant<int, 2>{}));
+        else if (bs0 == 3 and bs1 == 3)
+          assemble(A.mat_add_values(std::integral_constant<int, 3>{}));
         else
-        {
-          // Use runtime sizes for large blocks and subspace dofmaps with
-          // block sizes that differ from the parent index map.
-          dolfinx::fem::assemble_matrix(
-              A.mat_add_values(bs0, bs1), a,
-              std::span(constants.data(), constants.size()),
-              dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
-              _dof_marker1);
-        }
+          assemble(A.mat_add_values(bs0, bs1));
       },
       nb::arg("A"), nb::arg("a"), nb::arg("constants"), nb::arg("coeffs"),
       nb::arg("dof_marker0"), nb::arg("dof_marker1"), "Experimental.");

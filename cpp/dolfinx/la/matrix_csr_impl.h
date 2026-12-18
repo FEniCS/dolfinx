@@ -93,10 +93,8 @@ std::size_t csr_position(const auto& cols, std::size_t begin, std::size_t end,
 /// @param[in] xrows Row indices of `x`.
 /// @param[in] xcols Column indices of `x`.
 /// @param[in] op The operation (set or add),
-/// @param[in] bs0 Row block size of both matrix and data. An `int` or a
-/// `std::integral_constant<int, N>`.
-/// @param[in] bs1 Column block size of both matrix and data. An `int` or a
-/// `std::integral_constant<int, N>`.
+/// @param[in] bs0 Row block size of both matrix and data.
+/// @param[in] bs1 Column block size of both matrix and data.
 ///
 /// @note In the case of block data, where `bs0` or `bs1` are greater
 /// than one, the layout of the input data is still the same. For
@@ -168,10 +166,8 @@ void insert_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
 /// @param[in] xrows Row indices of `x`.
 /// @param[in] xcols Column indices of `x`.
 /// @param[in] op The operation (set or add).
-/// @param[in] bs0 Row block size of data. An `int` or a
-/// `std::integral_constant<int, N>`.
-/// @param[in] bs1 Column block size of data. An `int` or a
-/// `std::integral_constant<int, N>`.
+/// @param[in] bs0 Row block size of data.
+/// @param[in] bs1 Column block size of data.
 template <typename OP, typename U, typename V, typename W, typename X,
           typename Y>
 void insert_blocked_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
@@ -239,10 +235,8 @@ void insert_blocked_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
 /// @param[in] op The operation (set or add).
 /// @param[in] mbs0 Row block size of matrix.
 /// @param[in] mbs1 Column block size of matrix.
-/// @param[in] bs0 Row block size of data. An `int` or a
-/// `std::integral_constant<int, N>`.
-/// @param[in] bs1 Column block size of data. An `int` or a
-/// `std::integral_constant<int, N>`.
+/// @param[in] bs0 Row block size of data.
+/// @param[in] bs1 Column block size of data.
 template <typename OP, typename U, typename V, typename W, typename X,
           typename Y>
 void insert_mismatched_csr(U&& data, const V& cols, const W& row_ptr,
@@ -284,7 +278,7 @@ void insert_mismatched_csr(U&& data, const V& cols, const W& row_ptr,
         const std::int64_t col = std::int64_t(xcols[c]) * bs1;
         std::int64_t q = col / mbs1;
         std::int32_t block_col = col % mbs1;
-        auto it = std::lower_bound(first, last, q);
+        auto it = std::ranges::lower_bound(first, last, q);
         for (int j = 0; j < bs1; ++it, ++q, block_col = 0)
         {
           // Adjacent required blocks must also be adjacent in the CSR row.
@@ -331,10 +325,8 @@ void insert_mismatched_csr(U&& data, const V& cols, const W& row_ptr,
 /// Length: `num_cols * bs1`.
 /// @param[in,out] y Output vector, indexed by the *rows* of A,
 /// accumulated into. Length: `num_rows * bs0`.
-/// @param[in] bs0 Row block size. An `int` or a `std::integral_constant<int,
-/// N>`.
-/// @param[in] bs1 Column block size. An `int` or a
-/// `std::integral_constant<int, N>`.
+/// @param[in] bs0 Row block size.
+/// @param[in] bs1 Column block size.
 template <typename T>
 void spmv(std::span<const T> values, std::span<const std::int64_t> row_begin,
           std::span<const std::int64_t> row_end,
@@ -391,10 +383,8 @@ void spmv(std::span<const T> values, std::span<const std::int64_t> row_begin,
 /// `num_rows * bs0`.
 /// @param[in,out] y Output vector, indexed by the *columns* of A,
 /// accumulated into. Length: `num_cols * bs1`.
-/// @param[in] bs0 Row block size. An `int` or a `std::integral_constant<int,
-/// N>`.
-/// @param[in] bs1 Column block size. An `int` or a
-/// `std::integral_constant<int, N>`.
+/// @param[in] bs0 Row block size.
+/// @param[in] bs1 Column block size.
 template <typename T>
 void spmvT(std::span<const T> values, std::span<const std::int64_t> row_begin,
            std::span<const std::int64_t> row_end,

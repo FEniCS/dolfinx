@@ -9,7 +9,6 @@
 #include "array.h"
 #include "numpy_dtype.h"
 #include <array>
-#include <bit>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -23,7 +22,6 @@
 #include <dolfinx/la/mattrans.h>
 #include <dolfinx/la/utils.h>
 #include <functional>
-#include <limits>
 #include <memory>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
@@ -73,12 +71,8 @@ void insert_matrix_values(
   const std::uint64_t num_rows = rows.size();
   const std::uint64_t num_cols = cols.size();
   const std::uint64_t block_area = std::uint64_t(bs) * bs;
-  // Check the factors separately only if the product might overflow.
-  const bool may_overflow = std::bit_width(num_rows) + std::bit_width(num_cols)
-                                + std::bit_width(block_area)
-                            > std::numeric_limits<std::uint64_t>::digits;
-  if ((may_overflow and num_cols != 0
-       and num_rows > x.size() / num_cols / block_area)
+  // Bound num_rows first so the product cannot overflow.
+  if ((num_cols != 0 and num_rows > x.size() / num_cols / block_area)
       or num_rows * num_cols * block_area != x.size())
   {
     throw std::invalid_argument(

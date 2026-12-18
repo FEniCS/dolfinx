@@ -706,10 +706,12 @@ TEST_CASE("Insert mismatched CSR data blocks", "[la_matrix]")
   pattern.finalize();
   la::MatrixCSR<double> A(pattern);
 
+  using One = std::integral_constant<int, 1>;
+  using Two = std::integral_constant<int, 2>;
+  using Three = std::integral_constant<int, 3>;
   constexpr std::array<std::int32_t, 1> rows{1}, col0{0}, col1{1};
   constexpr std::array<double, 3> values{1, 2, 3};
-  A.mat_add_values(std::integral_constant<int, 1>{},
-                   std::integral_constant<int, 3>{})(rows, col0, values);
+  A.mat_add_values(One{}, Three{})(rows, col0, values);
   constexpr std::array<double, 12> expected{0, 0, 0, 1, 2, 3, 0, 0, 0, 0, 0, 0};
   CHECK(std::ranges::equal(A.values(), expected));
 
@@ -719,8 +721,6 @@ TEST_CASE("Insert mismatched CSR data blocks", "[la_matrix]")
   A.mat_add_values(1, 2)(rows, col1, crossing);
   CHECK(std::ranges::equal(A.values(), added));
 
-  using One = std::integral_constant<int, 1>;
-  using Two = std::integral_constant<int, 2>;
   constexpr std::array<double, 12> assigned{0, 0, 0, 1, 2, 4, 0, 0, 0, 5, 0, 0};
   A.mat_set_values(One{}, Two{})(rows, col1, crossing);
   CHECK(std::ranges::equal(A.values(), assigned));
