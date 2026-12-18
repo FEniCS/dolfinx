@@ -745,6 +745,11 @@ TEST_CASE("Insert mismatched CSR data blocks", "[la_matrix]")
   CHECK(std::ranges::equal(A.values(), square_expected));
 
   CHECK_THROWS_AS(A.mat_add_values(1, 0), std::invalid_argument);
+#ifndef NDEBUG
+  // Direct insertion checks block sizes in Debug builds only
+  CHECK_THROWS_AS(A.add(increments, rows, col1, 0, 2), std::invalid_argument);
+  CHECK_THROWS_AS(A.set(crossing, rows, col1, 1, 0), std::invalid_argument);
+#endif
 }
 
 TEST_CASE("Set diagonal on shared rows", "[la_matrix_set_diagonal_shared]")

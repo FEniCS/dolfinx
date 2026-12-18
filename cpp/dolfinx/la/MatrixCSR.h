@@ -254,9 +254,10 @@ public:
            std::span<const std::int32_t> cols, impl::BlockSizeArg auto bs0,
            impl::BlockSizeArg auto bs1)
   {
-    insert(
-        x, rows, cols, [](value_type& y, const value_type& v) { y = v; }, bs0,
-        bs1);
+#ifndef NDEBUG
+    check_block_size(bs0, bs1);
+#endif
+    insert<false>(x, rows, cols, bs0, bs1);
   }
 
   /// @brief Add matrix values using the given data block sizes.
@@ -282,9 +283,10 @@ public:
            std::span<const std::int32_t> cols, impl::BlockSizeArg auto bs0,
            impl::BlockSizeArg auto bs1)
   {
-    insert(
-        x, rows, cols, [](value_type& y, const value_type& v) { y += v; }, bs0,
-        bs1);
+#ifndef NDEBUG
+    check_block_size(bs0, bs1);
+#endif
+    insert<true>(x, rows, cols, bs0, bs1);
   }
 
   /// Number of local rows excluding ghost rows
@@ -681,16 +683,21 @@ private:
     }
   }
 
-  // Combine x into the matrix entries by op(entry, value), dispatching
-  // on the matrix and data block sizes. Implements set() and add().
+  // Add (Add = true) or set x in the matrix, dispatching on the matrix
+  // and data block sizes. Callers check the block sizes.
+  template <bool Add>
   void insert(std::span<const value_type> x, std::span<const std::int32_t> rows,
-              std::span<const std::int32_t> cols, auto op,
-              impl::BlockSizeArg auto bs0, impl::BlockSizeArg auto bs1)
+              std::span<const std::int32_t> cols, impl::BlockSizeArg auto bs0,
+              impl::BlockSizeArg auto bs1)
   {
     check_not_finalized();
-#ifndef NDEBUG
-    check_block_size(bs0, bs1);
-#endif
+    auto op = [](value_type& y, const value_type& v)
+    {
+      if constexpr (Add)
+        y += v;
+      else
+        y = v;
+    };
 
     if (_bs[0] == bs0 and _bs[1] == bs1)
       impl::insert_csr(_data, _cols, _row_ptr, x, rows, cols, op, bs0, bs1);
@@ -706,7 +713,8 @@ private:
     }
   }
 
-  // Insertion functor calling add() (Add = true) or set().
+  // Insertion functor that adds (Add = true) or sets values. The block
+  // sizes are checked once, here.
   template <bool Add>
   auto mat_insert_values(impl::BlockSizeArg auto bs0,
                          impl::BlockSizeArg auto bs1)
@@ -716,10 +724,7 @@ private:
                             const common::LocalIndexRange auto& cols,
                             std::span<const value_type> data) -> int
     {
-      if constexpr (Add)
-        this->add(data, rows, cols, bs0, bs1);
-      else
-        this->set(data, rows, cols, bs0, bs1);
+      this->template insert<Add>(data, rows, cols, bs0, bs1);
       return 0;
     };
   }
