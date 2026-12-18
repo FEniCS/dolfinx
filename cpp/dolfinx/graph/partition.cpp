@@ -31,23 +31,18 @@ using namespace dolfinx;
 
 namespace
 {
-/// @brief Setup shared by both graph::build::distribute overloads:
-/// determine send/receive ranks and start exchanging item counts,
-/// before each overload packs and exchanges its own payload.
+/// @brief Setup for graph::build::distribute: determine send/receive
+/// ranks and start exchanging item counts, before the payload is packed
+/// and exchanged.
 ///
 /// The size exchange (`request`) is left pending so the caller can
 /// overlap it with (potentially expensive) send-buffer packing.
 struct DistributionPlan
 {
-  /// Storage for `dest_to_index`.
-  std::unique_ptr<std::array<int, 3>[]> dest_to_index_storage;
   /// (destination rank, local index, owning rank) triples for each
   /// entry of `destinations`, one per outgoing edge, stably sorted by
   /// destination rank.
-  /// @note Views `dest_to_index_storage`, so it stays valid when the
-  /// plan is moved (the heap buffer does not move), until the storage
-  /// is reset.
-  std::span<std::array<int, 3>> dest_to_index;
+  std::vector<std::array<int, 3>> dest_to_index;
   /// Unique destination ranks, i.e. the neighbourhood communicator's
   /// out-edges.
   std::vector<int> dest;
@@ -77,9 +72,7 @@ DistributionPlan compute_distribution_plan(
   // rank. Only grouping by destination is required downstream, and the
   // key is bounded by the communicator size.
   const std::size_t num_edges = destinations.array().size();
-  plan.dest_to_index_storage
-      = std::make_unique_for_overwrite<std::array<int, 3>[]>(num_edges);
-  plan.dest_to_index = {plan.dest_to_index_storage.get(), num_edges};
+  plan.dest_to_index.resize(num_edges);
 
   const int size = dolfinx::MPI::size(comm);
   if (static_cast<std::size_t>(size) <= num_edges)
@@ -99,7 +92,7 @@ DistributionPlan compute_distribution_plan(
             for (int d : destinations.links(i))
               ++c[d];
         },
-        [&destinations, dest_to_index = plan.dest_to_index](
+        [&destinations, dest_to_index = std::span(plan.dest_to_index)](
             std::int64_t n0, std::int64_t n1, std::span<std::int32_t> pos)
         {
           for (std::int64_t i = n0; i < n1; ++i)
@@ -202,7 +195,7 @@ void pack_send_rows(std::span<const std::array<int, 3>> dest_to_index,
     std::span row(list.data() + pos * shape1, shape1);
     std::ranges::copy(row, b.begin());
 
-    auto info = b.last(2);
+    std::span<std::int64_t> info = b.last(2);
     info[0] = dest_data[2];        // Owning rank
     info[1] = pos + offset_global; // Original global index
   }
@@ -221,7 +214,7 @@ struct RecvRows
   /// Row range `[self0, self1)` of the rows sent to self.
   std::size_t self0, self1;
   /// Number of entries per row.
-  std::size_t width;
+  std::size_t buffer_shape1;
 
   /// @brief Received row `q`.
   /// @param[in] q Row index, in source rank order.
@@ -229,11 +222,12 @@ struct RecvRows
   std::span<const std::int64_t> operator()(std::size_t q) const
   {
     if (q < self0)
-      return remote.subspan(q * width, width);
+      return remote.subspan(q * buffer_shape1, buffer_shape1);
     else if (q < self1)
-      return self.subspan((q - self0) * width, width);
+      return self.subspan((q - self0) * buffer_shape1, buffer_shape1);
     else
-      return remote.subspan((q - (self1 - self0)) * width, width);
+      return remote.subspan((q - (self1 - self0)) * buffer_shape1,
+                            buffer_shape1);
   }
 };
 
@@ -283,7 +277,7 @@ void unpack_recv_rows(const RecvRows& rows, std::size_t shape1, std::size_t q0,
       ++p;
 
     std::span<const std::int64_t> row = rows(q);
-    auto info = row.last(2);
+    std::span<const std::int64_t> info = row.last(2);
     int owner = info[0];
     std::int32_t pos;
     if (owner == rank)
@@ -330,144 +324,6 @@ graph::AdjacencyList<std::int32_t> graph::partition_graph(
 #endif
 }
 //-----------------------------------------------------------------------------
-std::tuple<graph::AdjacencyList<std::int64_t>, std::vector<int>,
-           std::vector<std::int64_t>, std::vector<int>>
-graph::build::distribute(MPI_Comm comm,
-                         const graph::AdjacencyList<std::int64_t>& list,
-                         const graph::AdjacencyList<std::int32_t>& destinations)
-{
-  common::Timer timer("Distribute AdjacencyList nodes to destination ranks");
-
-  assert(list.num_nodes() == (int)destinations.num_nodes());
-  const int rank = dolfinx::MPI::rank(comm);
-
-  // Get global offset for converting local index to global index for
-  // nodes in 'list'
-  std::int64_t offset_global = 0;
-  {
-    const std::int64_t num_owned = list.num_nodes();
-    MPI_Exscan(&num_owned, &offset_global, 1, MPI_INT64_T, MPI_SUM, comm);
-  }
-
-  // TODO: Do this on the neighbourhood only
-  // Get the maximum number of edges for a node
-  int shape1 = 0;
-  {
-    int shape1_local = 0;
-    for (std::int32_t i = 0; i < list.num_nodes(); ++i)
-      shape1_local = std::max(shape1_local, list.num_links(i));
-    MPI_Allreduce(&shape1_local, &shape1, 1, MPI_INT, MPI_MAX, comm);
-  }
-
-  // Buffer size (max number of edges + 3 for num_edges, owning rank,
-  // and node global index)
-  const std::size_t buffer_shape1 = shape1 + 3;
-
-  DistributionPlan plan = compute_distribution_plan(comm, destinations, 1);
-
-  // Pack send buffer
-  std::vector<std::int64_t> send_buffer(buffer_shape1 * plan.send_disp.back(),
-                                        -1);
-  {
-    assert(plan.send_disp.back() == (std::int32_t)plan.dest_to_index.size());
-    for (std::size_t i = 0; i < plan.dest_to_index.size(); ++i)
-    {
-      std::array<int, 3> dest_data = plan.dest_to_index[i];
-      const std::size_t pos = dest_data[1];
-
-      std::span b(send_buffer.data() + i * buffer_shape1, buffer_shape1);
-      auto row = list.links(pos);
-      std::ranges::copy(row, b.begin());
-
-      auto info = b.last(3);
-      info[0] = row.size();          // Number of edges for node
-      info[1] = dest_data[2];        // Owning rank
-      info[2] = pos + offset_global; // Original global index
-    }
-  }
-
-  // Prepare receive displacement
-  MPI_Wait(&plan.request, MPI_STATUS_IGNORE);
-  std::vector<std::int32_t> recv_disp(plan.num_items_recv.size() + 1, 0);
-  std::partial_sum(plan.num_items_recv.begin(), plan.num_items_recv.end(),
-                   std::next(recv_disp.begin()));
-
-  // Send/receive data facet
-  MPI_Datatype compound_type;
-  MPI_Type_contiguous(buffer_shape1, MPI_INT64_T, &compound_type);
-  MPI_Type_commit(&compound_type);
-  std::vector<std::int64_t> recv_buffer(buffer_shape1 * recv_disp.back());
-  MPI_Neighbor_alltoallv(send_buffer.data(), plan.num_items_per_dest.data(),
-                         plan.send_disp.data(), compound_type,
-                         recv_buffer.data(), plan.num_items_recv.data(),
-                         recv_disp.data(), compound_type, plan.neigh_comm);
-  MPI_Type_free(&compound_type);
-  MPI_Comm_free(&plan.neigh_comm);
-
-  // Unpack receive buffer
-  std::vector<int> src_ranks, src_ranks1, ghost_index_owner;
-  src_ranks.reserve(recv_disp.back());
-  src_ranks1.reserve(recv_disp.back());
-
-  std::vector<std::int64_t> data, data1;
-  data.reserve((buffer_shape1 - 3) * recv_disp.back());
-  data1.reserve((buffer_shape1 - 3) * recv_disp.back());
-
-  std::vector<std::int32_t> offsets{0}, offsets1{0};
-  offsets.reserve(recv_disp.back());
-  offsets1.reserve(recv_disp.back());
-
-  std::vector<std::int64_t> global_indices, global_indices1;
-  global_indices.reserve(recv_disp.back());
-  global_indices1.reserve(recv_disp.back());
-  for (std::size_t p = 0; p < recv_disp.size() - 1; ++p)
-  {
-    const int src_rank = plan.src[p];
-    for (std::int32_t i = recv_disp[p]; i < recv_disp[p + 1]; ++i)
-    {
-      std::span row(recv_buffer.data() + i * buffer_shape1, buffer_shape1);
-      auto info = row.last(3);
-      std::size_t num_edges = info[0];
-      std::int64_t orig_global_index = info[2];
-      auto edges = row.first(num_edges);
-      if (int owner = info[1]; owner == rank)
-      {
-        data.insert(data.end(), edges.begin(), edges.end());
-        offsets.push_back(offsets.back() + num_edges);
-        src_ranks.push_back(src_rank);
-        global_indices.push_back(orig_global_index);
-      }
-      else
-      {
-        data1.insert(data1.end(), edges.begin(), edges.end());
-        offsets1.push_back(offsets1.back() + info[0]);
-        src_ranks1.push_back(src_rank);
-        global_indices1.push_back(orig_global_index);
-        ghost_index_owner.push_back(info[1]);
-      }
-    }
-  }
-
-  std::ranges::transform(offsets1, offsets1.begin(),
-                         [off = offsets.back()](auto x) { return x + off; });
-  data.insert(data.end(), data1.begin(), data1.end());
-  offsets.insert(offsets.end(), std::next(offsets1.begin()), offsets1.end());
-  src_ranks.insert(src_ranks.end(), src_ranks1.begin(), src_ranks1.end());
-  global_indices.insert(global_indices.end(), global_indices1.begin(),
-                        global_indices1.end());
-
-  data.shrink_to_fit();
-  offsets.shrink_to_fit();
-  src_ranks.shrink_to_fit();
-  global_indices.shrink_to_fit();
-  ghost_index_owner.shrink_to_fit();
-
-  return {
-      graph::AdjacencyList<std::int64_t>(std::move(data), std::move(offsets)),
-      std::move(src_ranks), std::move(global_indices),
-      std::move(ghost_index_owner)};
-}
-//-----------------------------------------------------------------------------
 std::tuple<std::vector<std::int64_t>, std::vector<int>,
            std::vector<std::int64_t>, std::vector<int>>
 graph::build::distribute(MPI_Comm comm, std::span<const std::int64_t> list,
@@ -482,7 +338,7 @@ graph::build::distribute(MPI_Comm comm, std::span<const std::int64_t> list,
       "Distribute fixed-degree adjacency list to destination ranks");
 
   assert(list.size() == shape[0] * shape[1]);
-  assert(destinations.num_nodes() == (std::int32_t)shape[0]);
+  assert(static_cast<std::size_t>(destinations.num_nodes()) == shape[0]);
   int rank = dolfinx::MPI::rank(comm);
   std::int64_t num_owned = destinations.num_nodes();
 
@@ -505,14 +361,14 @@ graph::build::distribute(MPI_Comm comm, std::span<const std::int64_t> list,
   std::span<std::int64_t> send_buffer(send_storage.get(), send_size);
   assert(plan.send_disp.back() == std::ssize(plan.dest_to_index));
   common::for_each_range(plan.dest_to_index.size(), num_threads,
-                         [dest_to_index = plan.dest_to_index, list, shape,
-                          offset_global,
+                         [dest_to_index = std::span(plan.dest_to_index), list,
+                          shape, offset_global,
                           send_buffer](std::size_t i0, std::size_t i1)
                          {
                            pack_send_rows(dest_to_index, i0, i1, list, shape[1],
                                           offset_global, send_buffer);
                          });
-  plan.dest_to_index_storage.reset();
+  plan.dest_to_index = std::vector<std::array<int, 3>>();
 
   // Prepare receive displacement
   MPI_Wait(&plan.request, MPI_STATUS_IGNORE);
@@ -610,6 +466,11 @@ std::vector<std::int64_t> graph::build::compute_ghost_indices(
     std::span<const std::int64_t> ghost_indices,
     std::span<const int> ghost_owners, int num_threads)
 {
+  // Check before the collectives: only ranks that receive ghost
+  // requests use `num_threads`
+  if (num_threads < 1)
+    throw std::invalid_argument("num_threads must be >= 1.");
+
   common::Timer timer("Compute ghost indices");
   logger().info("Compute ghost indices");
 
@@ -783,7 +644,7 @@ graph::build::compute_local_to_global(std::span<const std::int64_t> global,
   // Every link with the same local index has the same global index, so
   // concurrent writes to an entry store the same value
   std::vector<std::int64_t> local_to_global_list(
-      common::minmax(local, num_threads).second + 1, -1);
+      common::parallel_minmax(local, num_threads).second + 1, -1);
   common::for_each_range(
       local.size(), num_threads,
       [global, local, &local_to_global_list](std::int64_t i0, std::int64_t i1)
@@ -794,6 +655,13 @@ graph::build::compute_local_to_global(std::span<const std::int64_t> global,
               .store(global[i], std::memory_order_relaxed);
         }
       });
+
+  // Check the precondition: one global index per local index
+  assert(std::ranges::equal(
+      local
+          | std::views::transform([&local_to_global_list](std::int32_t l)
+                                  { return local_to_global_list[l]; }),
+      global));
 
   return local_to_global_list;
 }
