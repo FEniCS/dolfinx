@@ -25,7 +25,7 @@ def create_test_sparsity(n, bs):
         for i in range(2):
             for j in range(2):
                 sp.insert(2 + i, 4 + j)
-    elif bs == 2:
+    else:
         sp.insert(1, 2)
     sp.finalize()
     return sp
@@ -341,28 +341,21 @@ def test_set_bc_diagonal_duplicate_rows(dtype):
 @pytest.mark.parametrize("block_mode", [BlockMode.compact, BlockMode.expanded])
 def test_insert_large_block(block_mode) -> None:
     bs = 4
-    comm = MPI.COMM_WORLD
-    im = index_map(comm, 3)
-    sp = sparsity_pattern(comm, [im, im], [bs, bs])
-    sp.insert(1, 2)
-    sp.finalize()
-    A = matrix_csr(sp, block_mode=block_mode, dtype=np.float64)
+    A = matrix_csr(create_test_sparsity(3, bs), block_mode)
     rows = np.array([1], dtype=np.int32)
     cols = np.array([2], dtype=np.int32)
     x = np.arange(1, bs**2 + 1, dtype=np.float64)
 
-    A.set_value(2.0)
+    A.set_value(1.0)
     A.set(x, rows, cols, bs)
-    A.add(2 * x, rows, cols, bs)
-
-    expected = np.zeros((3 * bs, 3 * bs))
-    expected[bs : 2 * bs, 2 * bs :] = 3 * x.reshape(bs, bs)
-    np.testing.assert_array_equal(A.to_scipy().toarray(), expected)
+    np.testing.assert_array_equal(A.data, x)
+    A.add(x, rows, cols, bs)
+    np.testing.assert_array_equal(A.data, 2 * x)
 
 
 @pytest.mark.parametrize("op", ["add", "set"])
 def test_insert_block_size_overflow(op) -> None:
-    A = matrix_csr(create_test_sparsity(6, 1), dtype=np.float64)
+    A = matrix_csr(create_test_sparsity(6, 1))
     indices = np.zeros(4, dtype=np.int32)
     with pytest.raises(ValueError, match="x size must equal"):
         getattr(A, op)(np.empty(0, dtype=np.float64), indices, indices, 2**30)
@@ -374,14 +367,13 @@ def test_insert_column_block_out_of_range(op) -> None:
     sp = sparsity_pattern(comm, [index_map(comm, 3), index_map(comm, 5)], [1, 1])
     sp.insert(np.arange(3, dtype=np.int32), np.arange(2, 5, dtype=np.int32))
     sp.finalize()
-    A = matrix_csr(sp, dtype=np.float64)
+    A = matrix_csr(sp)
 
     rows = np.array([0], dtype=np.int32)
-    values = np.arange(1, 10, dtype=np.float64)
     # Multiplying this index by 3 would wrap to 2 in 32-bit arithmetic.
     cols = np.array([1431655766], dtype=np.int32)
     with pytest.raises(IndexError, match="Entry not in sparsity"):
-        getattr(A, op)(values, rows, cols, 3)
+        getattr(A, op)(np.ones(9), rows, cols, 3)
     assert not np.any(A.data)
 
 
