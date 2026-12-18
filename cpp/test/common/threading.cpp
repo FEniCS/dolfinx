@@ -171,8 +171,9 @@ TEST_CASE("for_each_range_offsets", "[threading]")
 
 TEST_CASE("Threaded minmax", "[threading]")
 {
-  const std::size_t n = GENERATE(0, 1, 2, 7, 1000,
-                                 3 * dolfinx::common::min_sub_range_size + 17);
+  // parallel_minmax threads from 8 * min_sub_range_size values each
+  const std::size_t n = GENERATE(
+      0, 1, 2, 7, 1000, 3 * 8 * dolfinx::common::min_sub_range_size + 17);
   const int num_threads = GENERATE(1, 2, 3, 8);
 
   std::vector<std::int64_t> x(n);

@@ -222,6 +222,10 @@ std::vector<std::int32_t> counting_scatter(std::int64_t n, std::size_t num_keys,
 }
 
 /// @brief Minimum and maximum of values, using multiple threads.
+///
+/// The per-value work is small, so each thread processes at least
+/// `8 * common::min_sub_range_size` values.
+///
 /// @param[in] values Values, e.g. a `std::vector` or `std::span`.
 /// @param[in] num_threads Maximum number of threads to use. Must be
 /// >= 1.
@@ -236,20 +240,22 @@ std::pair<std::ranges::range_value_t<R>, std::ranges::range_value_t<R>>
 parallel_minmax(const R& values, int num_threads)
 {
   using T = std::ranges::range_value_t<R>;
+  constexpr std::int64_t min_size = 8 * min_sub_range_size;
   const std::span<const T> x(values);
   std::vector<std::pair<T, T>> range_t(
-      num_sub_ranges(x.size(), num_threads),
+      num_sub_ranges(x.size(), num_threads, min_size),
       {std::numeric_limits<T>::max(), std::numeric_limits<T>::lowest()});
-  for_each_range(x.size(), num_threads,
-                 [x, &range_t](int t, std::int64_t i0, std::int64_t i1)
-                 {
-                   if (i0 < i1)
-                   {
-                     auto [it0, it1]
-                         = std::ranges::minmax_element(x.subspan(i0, i1 - i0));
-                     range_t[t] = {*it0, *it1};
-                   }
-                 });
+  for_each_range(
+      x.size(), num_threads,
+      [x, &range_t](int t, std::int64_t i0, std::int64_t i1)
+      {
+        if (i0 < i1)
+        {
+          auto [it0, it1] = std::ranges::minmax_element(x.subspan(i0, i1 - i0));
+          range_t[t] = {*it0, *it1};
+        }
+      },
+      min_size);
 
   std::pair<T, T> r = range_t.front();
   for (std::pair<T, T> r_t : range_t)
