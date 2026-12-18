@@ -83,23 +83,61 @@ void reorder_list(std::span<T> list, std::span<const std::int32_t> nodemap)
   }
 }
 
-/// @brief Compute the coordinates of 'vertices' for entities of a given
-/// dimension that are attached to specified facets.
+/// @brief Compute the geometry node of each vertex in a mesh.
+/// @param[in] mesh Mesh to compute the vertex nodes for.
+/// @return Geometry node index for each vertex (owned and ghost).
+template <std::floating_point T>
+std::vector<std::int32_t> compute_vertex_to_node(const mesh::Mesh<T>& mesh)
+{
+  auto topology = mesh.topology();
+  assert(topology);
+  const int tdim = topology->dim();
+
+  auto vertex_map = topology->index_map(0);
+  assert(vertex_map);
+  std::vector<std::int32_t> vertex_to_node(vertex_map->size_local()
+                                           + vertex_map->num_ghosts());
+  const int num_cell_types = topology->entity_types(tdim).size();
+  for (int cell_type_idx = 0; cell_type_idx < num_cell_types; ++cell_type_idx)
+  {
+    auto x_dofmap = mesh.geometry().dofmaps().at(cell_type_idx);
+    auto c_to_v = topology->connectivity({tdim, cell_type_idx}, {0, 0});
+    assert(c_to_v);
+    for (int c = 0; c < c_to_v->num_nodes(); ++c)
+    {
+      auto x_dofs = md::submdspan(x_dofmap, c, md::full_extent);
+      auto vertices = c_to_v->links(c);
+      for (std::size_t i = 0; i < vertices.size(); ++i)
+        vertex_to_node[vertices[i]] = x_dofs[i];
+    }
+  }
+
+  return vertex_to_node;
+}
+
+/// @brief Compute the coordinates of the vertices of boundary facets,
+/// and the entities of a given type attached to the facets.
 ///
-/// @pre The provided facets must be on the boundary of the mesh.
+/// Facets of a type that has no entities of the given type are skipped.
+///
+/// @pre The facets must be on the boundary of the mesh.
 ///
 /// @param[in] mesh Mesh to compute the vertex coordinates for.
 /// @param[in] dim Topological dimension of the entities.
-/// @param[in] facets List of facets (must be on the mesh boundary).
-/// @return (0) Entities attached to the boundary facets (sorted), (1)
-/// vertex coordinates (shape is `(3, num_vertices)`) and (2) map from
-/// vertex in the full mesh to the position in the vertex coordinates
-/// array (set to -1 if vertex in full mesh is not in the coordinate
-/// array).
+/// @param[in] entity_type_idx Index of the entity type in
+/// `Topology::entity_types(dim)`.
+/// @param[in] facets Boundary facets of each facet type, in
+/// `Topology::entity_types(tdim - 1)` order.
+/// @return (0) Entities of type `(dim, entity_type_idx)` attached to the
+/// boundary facets (sorted), (1) vertex coordinates (shape is `(3,
+/// num_vertices)`) and (2) map from vertex in the full mesh to the
+/// position in the vertex coordinates array (set to -1 if vertex in
+/// full mesh is not in the coordinate array).
 template <std::floating_point T>
 std::tuple<std::vector<std::int32_t>, std::vector<T>, std::vector<std::int32_t>>
-compute_vertex_coords_boundary(const mesh::Mesh<T>& mesh, int dim,
-                               std::span<const std::int32_t> facets)
+compute_vertex_coords_boundary(
+    const mesh::Mesh<T>& mesh, int dim, int entity_type_idx,
+    const std::vector<std::vector<std::int32_t>>& facets)
 {
   auto topology = mesh.topology();
   assert(topology);
@@ -109,66 +147,58 @@ compute_vertex_coords_boundary(const mesh::Mesh<T>& mesh, int dim,
     throw std::invalid_argument(
         "Cannot use mesh::locate_entities_boundary (boundary) for cells.");
   }
+  const int num_facet_types = topology->entity_types(tdim - 1).size();
+  assert(std::ssize(facets) == num_facet_types);
 
   // Build set of vertices on boundary and set of boundary entities
   mesh.topology_mutable()->create_connectivity(tdim - 1, 0);
   mesh.topology_mutable()->create_connectivity(tdim - 1, dim);
   std::vector<std::int32_t> vertices, entities;
+  for (int i = 0; i < num_facet_types; ++i)
   {
-    auto f_to_v = topology->connectivity(tdim - 1, 0);
+    // Null when the entities are facets of another type
+    auto f_to_e = topology->connectivity({tdim - 1, i}, {dim, entity_type_idx});
+    if (!f_to_e)
+      continue;
+
+    auto f_to_v = topology->connectivity({tdim - 1, i}, {0, 0});
     assert(f_to_v);
-    auto f_to_e = topology->connectivity(tdim - 1, dim);
-    assert(f_to_e);
-    for (auto f : facets)
+    for (std::int32_t f : facets[i])
     {
       auto v = f_to_v->links(f);
       vertices.insert(vertices.end(), v.begin(), v.end());
       auto e = f_to_e->links(f);
       entities.insert(entities.end(), e.begin(), e.end());
     }
-
-    // Build vector of boundary vertices
-    {
-      std::ranges::sort(vertices);
-      auto [unique_end, range_end] = std::ranges::unique(vertices);
-      vertices.erase(unique_end, range_end);
-    }
-
-    {
-      std::ranges::sort(entities);
-      auto [unique_end, range_end] = std::ranges::unique(entities);
-      entities.erase(unique_end, range_end);
-    }
   }
 
-  // Get geometry data
-  auto x_dofmap = mesh.geometry().dofmaps().front();
-  std::span<const T> x_nodes = mesh.geometry().x();
+  // Sort and remove duplicates
+  {
+    std::ranges::sort(vertices);
+    auto [unique_end, range_end] = std::ranges::unique(vertices);
+    vertices.erase(unique_end, range_end);
+  }
 
-  // Get all vertex 'node' indices
+  {
+    std::ranges::sort(entities);
+    auto [unique_end, range_end] = std::ranges::unique(entities);
+    entities.erase(unique_end, range_end);
+  }
+
+  // Not used here, but callers may rely on it, e.g. to pass located
+  // vertices to fem::locate_dofs_topological
   mesh.topology_mutable()->create_connectivity(0, tdim);
-  mesh.topology_mutable()->create_connectivity(tdim, 0);
-  auto v_to_c = topology->connectivity(0, tdim);
-  assert(v_to_c);
-  auto c_to_v = topology->connectivity(tdim, 0);
-  assert(c_to_v);
-  std::vector<T> x_vertices(3 * vertices.size(), -1.0);
-  std::vector<std::int32_t> vertex_to_pos(v_to_c->num_nodes(), -1);
+
+  // Pack coordinates of the boundary vertices
+  const std::vector<std::int32_t> vertex_to_node = compute_vertex_to_node(mesh);
+  std::span<const T> x_nodes = mesh.geometry().x();
+  std::vector<T> x_vertices(3 * vertices.size());
+  std::vector<std::int32_t> vertex_to_pos(vertex_to_node.size(), -1);
   for (std::size_t i = 0; i < vertices.size(); ++i)
   {
     const std::int32_t v = vertices[i];
-
-    // Get first cell and find position
-    const std::int32_t c = v_to_c->links(v).front();
-    auto cell_vertices = c_to_v->links(c);
-    auto it = std::ranges::find(cell_vertices, v);
-    assert(it != cell_vertices.end());
-    const std::size_t local_pos
-        = std::ranges::distance(cell_vertices.begin(), it);
-
-    auto dofs = md::submdspan(x_dofmap, c, md::full_extent);
     for (std::size_t j = 0; j < 3; ++j)
-      x_vertices[j * vertices.size() + i] = x_nodes[3 * dofs[local_pos] + j];
+      x_vertices[j * vertices.size() + i] = x_nodes[3 * vertex_to_node[v] + j];
     vertex_to_pos[v] = i;
   }
 
@@ -535,32 +565,7 @@ template <std::floating_point T>
 std::pair<std::vector<T>, std::array<std::size_t, 2>>
 compute_vertex_coords(const mesh::Mesh<T>& mesh)
 {
-  auto topology = mesh.topology();
-  assert(topology);
-  const int tdim = topology->dim();
-
-  // Create entities and connectivities
-
-  // Get all vertex 'node' indices
-  const std::int32_t num_vertices = topology->index_map(0)->size_local()
-                                    + topology->index_map(0)->num_ghosts();
-
-  std::vector<std::int32_t> vertex_to_node(num_vertices);
-  for (int cell_type_idx = 0,
-           num_cell_types = topology->entity_types(tdim).size();
-       cell_type_idx < num_cell_types; ++cell_type_idx)
-  {
-    auto x_dofmap = mesh.geometry().dofmaps().at(cell_type_idx);
-    auto c_to_v = topology->connectivity({tdim, cell_type_idx}, {0, 0});
-    assert(c_to_v);
-    for (int c = 0; c < c_to_v->num_nodes(); ++c)
-    {
-      auto x_dofs = md::submdspan(x_dofmap, c, md::full_extent);
-      auto vertices = c_to_v->links(c);
-      for (std::size_t i = 0; i < vertices.size(); ++i)
-        vertex_to_node[vertices[i]] = x_dofs[i];
-    }
-  }
+  const std::vector<std::int32_t> vertex_to_node = compute_vertex_to_node(mesh);
 
   // Pack coordinates of vertices
   std::span<const T> x_nodes = mesh.geometry().x();
@@ -709,12 +714,15 @@ std::vector<std::int32_t> locate_entities(const Mesh<T>& mesh, int dim,
 /// considered. Must be less than the topological dimension of the mesh.
 /// @param[in] marker Marking function, returns `true` for a point that
 /// is 'marked', and `false` otherwise.
+/// @param[in] entity_type_idx The index of the entity type in
+/// Topology::entity_types(dim).
 /// @returns Sorted list of marked entity indices (indices local to the
 /// process); may include ghost entities attached to an owned boundary
 /// facet.
 template <std::floating_point T, MarkerFn<T> U>
 std::vector<std::int32_t> locate_entities_boundary(const Mesh<T>& mesh, int dim,
-                                                   U marker)
+                                                   U marker,
+                                                   int entity_type_idx)
 {
   // TODO Rewrite this function, it should be possible to simplify considerably
   auto topology = mesh.topology();
@@ -725,11 +733,20 @@ std::vector<std::int32_t> locate_entities_boundary(const Mesh<T>& mesh, int dim,
     throw std::invalid_argument(
         "Cannot use mesh::locate_entities_boundary (boundary) for cells.");
   }
+  if (entity_type_idx < 0
+      or static_cast<std::size_t>(entity_type_idx)
+             >= topology->entity_types(dim).size())
+  {
+    throw std::out_of_range(
+        "entity_type_idx out of range for Topology::entity_types(dim).");
+  }
 
-  // Compute list of boundary facets
+  // Compute list of boundary facets of each facet type
   mesh.topology_mutable()->create_entities(tdim - 1);
   mesh.topology_mutable()->create_connectivity(tdim - 1, tdim);
-  std::vector<std::int32_t> boundary_facets = exterior_facet_indices(*topology);
+  std::vector<std::vector<std::int32_t>> boundary_facets;
+  for (std::size_t i = 0; i < topology->entity_types(tdim - 1).size(); ++i)
+    boundary_facets.push_back(exterior_facet_indices(*topology, i));
   mesh.topology_mutable()->create_entities(dim);
 
   using cmdspan3x_t
@@ -737,14 +754,15 @@ std::vector<std::int32_t> locate_entities_boundary(const Mesh<T>& mesh, int dim,
 
   // Run marker function on the vertex coordinates
   auto [facet_entities, xdata, vertex_to_pos]
-      = impl::compute_vertex_coords_boundary(mesh, dim, boundary_facets);
+      = impl::compute_vertex_coords_boundary(mesh, dim, entity_type_idx,
+                                             boundary_facets);
   cmdspan3x_t x(xdata.data(), 3, xdata.size() / 3);
   std::vector<std::int8_t> marked = marker(x);
   if (marked.size() != x.extent(1))
     throw std::invalid_argument("Length of array of markers is wrong.");
 
   // Loop over entities and check vertex markers
-  auto e_to_v = topology->connectivity(dim, 0);
+  auto e_to_v = topology->connectivity({dim, entity_type_idx}, {0, 0});
   assert(e_to_v);
   std::vector<std::int32_t> entities;
   for (auto e : facet_entities)
@@ -767,6 +785,38 @@ std::vector<std::int32_t> locate_entities_boundary(const Mesh<T>& mesh, int dim,
   }
 
   return entities;
+}
+
+/// @brief Compute indices of all mesh entities that are attached to an
+/// owned boundary facet and evaluate to true for the provided geometric
+/// marking function.
+///
+/// See the overload with `entity_type_idx`. This overload is for
+/// dimensions with one entity type only.
+///
+/// @note Collective.
+///
+/// @param[in] mesh Mesh to mark entities on.
+/// @param[in] dim Topological dimension of the entities to be
+/// considered. Must be less than the topological dimension of the mesh.
+/// @param[in] marker Marking function, returns `true` for a point that
+/// is 'marked', and `false` otherwise.
+/// @returns Sorted list of marked entity indices (indices local to the
+/// process); may include ghost entities attached to an owned boundary
+/// facet.
+template <std::floating_point T, MarkerFn<T> U>
+std::vector<std::int32_t> locate_entities_boundary(const Mesh<T>& mesh, int dim,
+                                                   U marker)
+{
+  // Cells (dim == tdim) are rejected by the called overload
+  auto topology = mesh.topology();
+  assert(topology);
+  if (dim != topology->dim() and topology->entity_types(dim).size() > 1)
+  {
+    throw std::runtime_error(
+        "Multiple entity types of this dimension. Specify entity type index");
+  }
+  return locate_entities_boundary(mesh, dim, std::move(marker), 0);
 }
 
 /// @brief Compute the geometry degrees of freedom associated with
