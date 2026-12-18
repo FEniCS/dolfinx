@@ -13,7 +13,7 @@ import pytest
 
 import ufl
 from dolfinx import fem
-from dolfinx.common import index_map
+from dolfinx.common import has_debug, index_map
 from dolfinx.la import BlockMode, InsertMode, matrix_csr, set_diagonal, sparsity_pattern
 from dolfinx.mesh import GhostMode, create_unit_square
 
@@ -377,6 +377,7 @@ def test_insert_column_block_out_of_range(op) -> None:
     assert not np.any(A.data)
 
 
+@pytest.mark.skipif(not has_debug, reason="Index checks are debug-only")
 @pytest.mark.parametrize("op", ["add", "set"])
 @pytest.mark.parametrize("row", [-1, 2, 1431655766])
 def test_insert_row_block_out_of_range(op, row) -> None:
@@ -389,6 +390,7 @@ def test_insert_row_block_out_of_range(op, row) -> None:
     assert not np.any(A.data)
 
 
+@pytest.mark.skipif(not has_debug, reason="Index checks are debug-only")
 @pytest.mark.parametrize("op", ["add", "set"])
 def test_insert_negative_column(op) -> None:
     A = matrix_csr(create_test_sparsity(6, 1))

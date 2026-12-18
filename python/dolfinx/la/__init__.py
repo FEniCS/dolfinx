@@ -376,12 +376,14 @@ class MatrixCSR(Generic[Scalar]):
         Raises:
             ValueError: If ``bs`` is not positive or ``x`` has the wrong
                 size.
-            IndexError: If a row block is outside the local matrix, a
-                column index is negative, or an entry is not in the
-                sparsity pattern.
+            IndexError: If an entry is not in the sparsity pattern or,
+                in debug builds only, a row block is outside the local
+                matrix or a column index is negative.
 
         Note:
-            If ``bs > 1`` and the matrix block size is 1 (including
+            Release builds do not check ``rows`` and ``cols`` bounds;
+            out-of-range indices are undefined behavior. If ``bs > 1``
+            and the matrix block size is 1 (including
             ``BlockMode.expanded``), Release builds check only the
             first column of each data block against the sparsity
             pattern. Inserting a block that is only partly in the
