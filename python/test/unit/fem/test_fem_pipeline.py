@@ -27,6 +27,7 @@ from dolfinx.fem import (
     functionspace,
     locate_dofs_topological,
 )
+from dolfinx.io import XDMFFile
 from dolfinx.mesh import (
     CellType,
     create_rectangle,
@@ -448,9 +449,6 @@ def test_biharmonic(family, dtype) -> None:
 
 
 def get_mesh(cell_type, datadir):
-    """Read the mesh for a cell type from an XDMF file (requires HDF5)."""
-    from dolfinx.io import XDMFFile
-
     # In parallel, use larger meshes
     if cell_type == CellType.triangle:
         filename = "create_unit_square_triangle.xdmf"
@@ -481,7 +479,6 @@ parametrize_cell_types_hex = pytest.mark.parametrize("cell_type", [CellType.hexa
 
 
 # Run tests on all spaces in periodic table on triangles and tetrahedra
-@pytest.mark.hdf5
 @pytest.mark.skipif(default_real_type != np.float64, reason="float32 not supported yet")
 @parametrize_cell_types_simplex
 @pytest.mark.parametrize("family", ["Lagrange"])
@@ -507,7 +504,6 @@ def test_P_simplex_built_in(family, degree, dtype, cell_type, datadir, cg_solver
     run_scalar_test(mesh, V, degree, cg_solver)
 
 
-@pytest.mark.hdf5
 @pytest.mark.skipif(default_real_type != np.float64, reason="float32 not supported yet")
 @parametrize_cell_types_simplex
 @pytest.mark.parametrize("family", ["Lagrange"])
@@ -521,7 +517,6 @@ def test_vector_P_simplex(family, degree, cell_type, datadir, cg_solver) -> None
     run_vector_test(mesh, V, degree, cg_solver)
 
 
-@pytest.mark.hdf5
 @pytest.mark.skipif(default_real_type != np.float64, reason="float32 not supported yet")
 @parametrize_cell_types_simplex
 @pytest.mark.parametrize("family", ["DG"])
@@ -532,7 +527,6 @@ def test_dP_simplex(family, degree, cell_type, datadir, cg_solver) -> None:
     run_dg_test(mesh, V, degree, cg_solver)
 
 
-@pytest.mark.hdf5
 @pytest.mark.skipif(default_real_type != np.float64, reason="float32 not supported yet")
 @parametrize_cell_types_simplex
 @pytest.mark.parametrize("family", ["RT", "N1curl"])
@@ -545,7 +539,6 @@ def test_RT_N1curl_simplex(family, degree, cell_type, datadir, cg_solver) -> Non
     run_vector_test(mesh, V, degree - 1, cg_solver)
 
 
-@pytest.mark.hdf5
 @pytest.mark.skipif(default_real_type != np.float64, reason="float32 not supported yet")
 @parametrize_cell_types_simplex
 @pytest.mark.parametrize("family", ["Discontinuous Raviart-Thomas"])
@@ -558,7 +551,6 @@ def test_discontinuous_RT(family, degree, cell_type, datadir, cg_solver) -> None
     run_vector_test(mesh, V, degree - 1, cg_solver)
 
 
-@pytest.mark.hdf5
 @pytest.mark.skipif(default_real_type != np.float64, reason="float32 not supported yet")
 @parametrize_cell_types_simplex
 @pytest.mark.parametrize("family", ["BDM", "N2curl"])
@@ -571,7 +563,6 @@ def test_BDM_N2curl_simplex(family, degree, cell_type, datadir, cg_solver) -> No
 
 # Skip slowest test in complex to stop CI timing out
 # @skip_if_complex
-@pytest.mark.hdf5
 @pytest.mark.skipif(default_real_type != np.float64, reason="float32 not supported yet")
 @parametrize_cell_types_simplex
 @pytest.mark.parametrize("family", ["BDM", "N2curl"])
@@ -584,7 +575,6 @@ def test_BDM_N2curl_simplex_highest_order(family, degree, cell_type, datadir, cg
 
 # Run tests on all spaces in periodic table on quadrilaterals and
 # hexahedra
-@pytest.mark.hdf5
 @pytest.mark.skipif(default_real_type != np.float64, reason="float32 not supported yet")
 @parametrize_cell_types_tp
 @pytest.mark.parametrize("family", ["Q"])
@@ -608,7 +598,6 @@ def test_P_tp_built_in_mesh(family, degree, cell_type, datadir, cg_solver) -> No
     run_scalar_test(mesh, V, degree, cg_solver)
 
 
-@pytest.mark.hdf5
 @pytest.mark.skipif(default_real_type != np.float64, reason="float32 not supported yet")
 @parametrize_cell_types_tp
 @pytest.mark.parametrize("family", ["Q"])
@@ -622,7 +611,6 @@ def test_vector_P_tp(family, degree, cell_type, datadir, cg_solver) -> None:
     run_vector_test(mesh, V, degree, cg_solver)
 
 
-@pytest.mark.hdf5
 @pytest.mark.skipif(default_real_type != np.float64, reason="float32 not supported yet")
 @parametrize_cell_types_quad
 @pytest.mark.parametrize("family", ["DQ"])
@@ -633,7 +621,6 @@ def test_dP_quad(family, degree, cell_type, datadir, cg_solver) -> None:
     run_dg_test(mesh, V, degree, cg_solver)
 
 
-@pytest.mark.hdf5
 @pytest.mark.skipif(default_real_type != np.float64, reason="float32 not supported yet")
 @parametrize_cell_types_hex
 @pytest.mark.parametrize("family", ["DQ"])
@@ -644,7 +631,6 @@ def test_dP_hex(family, degree, cell_type, datadir, cg_solver) -> None:
     run_dg_test(mesh, V, degree, cg_solver)
 
 
-@pytest.mark.hdf5
 @pytest.mark.skipif(default_real_type != np.float64, reason="float32 not supported yet")
 @parametrize_cell_types_tp
 @pytest.mark.parametrize("family", ["S"])
@@ -668,7 +654,6 @@ def test_S_tp_built_in_mesh(family, degree, cell_type, datadir, cg_solver) -> No
     run_scalar_test(mesh, V, degree // 2, cg_solver)
 
 
-@pytest.mark.hdf5
 @pytest.mark.skipif(default_real_type != np.float64, reason="float32 not supported yet")
 @parametrize_cell_types_tp
 @pytest.mark.parametrize("family", ["S"])
@@ -682,7 +667,6 @@ def test_vector_S_tp(family, degree, cell_type, datadir, cg_solver) -> None:
     run_vector_test(mesh, V, degree // 2, cg_solver)
 
 
-@pytest.mark.hdf5
 @pytest.mark.skipif(default_real_type != np.float64, reason="float32 not supported yet")
 @parametrize_cell_types_quad
 @pytest.mark.parametrize("family", ["DPC"])
@@ -693,7 +677,6 @@ def test_DPC_quad(family, degree, cell_type, datadir, cg_solver) -> None:
     run_dg_test(mesh, V, degree // 2, cg_solver)
 
 
-@pytest.mark.hdf5
 @pytest.mark.skipif(default_real_type != np.float64, reason="float32 not supported yet")
 @parametrize_cell_types_hex
 @pytest.mark.parametrize("family", ["DPC"])
@@ -704,7 +687,6 @@ def test_DPC_hex(family, degree, cell_type, datadir, cg_solver) -> None:
     run_dg_test(mesh, V, degree // 2, cg_solver)
 
 
-@pytest.mark.hdf5
 @pytest.mark.skipif(default_real_type != np.float64, reason="float32 not supported yet")
 @parametrize_cell_types_quad
 @pytest.mark.parametrize("family", ["RTCE", "RTCF"])
@@ -715,7 +697,6 @@ def test_RTC_quad(family, degree, cell_type, datadir, cg_solver) -> None:
     run_vector_test(mesh, V, degree - 1, cg_solver)
 
 
-@pytest.mark.hdf5
 @pytest.mark.skipif(default_real_type != np.float64, reason="float32 not supported yet")
 @parametrize_cell_types_hex
 @pytest.mark.parametrize("family", ["NCE", "NCF"])
@@ -726,7 +707,6 @@ def test_NC_hex(family, degree, cell_type, datadir, cg_solver) -> None:
     run_vector_test(mesh, V, degree - 1, cg_solver, maxit=700, rtol=1e-4)
 
 
-@pytest.mark.hdf5
 @pytest.mark.skipif(default_real_type != np.float64, reason="float32 not supported yet")
 @parametrize_cell_types_quad
 @pytest.mark.parametrize("family", ["BDMCE", "BDMCF"])
@@ -737,7 +717,6 @@ def test_BDM_quad(family, degree, cell_type, datadir, cg_solver) -> None:
     run_vector_test(mesh, V, (degree - 1) // 2, cg_solver)
 
 
-@pytest.mark.hdf5
 @pytest.mark.skipif(default_real_type != np.float64, reason="float32 not supported yet")
 @parametrize_cell_types_hex
 @pytest.mark.parametrize("family", ["AAE", "AAF"])

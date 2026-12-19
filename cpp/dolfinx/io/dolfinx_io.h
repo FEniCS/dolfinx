@@ -11,7 +11,4 @@ namespace dolfinx::io
 
 #include <dolfinx/io/ADIOS2Writers.h>
 #include <dolfinx/io/VTKFile.h>
-
-#ifdef HAS_HDF5
 #include <dolfinx/io/VTKHDF.h>
-#endif

@@ -12,15 +12,9 @@ from mpi4py import MPI
 import numpy as np
 import pytest
 
-from dolfinx import default_real_type, has_hdf5
-
-if not has_hdf5:
-    pytest.skip("DOLFINx built without HDF5 support", allow_module_level=True)
-
+from dolfinx import default_real_type
 from dolfinx.io import XDMFFile
 from dolfinx.mesh import CellType, create_unit_cube, locate_entities, meshtags
-
-pytestmark = pytest.mark.hdf5
 
 # Supported XDMF file encoding
 if MPI.COMM_WORLD.size > 1:
