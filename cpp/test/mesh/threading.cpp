@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/MPI.h>
+#include <dolfinx/common/local_range.h>
 #include <dolfinx/fem/CoordinateElement.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <dolfinx/graph/ordering.h>
@@ -319,4 +320,71 @@ TEST_CASE("Threaded connectivity matches serial", "[mesh][threading]")
   }
   CHECK_THROWS_AS(mesh::Topology(*base).create_connectivity(0, 3, 0),
                   std::invalid_argument);
+}
+
+TEST_CASE("Distributed dual graph matches serial", "[mesh][threading]")
+{
+  // Each rank takes a slice of the cube's cells, either in cube order
+  // (few cells share a facet across ranks) or shuffled (most facets
+  // are matched on another rank).
+  MPI_Comm comm = MPI_COMM_WORLD;
+  const int rank = dolfinx::MPI::rank(comm);
+  const int size = dolfinx::MPI::size(comm);
+  constexpr std::int64_t n = 6;
+  const std::vector<std::int64_t> all_cells
+      = test::cube(MPI_COMM_SELF, n).first;
+  const std::int64_t num_cells = all_cells.size() / 4;
+  const std::array types{mesh::CellType::tetrahedron};
+
+  for (bool shuffle : {false, true})
+  {
+    std::vector<std::int64_t> order(num_cells);
+    std::iota(order.begin(), order.end(), 0);
+    if (shuffle)
+    {
+      std::mt19937 rng(11);
+      std::ranges::shuffle(order, rng);
+    }
+
+    std::array<std::int64_t, 2> range
+        = common::local_range(rank, num_cells, size);
+    std::vector<std::int64_t> ordered_cells;
+    for (std::int64_t c : order)
+    {
+      std::span cell(all_cells.data() + 4 * c, 4);
+      ordered_cells.insert(ordered_cells.end(), cell.begin(), cell.end());
+    }
+    const std::vector<std::span<const std::int64_t>> input{
+        std::span<const std::int64_t>(ordered_cells)
+            .subspan(4 * range[0], 4 * (range[1] - range[0]))};
+
+    // Graph of the whole mesh, built without communication
+    const graph::AdjacencyList<std::int64_t> reference
+        = mesh::build_dual_graph(MPI_COMM_SELF, types, {ordered_cells}, 2, 1);
+
+    // With no bound on the cells per facet, every facet goes to a post
+    // office, so each local edge is also returned as a duplicate
+    for (std::optional<std::int32_t> max_links :
+         {std::optional<std::int32_t>(2), std::optional<std::int32_t>()})
+    {
+      const graph::AdjacencyList<std::int64_t> serial
+          = mesh::build_dual_graph(comm, types, input, max_links, 1);
+      REQUIRE(serial.num_nodes() == range[1] - range[0]);
+      for (std::int32_t c = 0; c < serial.num_nodes(); ++c)
+      {
+        // Links are unsorted if the graph is built on one rank
+        std::span<const std::int64_t> e = serial.links(c);
+        std::span<const std::int64_t> e_ref = reference.links(range[0] + c);
+        CHECK(std::ranges::is_permutation(e, e_ref));
+      }
+
+      for (int num_threads : {2, 3, 7, 64})
+      {
+        const graph::AdjacencyList<std::int64_t> threaded
+            = mesh::build_dual_graph(comm, types, input, max_links,
+                                     num_threads);
+        CHECK(threaded == serial);
+      }
+    }
+  }
 }
