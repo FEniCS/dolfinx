@@ -30,10 +30,10 @@ env:
 
 jobs:
   ci-build:
-    name: ci-build (${{ matrix.mpi }}${{ matrix.petsc && format(', petsc {0}/{1}', matrix.scalar, matrix.index) || ', no petsc' }}${{ !matrix.hdf5 && ', no hdf5' || '' }})
+    name: &ci-build-name ci-build (${{ matrix.mpi }}${{ matrix.petsc && format(', petsc {0}/{1}', matrix.scalar, matrix.index) || ', no petsc' }}${{ !matrix.hdf5 && ', no hdf5' || '' }})
     runs-on: ubuntu-26.04
     container: ubuntu:26.04
-    permissions:
+    permissions: &ci-build-permissions
       contents: read
       packages: write
     strategy:
@@ -44,11 +44,11 @@ jobs:
       # steps.
       matrix:
         include:
-          - {mpi: openmpi, petsc: true, hdf5: true, scalar: float64, index: int32, superlu_dist: "+superlu-dist",
+          - {mpi: openmpi, petsc: true, hdf5: true, scalar: float64, index: int32,
              petsc_dep: "^petsc+mpi+hpddm+hypre+metis+mumps+ptscotch+scalapack+suite-sparse+superlu-dist+double~complex~int64 ^slepc+hpddm"}
           - {mpi: openmpi, petsc: true, hdf5: true, scalar: complex128, index: int32,
              petsc_dep: "^petsc+mpi+hpddm+hypre+metis+mumps+ptscotch+scalapack+suite-sparse+superlu-dist+double+complex~int64 ^slepc+hpddm"}
-          - {mpi: openmpi, petsc: false, hdf5: false, superlu_dist: "+superlu-dist"}
+          - {mpi: openmpi, petsc: false, hdf5: false}
 
     steps: &ci-build-steps
       - name: Branch and commit SHA
@@ -349,13 +349,11 @@ jobs:
             catch2 py-gmsh py-matplotlib py-networkx py-numba py-pyamg py-pytest py-pytest-xdist py-scipy py-pyvista
 
   ci-build-extended:
-    name: ci-build (${{ matrix.mpi }}${{ matrix.petsc && format(', petsc {0}/{1}', matrix.scalar, matrix.index) || ', no petsc' }}${{ !matrix.hdf5 && ', no hdf5' || '' }})
+    name: *ci-build-name
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-26.04
     container: ubuntu:26.04
-    permissions:
-      contents: read
-      packages: write
+    permissions: *ci-build-permissions
     strategy:
       fail-fast: false
       # PETSc scalar/index combinations are covered on OpenMPI; MPICH

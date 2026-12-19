@@ -25,9 +25,10 @@ jobs:
 
   windows-build:
     name: Windows vcpkg build
-    # Merge queue, pushes to 'main' and tags only. On pull requests the
-    # skipped job still reports this required check, as skipped, which
-    # passes. Pushes to 'main' keep the status badge current.
+    # Not on pull requests, where the skipped job reports this required
+    # check as passed. Don't add 'needs': a job skipped by a failed
+    # dependency would pass too. Pushes to 'main' keep the status badge
+    # current.
     if: github.event_name != 'pull_request'
     runs-on: windows-2022
     permissions:

@@ -292,8 +292,7 @@ jobs:
   # Compile DOLFINx headers and code with a GPU compiler (nvcc or HIP)
   # in the C++ unit tests.
   gpu-build:
-    # Merge queue, pushes to 'main' and tags only. 'GPU CI result'
-    # reports the required check.
+    # Not on pull requests; 'GPU CI result' reports the required check.
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-26.04
     needs: [lint]
@@ -363,23 +362,22 @@ jobs:
           build/test/unittests "[gpu]"
           mpirun -np 2 build/test/unittests "[gpu]"
 
-  # Single required check for the ruleset: the GPU legs do not run on
-  # pull requests, and a matrix job that does not run reports no check.
-  # Outside pull requests, legs skipped because 'lint' failed fail this
-  # check.
+  # Single required check for the ruleset: a matrix job reports one
+  # check per leg, so a required check needs this job. On pull requests
+  # it is skipped with the legs, which passes. Legs skipped because
+  # 'lint' failed fail this check.
   gpu-result:
     name: GPU CI result
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
     needs: [gpu-build]
     runs-on: ubuntu-26.04
     steps:
       - name: Check GPU build legs
         env:
-          EVENT: ${{ github.event_name }}
           BUILD: ${{ needs.gpu-build.result }}
         run: |
           echo "gpu-build: $BUILD"
-          test "$BUILD" = success || { test "$EVENT" = pull_request && test "$BUILD" = skipped; }
+          test "$BUILD" = success
 
   build-and-publish-docs:
     runs-on: ubuntu-26.04
