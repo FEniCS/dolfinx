@@ -105,6 +105,12 @@ void build_sparsity_pattern(la::SparsityPattern& pattern, const Form<T, U>& a)
         "Cannot create sparsity pattern. Form is not a bilinear.");
   }
 
+  // Validate even on ranks with no local integrals. Dofmaps for all
+  // cell types in a space share the same index map and block sizes.
+  sparsitybuild::check_index_maps(pattern,
+                                  {*a.function_spaces()[0]->dofmaps().front(),
+                                   *a.function_spaces()[1]->dofmaps().front()});
+
   std::shared_ptr mesh = a.mesh();
   assert(mesh);
   std::shared_ptr mesh0 = a.function_spaces().at(0)->mesh();

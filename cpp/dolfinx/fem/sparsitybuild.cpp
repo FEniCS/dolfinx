@@ -29,7 +29,8 @@ void sparsitybuild::check_index_maps(
     {
       throw std::invalid_argument(
           "Subspace dof indices are incompatible with the parent index map. "
-          "Collapse the subspace or use a parent-space sparsity pattern.");
+          "Collapse the subspace or assemble into a matrix created from a "
+          "parent-space form.");
     }
   }
 }

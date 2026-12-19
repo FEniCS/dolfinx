@@ -213,6 +213,24 @@ def test_create_matrix_subspace_block_size(subspace_test, subspace_trial) -> Non
             fem.build_sparsity_pattern(pattern, a)
 
 
+@pytest.mark.parametrize("form_kind", ["zero", "local"])
+def test_create_sparsity_pattern_subspace_without_local_integrals(form_kind) -> None:
+    comm = MPI.COMM_WORLD
+    domain = create_unit_square(comm, 4, 3)
+    V = functionspace(domain, ("Lagrange", 1, (3,))).sub(2)
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    if form_kind == "zero":
+        a = form(ufl.ZeroBaseForm((v, u)))
+    else:
+        # Supply an integration domain on one rank only.
+        domains = [(1, np.array([0], dtype=np.int32))] if comm.rank == 0 else []
+        dX = ufl.Measure("dx", domain=domain, subdomain_data=domains)
+        a = form(inner(u, v) * dX(1))
+
+    with pytest.raises(ValueError, match="incompatible with the parent index map"):
+        fem.create_sparsity_pattern(a)
+
+
 def test_build_sparsity_pattern_custom_block_sizes() -> None:
     domain = create_unit_square(MPI.COMM_WORLD, 4, 3)
     V = functionspace(domain, ("Lagrange", 1))
