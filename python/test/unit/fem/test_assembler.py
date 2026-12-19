@@ -165,6 +165,94 @@ def test_basic_assembly(mode, dtype) -> None:
     assert 4 * normA == pytest.approx(A.squared_norm())
 
 
+@pytest.mark.parametrize("block_mode", [la.BlockMode.compact, la.BlockMode.expanded])
+@dtype_parametrize
+def test_assemble_subspace_into_parent_matrix(block_mode, dtype) -> None:
+    xtype = dtype(0).real.dtype
+    domain = create_unit_square(MPI.COMM_WORLD, 4, 3, dtype=xtype)
+    V = functionspace(domain, ("Lagrange", 1, (2,)))
+    V0 = V.sub(0)
+    assert V0.dofmap.bs == 1 and V0.dofmap.index_map_bs == 2
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    u0, v0 = ufl.TrialFunction(V0), ufl.TestFunction(V0)
+    pattern = form(inner(u, v) * dx, dtype=dtype)
+
+    forms = [
+        (inner(ufl.grad(u0), v) * dx, inner(ufl.grad(u[0]), v) * dx),
+        (inner(u, ufl.grad(v0)) * dx, inner(u, ufl.grad(v[0])) * dx),
+    ]
+    for subspace_form, parent_form in forms:
+        A = fem.create_matrix(pattern, block_mode=block_mode)
+        assemble_matrix(A, form(subspace_form, dtype=dtype))
+        B = assemble_matrix(form(parent_form, dtype=dtype), block_mode=block_mode)
+        A.scatter_reverse()
+        B.scatter_reverse()
+        np.testing.assert_allclose(A.to_dense(), B.to_dense(), atol=10 * np.finfo(xtype).eps)
+
+
+@pytest.mark.parametrize("block_mode", [la.BlockMode.compact, la.BlockMode.expanded])
+@pytest.mark.parametrize("vector_test", [True, False])
+def test_assemble_non_square_block_sizes(block_mode, vector_test) -> None:
+    """Check a form on spaces with different block sizes against its action."""
+    domain = create_unit_square(MPI.COMM_WORLD, 5, 4)
+    V = functionspace(domain, ("Lagrange", 1, (2,)))
+    Q = functionspace(domain, ("Lagrange", 2))
+    if vector_test:
+        p, v = ufl.TrialFunction(Q), ufl.TestFunction(V)
+        a = inner(ufl.grad(p), v) * dx
+        trial_space = Q
+    else:
+        u, q = ufl.TrialFunction(V), ufl.TestFunction(Q)
+        a = inner(u, ufl.grad(q)) * dx
+        trial_space = V
+
+    A = assemble_matrix(form(a), block_mode=block_mode)
+    A.scatter_reverse()
+
+    f = Function(trial_space)
+    f.x.array[:] = np.random.default_rng(3).random(f.x.array.size)
+    f.x.scatter_forward()
+    b = assemble_vector(form(ufl.action(a, f)))
+    b.scatter_reverse(la.InsertMode.add)
+
+    # The matrix column map can have more ghosts than the trial space.
+    bs1 = A.block_size[1]
+    x = la.vector(A.index_map(1), bs1)
+    num_owned = A.index_map(1).size_local * bs1
+    x.array[:num_owned] = f.x.array[:num_owned]
+    x.scatter_forward()
+    y = A.to_scipy() @ x.array
+    tol = float(100 * np.finfo(default_scalar_type()).eps)
+    np.testing.assert_allclose(y, b.array[: y.size], rtol=tol, atol=tol)
+
+
+@pytest.mark.parametrize("block_mode", [la.BlockMode.compact, la.BlockMode.expanded])
+@pytest.mark.parametrize("bs", [4, 10])
+def test_assemble_large_blocks(block_mode, bs) -> None:
+    domain = create_unit_square(MPI.COMM_WORLD, 4, 3)
+    V = functionspace(domain, ("Lagrange", 1, (bs,)))
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    mass = form(inner(u, v) * dx)
+    A = assemble_matrix(mass, block_mode=block_mode)
+    A.scatter_reverse()
+
+    V0 = V.sub(0)
+    u0, v0 = ufl.TrialFunction(V0), ufl.TestFunction(V0)
+    B = fem.create_matrix(mass, block_mode=block_mode)
+    assemble_matrix(B, form(inner(u0, v0) * dx))
+    B.scatter_reverse()
+
+    Q, _ = V0.collapse()
+    q, r = ufl.TrialFunction(Q), ufl.TestFunction(Q)
+    M = assemble_matrix(form(inner(q, r) * dx))
+    M.scatter_reverse()
+
+    np.testing.assert_allclose(A.to_dense(), np.kron(M.to_dense(), np.eye(bs)))
+    component = np.zeros((bs, bs))
+    component[0, 0] = 1
+    np.testing.assert_allclose(B.to_dense(), np.kron(M.to_dense(), component))
+
+
 def nest_matrix_norm(A):
     """Return norm of a MatNest matrix."""
     assert A.getType() == "nest"
