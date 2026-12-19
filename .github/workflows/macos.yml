@@ -25,6 +25,10 @@ jobs:
 
   mac-os-build:
     name: macOS Homebrew install and test
+    # Not on pull requests, where the skipped job reports this required
+    # check as passed. Don't add 'needs': a job skipped by a failed
+    # dependency would pass too.
+    if: github.event_name != 'pull_request'
     runs-on: macos-26
     env:
       PETSC_ARCH: arch-darwin-c-opt
