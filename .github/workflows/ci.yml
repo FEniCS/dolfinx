@@ -2,6 +2,8 @@ name: CI (Spack-based)
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
   pull_request:
@@ -37,8 +39,9 @@ jobs:
     strategy:
       fail-fast: false
       # Pull requests run these legs only: real and complex PETSc builds
-      # and the PETSc-free, HDF5-free build. The merge queue and tags
-      # also run 'ci-build-extended', which reuses these steps.
+      # and the PETSc-free, HDF5-free build. The merge queue, pushes to
+      # 'main' and tags also run 'ci-build-extended', which reuses these
+      # steps.
       matrix:
         include:
           - {mpi: openmpi, petsc: true, hdf5: true, scalar: float64, index: int32, superlu_dist: "+superlu-dist",
