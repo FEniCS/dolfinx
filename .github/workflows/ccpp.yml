@@ -125,7 +125,6 @@ jobs:
           -G Ninja
           -DCMAKE_BUILD_TYPE=Developer
           -DBUILD_TESTING=true
-          -DDOLFINX_ENABLE_HDF5=true
           -DDOLFINX_ENABLE_PETSC=false
           -DDOLFINX_ENABLE_SUPERLU_DIST=false
           -DDOLFINX_ENABLE_SCOTCH=true
@@ -157,7 +156,7 @@ jobs:
           --config-settings=cmake.build-type="Developer"
 
       - name: Check Python configuration
-        run: python -c "from mpi4py import MPI; import dolfinx; assert dolfinx.has_hdf5; assert not dolfinx.has_petsc; assert not dolfinx.has_petsc4py; assert not dolfinx.has_superlu_dist"
+        run: python -c "from mpi4py import MPI; import dolfinx; assert not dolfinx.has_petsc; assert not dolfinx.has_petsc4py; assert not dolfinx.has_superlu_dist"
 
       - name: Install system dependencies for gmsh and pyvista
         run: |
@@ -229,7 +228,6 @@ jobs:
           -DBUILD_TESTING=true
           -DDOLFINX_BUILD_DEMOS=true
           -DDOLFINX_ENABLE_ADIOS2=true
-          -DDOLFINX_ENABLE_HDF5=true
           -DDOLFINX_ENABLE_KAHIP=true
           -DDOLFINX_ENABLE_PETSC=true
           -DDOLFINX_ENABLE_SCOTCH=true
@@ -261,7 +259,7 @@ jobs:
           --config-settings=cmake.build-type="Developer"
 
       - name: Check Python configuration
-        run: python -c "from mpi4py import MPI; import dolfinx; assert dolfinx.has_adios2; assert dolfinx.has_hdf5; assert dolfinx.has_kahip; assert not dolfinx.has_parmetis; assert dolfinx.has_petsc; assert dolfinx.has_petsc4py; assert dolfinx.has_ptscotch; assert dolfinx.has_slepc; assert dolfinx.has_complex_ufcx_kernels"
+        run: python -c "from mpi4py import MPI; import dolfinx; assert dolfinx.has_adios2; assert dolfinx.has_kahip; assert not dolfinx.has_parmetis; assert dolfinx.has_petsc; assert dolfinx.has_petsc4py; assert dolfinx.has_ptscotch; assert dolfinx.has_slepc; assert dolfinx.has_complex_ufcx_kernels"
 
       - name: Numpy version
         run: python -c "import numpy; print(numpy.__version__)"

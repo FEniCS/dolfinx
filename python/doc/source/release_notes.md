@@ -9,6 +9,17 @@ On Intel Macs, follow the [source installation
 instructions](https://github.com/FEniCS/dolfinx#from-source).
 See [#4757](https://github.com/FEniCS/dolfinx/issues/4757).
 
+### HDF5 is required
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+HDF5, built with MPI support, is again a required dependency, reversing
+[#4727](https://github.com/FEniCS/dolfinx/pull/4727) from v0.12.0. The
+`DOLFINX_ENABLE_HDF5` CMake option, the `HAS_HDF5` C++ macro, `dolfinx.has_hdf5`,
+`dolfinx.common.has_hdf5` and the `hdf5` pytest marker are removed. XDMF and
+VTKHDF I/O are always available.
+[#4809](https://github.com/FEniCS/dolfinx/pull/4809).
+
 ## v0.12.0
 
 Since v0.11.0 we have merged 371 pull requests into DOLFINx, with contributions from 17 people.

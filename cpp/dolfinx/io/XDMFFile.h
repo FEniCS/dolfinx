@@ -6,8 +6,6 @@
 
 #pragma once
 
-#ifdef HAS_HDF5
-
 #include "HDF5Interface.h"
 #include <concepts>
 #include <dolfinx/common/MPI.h>
@@ -248,5 +246,3 @@ private:
 };
 
 } // namespace dolfinx::io
-
-#endif
