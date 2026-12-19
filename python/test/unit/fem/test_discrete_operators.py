@@ -432,6 +432,30 @@ def test_interpolation_matrix(dtype, cell_type, p, q, from_lagrange) -> None:
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("bs", [4, 10])
+def test_interpolation_matrix_runtime_block_size(dtype, bs) -> None:
+    domain = create_unit_square(MPI.COMM_WORLD, 5, 4, dtype=dtype)
+    V = functionspace(domain, ("Lagrange", 1, (bs,)))
+    W = functionspace(domain, ("Lagrange", 2, (bs,)))
+    u = Function(V, dtype=dtype)
+    u.interpolate(lambda x: np.vstack([x[0] + (i + 1) * x[1] for i in range(bs)]))
+    u.x.scatter_forward()
+    expected = Function(W, dtype=dtype)
+    expected.interpolate(u)
+
+    A = dolfinx.fem.interpolation_matrix(V, W)
+    A.scatter_reverse()
+    A_local = A.to_scipy()
+    ux = np.zeros(A_local.shape[1], dtype=dtype)
+    ux[: u.x.array.size] = u.x.array
+    np.testing.assert_allclose(
+        A_local @ ux,
+        expected.x.array[: A_local.shape[0]],
+        atol=10 * np.finfo(dtype).eps,
+    )
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize(
     "cell_type",
     [CellType.triangle, CellType.quadrilateral, CellType.tetrahedron, CellType.hexahedron],
