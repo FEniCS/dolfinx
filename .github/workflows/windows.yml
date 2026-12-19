@@ -9,6 +9,9 @@ on:
   pull_request:
     branches:
       - main
+  merge_group:
+    branches:
+      - main
   workflow_dispatch:
 
 # Cancel superseded runs: a new commit on a pull request makes the
@@ -22,6 +25,11 @@ jobs:
 
   windows-build:
     name: Windows vcpkg build
+    # Not on pull requests, where the skipped job reports this required
+    # check as passed. Don't add 'needs': a job skipped by a failed
+    # dependency would pass too. Pushes to 'main' keep the status badge
+    # current.
+    if: github.event_name != 'pull_request'
     runs-on: windows-2022
     permissions:
       packages: write
@@ -202,7 +210,7 @@ jobs:
 
       - name: Install demo dependencies (excluding numba)
         run: |
-          pip install "gmsh<5" networkx matplotlib scipy pyvista
+          pip install gmsh networkx matplotlib scipy pyvista
 
       - uses: pyvista/setup-headless-display-action@10e6efb97af3cd1523828f0e22c39f0e4567f3e4 # v5.2.0
 
