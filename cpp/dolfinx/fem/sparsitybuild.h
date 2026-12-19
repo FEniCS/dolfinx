@@ -24,6 +24,18 @@ class DofMap;
 /// Support for building sparsity patterns from degree-of-freedom maps.
 namespace sparsitybuild
 {
+/// @brief Check that dofmap indices are valid in the input index maps
+/// of a sparsity pattern.
+///
+/// @param[in] pattern Sparsity pattern to be inserted into.
+/// @param[in] dofmaps Dofmaps for the rows (0) and columns (1).
+/// @throws std::invalid_argument If a subspace dofmap (`bs() !=
+/// index_map_bs()`) shares its index map with `pattern`. Its indices
+/// are unrolled, so are not block indices in that map.
+void check_index_maps(
+    const la::SparsityPattern& pattern,
+    std::array<std::reference_wrapper<const DofMap>, 2> dofmaps);
+
 /// @brief Iterate over cells and insert entries into sparsity pattern.
 ///
 /// Inserts the rectangular blocks of indices `dofmap[0][cells[0][i]] x
@@ -35,12 +47,14 @@ namespace sparsitybuild
 /// @param cells Lists of cells to iterate over. `cells[0]` and
 /// `cells[1]` must have the same size.
 /// @param dofmaps Dofmaps to used in building the sparsity pattern.
+/// @throws std::invalid_argument See check_index_maps.
 /// @note The sparsity pattern is not finalised.
 template <std::ranges::input_range R0, std::ranges::input_range R1>
 void cells(la::SparsityPattern& pattern, const std::pair<R0, R1>& cells,
            std::array<std::reference_wrapper<const DofMap>, 2> dofmaps)
 {
   assert(cells.first.size() == cells.second.size());
+  check_index_maps(pattern, dofmaps);
   const DofMap& map0 = dofmaps[0].get();
   const DofMap& map1 = dofmaps[1].get();
 
@@ -97,6 +111,7 @@ entity_closure_blocks(const ElementDofLayout& layout_rows,
 /// @param cells Cells to iterate over.
 /// @param dofmaps Dofmaps used in building the sparsity pattern,
 /// `dofmaps[0]` for the rows and `dofmaps[1]` for the columns.
+/// @throws std::invalid_argument See check_index_maps.
 /// @note The sparsity pattern is not finalised.
 void entity_closure(
     la::SparsityPattern& pattern, std::span<const std::int32_t> cells,
@@ -116,6 +131,7 @@ void entity_closure(
 /// negative cell index means no cell exists on that side (e.g. an
 /// interface between two domains); no entries are inserted for it.
 /// @param[in] dofmaps Dofmaps to use in building the sparsity pattern.
+/// @throws std::invalid_argument See check_index_maps.
 ///
 /// @note The sparsity pattern is not finalised.
 void interior_facets(
