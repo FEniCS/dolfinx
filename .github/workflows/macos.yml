@@ -25,6 +25,10 @@ jobs:
 
   mac-os-build:
     name: macOS Homebrew install and test
+    # Merge queue, pushes to 'main' and tags only. On pull requests the
+    # skipped job still reports this required check, as skipped, which
+    # passes.
+    if: github.event_name != 'pull_request'
     runs-on: macos-26
     env:
       PETSC_ARCH: arch-darwin-c-opt

@@ -292,6 +292,9 @@ jobs:
   # Compile DOLFINx headers and code with a GPU compiler (nvcc or HIP)
   # in the C++ unit tests.
   gpu-build:
+    # Merge queue, pushes to 'main' and tags only. Not a required check,
+    # so skipping it on pull requests needs no result job.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-26.04
     needs: [lint]
     container: "ghcr.io/fenics/test-env:current"
