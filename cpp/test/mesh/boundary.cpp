@@ -145,7 +145,8 @@ TEST_CASE("Boundary entities of a mesh with two cell types", "[mesh]")
   REQUIRE(topology->entity_types(1).size() == 1);
 
   // Connectivity not yet computed, and invalid facet type
-  CHECK_THROWS_AS(mesh::exterior_facet_indices(*topology), std::runtime_error);
+  CHECK_THROWS_AS(mesh::exterior_facet_indices(*topology, 0),
+                  std::runtime_error);
   CHECK_THROWS_AS(mesh::exterior_facet_indices(*topology, 1),
                   std::out_of_range);
 
@@ -153,7 +154,7 @@ TEST_CASE("Boundary entities of a mesh with two cell types", "[mesh]")
   // one between a triangle and the quadrilateral
   mesh.topology_mutable()->create_connectivity(1, 2);
   CHECK(topology->index_map(1)->size_local() == 8);
-  CHECK(mesh::exterior_facet_indices(*topology).size() == 6);
+  CHECK(mesh::exterior_facet_indices(*topology, 0).size() == 6);
 
   CHECK(mesh::locate_entities_boundary(mesh, 1, right).size() == 1);
   CHECK(mesh::locate_entities_boundary(mesh, 0, right).size() == 2);

@@ -17,6 +17,7 @@
 #include <dolfinx/common/log.h>
 #include <dolfinx/common/math.h>
 #include <dolfinx/common/sort.h>
+#include <dolfinx/common/threading.h>
 #include <dolfinx/fem/ElementDofLayout.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <dolfinx/graph/partition.h>
@@ -310,8 +311,12 @@ bool mesh::is_vertex_dof_layout(CellType cell_type,
 }
 //-----------------------------------------------------------------------------
 std::vector<std::int32_t> mesh::exterior_facet_indices(const Topology& topology,
-                                                       int facet_type_idx)
+                                                       int facet_type_idx,
+                                                       int num_threads)
 {
+  if (num_threads < 1)
+    throw std::invalid_argument("num_threads must be >= 1.");
+
   const int tdim = topology.dim();
   if (facet_type_idx < 0
       or static_cast<std::size_t>(facet_type_idx)
@@ -336,25 +341,27 @@ std::vector<std::int32_t> mesh::exterior_facet_indices(const Topology& topology,
         "Facet to cell connectivity has not been computed.");
   }
 
-  // Find all owned facets (not ghost) with only one attached cell
+  // Owned facets (not ghost) with only one attached cell, less those on
+  // an internal inter-process boundary (sorted)
   auto facet_map = topology.index_maps(tdim - 1).at(facet_type_idx);
-  std::vector<std::int32_t> facets;
-  for (std::int32_t f = 0; f < facet_map->size_local(); ++f)
-  {
-    std::int32_t num_cells = 0;
-    for (const auto& c : f_to_c)
-      num_cells += c->num_links(f);
-    if (num_cells == 1)
-      facets.push_back(f);
-  }
-
-  // Remove facets on internal inter-process boundary
-  std::vector<std::int32_t> ext_facets;
-  std::ranges::set_difference(facets,
-                              topology.interprocess_facets(facet_type_idx),
-                              std::back_inserter(ext_facets));
-
-  return ext_facets;
+  std::span<const std::int32_t> interprocess
+      = topology.interprocess_facets(facet_type_idx);
+  return common::collect<std::int32_t>(
+      facet_map->size_local(), num_threads,
+      [&f_to_c, interprocess](std::int32_t f0, std::int32_t f1,
+                              std::vector<std::int32_t>& facets)
+      {
+        for (std::int32_t f = f0; f < f1; ++f)
+        {
+          std::int32_t num_cells = 0;
+          for (const auto& c : f_to_c)
+            num_cells += c->num_links(f);
+          if (num_cells == 1 and !std::ranges::binary_search(interprocess, f))
+          {
+            facets.push_back(f);
+          }
+        }
+      });
 }
 //------------------------------------------------------------------------------
 std::vector<std::int32_t> mesh::exterior_facet_indices(const Topology& topology)
@@ -371,8 +378,11 @@ std::vector<std::int32_t> mesh::exterior_facet_indices(const Topology& topology)
 std::vector<std::int32_t>
 mesh::compute_incident_entities(const Topology& topology,
                                 std::span<const std::int32_t> entities, int d0,
-                                int d1)
+                                int d1, int num_threads)
 {
+  if (num_threads < 1)
+    throw std::invalid_argument("num_threads must be >= 1.");
+
   // index_map(d0)/index_map(d1) throw std::out_of_range if entities of
   // that dimension have not been created; d1's map is otherwise unused
   // here.
@@ -387,19 +397,21 @@ mesh::compute_incident_entities(const Topology& topology,
   }
 
   const std::int32_t num_entities0 = map0->size_local() + map0->num_ghosts();
-  std::vector<std::int32_t> entities1;
-  for (std::int32_t entity : entities)
-  {
-    if (entity < 0 or entity >= num_entities0)
-      throw std::out_of_range("Entity index out of range.");
-    auto e = e0_to_e1->links(entity);
-    entities1.insert(entities1.end(), e.begin(), e.end());
-  }
+  const std::vector<std::int32_t> entities1 = common::collect<std::int32_t>(
+      entities.size(), num_threads,
+      [entities, &e0_to_e1, num_entities0](std::size_t i0, std::size_t i1,
+                                           std::vector<std::int32_t>& links)
+      {
+        for (std::int32_t entity : entities.subspan(i0, i1 - i0))
+        {
+          if (entity < 0 or entity >= num_entities0)
+            throw std::out_of_range("Entity index out of range.");
+          std::span<const std::int32_t> e = e0_to_e1->links(entity);
+          links.insert(links.end(), e.begin(), e.end());
+        }
+      });
 
-  std::ranges::sort(entities1);
-  auto [unique_end, range_end] = std::ranges::unique(entities1);
-  entities1.erase(unique_end, range_end);
-
-  return entities1;
+  return dolfinx::sorted_union(
+      std::vector{std::span<const std::int32_t>(entities1)}, num_threads);
 }
 //-----------------------------------------------------------------------------

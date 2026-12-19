@@ -131,7 +131,7 @@ TEST_CASE("Form with data on a mesh of the wrong dimension",
   // A submesh of the facets, i.e. one dimension too high for a ridge
   auto facets = mesh::locate_entities(
       *mesh, tdim - 1,
-      [](auto x) { return std::vector<std::int8_t>(x.extent(1), 1); });
+      [](auto x) { return std::vector<std::int8_t>(x.extent(1), 1); }, 0);
   auto [submesh, e_map, v_map, g_map]
       = mesh::create_submesh(*mesh, tdim - 1, facets);
   auto smesh = std::make_shared<mesh::Mesh<double>>(std::move(submesh));
@@ -182,7 +182,7 @@ TEST_CASE("Expression with data on a mesh of the wrong dimension",
   // A submesh of the facets, i.e. one dimension too high for a ridge
   std::vector<std::int32_t> facets = mesh::locate_entities(
       *mesh, tdim - 1,
-      [](auto x) { return std::vector<std::int8_t>(x.extent(1), 1); });
+      [](auto x) { return std::vector<std::int8_t>(x.extent(1), 1); }, 0);
   auto [submesh, e_map, v_map, g_map]
       = mesh::create_submesh(*mesh, tdim - 1, facets);
   auto smesh = std::make_shared<mesh::Mesh<double>>(std::move(submesh));

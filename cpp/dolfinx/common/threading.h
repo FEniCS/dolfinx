@@ -356,6 +356,34 @@ std::vector<T> concatenate(std::vector<std::vector<T>>&& chunks)
   return joined;
 }
 
+/// @brief Collect values from sub-ranges of `[0, n)` using multiple
+/// threads, e.g. the members of a range that satisfy a condition.
+///
+/// @tparam T Type of the collected values.
+/// @param[in] n Size of the range.
+/// @param[in] num_threads Maximum number of threads to use. Must be
+/// >= 1.
+/// @param[in] f Called as `f(i0, i1, values)` for each sub-range of
+/// common::for_each_range. Appends to `values`, which is initially empty
+/// and private to the sub-range.
+/// @return Values from each sub-range, joined in sub-range order.
+template <typename T, typename F>
+  requires std::invocable<const F&, std::int64_t, std::int64_t, std::vector<T>&>
+std::vector<T> collect(std::int64_t n, int num_threads, const F& f)
+{
+  std::vector<std::vector<T>> values_t(num_sub_ranges(n, num_threads));
+  for_each_range(n, num_threads,
+                 [&f, &values_t](int t, std::int64_t i0, std::int64_t i1)
+                 {
+                   // Filled locally, as the entries of `values_t` share
+                   // cache lines
+                   std::vector<T> values;
+                   f(i0, i1, values);
+                   values_t[t] = std::move(values);
+                 });
+  return concatenate(std::move(values_t));
+}
+
 /// @brief View buffers as one contiguous array, copying only if there
 /// is more than one.
 ///
