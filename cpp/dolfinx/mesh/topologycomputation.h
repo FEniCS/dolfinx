@@ -64,6 +64,8 @@ compute_entities(const Topology& topology, int dim, CellType entity_type,
 /// @param[in] d0 Dimension and index of the entities, `(dim0, i)`.
 /// @param[in] d1 Dimension and index of the incident entities, `(dim1,
 /// j)`.
+/// @param[in] num_threads Number of threads to use. Must be >= 1. The
+/// result does not depend on it.
 /// @returns The connectivities [(d0 -> d1), (d1 -> d0)] if they are
 /// computed. If (d0, d1) already exists then a nullptr is returned. If
 /// (d0, d1) is computed and the computation of (d1, d0) was required as
@@ -71,6 +73,6 @@ compute_entities(const Topology& topology, int dim, CellType entity_type,
 /// entry. The second entry is otherwise nullptr.
 std::array<std::shared_ptr<graph::AdjacencyList<std::int32_t>>, 2>
 compute_connectivity(const Topology& topology, std::array<int, 2> d0,
-                     std::array<int, 2> d1);
+                     std::array<int, 2> d1, int num_threads = 1);
 
 } // namespace dolfinx::mesh

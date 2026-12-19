@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
@@ -33,6 +34,7 @@
 #include <dolfinx/mesh/Mesh.h>
 #include <dolfinx/mesh/Topology.h>
 #include <dolfinx/mesh/cell_types.h>
+#include <dolfinx/mesh/generation.h>
 #include <dolfinx/mesh/graphbuild.h>
 #include <dolfinx/mesh/utils.h>
 #include <memory>
@@ -42,6 +44,7 @@
 #include <random>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -258,4 +261,62 @@ TEST_CASE("Local dual graph preserves equal-facet order", "[mesh][threading]")
   const auto threaded
       = mesh::build_local_dual_graph(types, input, std::nullopt, 4);
   CHECK(threaded == serial);
+}
+
+TEST_CASE("Threaded connectivity matches serial", "[mesh][threading]")
+{
+  auto [cell_type, n]
+      = GENERATE(std::pair{mesh::CellType::tetrahedron, std::int64_t(4)},
+                 std::pair{mesh::CellType::tetrahedron, std::int64_t(1)},
+                 std::pair{mesh::CellType::hexahedron, std::int64_t(3)},
+                 std::pair{mesh::CellType::prism, std::int64_t(3)});
+  INFO("cell type = " << mesh::to_string(cell_type) << ", n = " << n);
+  mesh::Mesh<double> mesh = mesh::create_box<double>(
+      MPI_COMM_WORLD, {{{0, 0, 0}, {1, 1, 1}}}, {n, n, n}, cell_type, {},
+      mesh::GhostMode::shared_facet);
+  std::shared_ptr<mesh::Topology> base = mesh.topology_mutable();
+  base->create_entities(1);
+  base->create_entities(2);
+
+  constexpr std::array<std::array<int, 2>, 8> pairs{
+      {{0, 3}, {1, 3}, {2, 3}, {0, 1}, {0, 2}, {2, 1}, {1, 2}, {3, 3}}};
+  auto connectivity = [&base, &pairs](int num_threads)
+  {
+    std::vector<graph::AdjacencyList<std::int32_t>> c;
+    // Edge-to-facet is computed differently if facet-to-edge exists, so
+    // create the pairs in both orders
+    for (bool reverse : {false, true})
+    {
+      mesh::Topology topology = *base;
+      std::array<std::array<int, 2>, 8> order = pairs;
+      if (reverse)
+        std::ranges::reverse(order);
+      for (std::array<int, 2> p : order)
+      {
+        topology.create_connectivity(p[0], p[1], num_threads);
+        for (std::size_t i0 = 0; i0 < topology.entity_types(p[0]).size(); ++i0)
+        {
+          for (std::size_t i1 = 0; i1 < topology.entity_types(p[1]).size();
+               ++i1)
+          {
+            std::shared_ptr<const graph::AdjacencyList<std::int32_t>> a
+                = topology.connectivity({p[0], int(i0)}, {p[1], int(i1)});
+            if (a)
+              c.push_back(*a);
+          }
+        }
+      }
+    }
+    return c;
+  };
+
+  const std::vector<graph::AdjacencyList<std::int32_t>> serial
+      = connectivity(1);
+  for (int num_threads : {2, 3, 7, 64})
+  {
+    INFO("num_threads = " << num_threads);
+    CHECK(connectivity(num_threads) == serial);
+  }
+  CHECK_THROWS_AS(mesh::Topology(*base).create_connectivity(0, 3, 0),
+                  std::invalid_argument);
 }
