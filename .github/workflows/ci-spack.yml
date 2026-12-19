@@ -2,6 +2,8 @@ name: "CI (RHEL clone: gcc, oneAPI)"
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
   pull_request:
@@ -36,6 +38,10 @@ env:
 jobs:
   ci-spack-build:
     name: AlmaLinux build and test
+    # Not run on pull requests: the merge queue tests each change before
+    # it reaches 'main'. On pull requests the workflow still runs so that
+    # 'AlmaLinux CI result' reports.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-26.04
     container: ghcr.io/almalinux/almalinux:10
     strategy:
@@ -189,3 +195,19 @@ jobs:
           python -m pytest -n auto -m "not adios2" --durations=50 dolfinx-src/python/test/unit/
           mpirun -np 2 python -m pytest -m "not adios2" dolfinx-src/python/test/unit/
         shell: spack-bash {0}
+
+  # Single required check for the ruleset: the build legs do not run on
+  # pull requests, and a matrix job that does not run reports no check.
+  ci-spack-result:
+    name: AlmaLinux CI result
+    if: ${{ !cancelled() }}
+    needs: [ci-spack-build]
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Check AlmaLinux build legs
+        env:
+          EVENT: ${{ github.event_name }}
+          BUILD: ${{ needs.ci-spack-build.result }}
+        run: |
+          echo "ci-spack-build: $BUILD"
+          test "$BUILD" = success || { test "$EVENT" = pull_request && test "$BUILD" = skipped; }

@@ -6,7 +6,9 @@ on:
       - main
     tags:
       - "v*"
-  pull_request:
+  # Not run on pull requests: the merge queue tests each change before
+  # it reaches 'main'. Pushes to 'main' keep the status badge current.
+  merge_group:
     branches:
       - main
   workflow_dispatch:
