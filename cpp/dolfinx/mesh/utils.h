@@ -288,7 +288,8 @@ namespace impl
 /// @param[in] local_dual_graph Previously built graph and unmatched facets
 /// for a single cell type with unchanged owned cell order, if available.
 /// @param[in] num_threads Number of threads to use when building the
-/// local dual graph. Must be >= 1.
+/// local dual graph and, if `reorder_fn` is empty, computing the
+/// reverse Cuthill-McKee reordering. Must be >= 1.
 /// @return Boundary vertices (for all cell types).
 std::vector<std::int64_t>
 reorder_cells(const graph::Reorder& reorder_fn,

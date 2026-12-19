@@ -91,12 +91,13 @@ std::vector<std::int64_t> mesh::impl::reorder_cells(
 
     // Compute graph reordering.
     const std::vector<std::int32_t> remap = std::visit(
-        [cell_centroids, gdim, cell_offset, num_owned_cells,
-         &graph](const auto& fn) -> std::vector<std::int32_t>
+        [cell_centroids, gdim, cell_offset, num_owned_cells, &graph,
+         num_threads](const auto& fn) -> std::vector<std::int32_t>
         {
           using F = std::decay_t<decltype(fn)>;
           if constexpr (std::is_same_v<F, graph::reorder_graph_fn>)
-            return fn ? fn(graph) : graph::reorder_rcm(graph);
+            return fn ? fn(graph)
+                      : graph::reorder_rcm_threaded(graph, num_threads);
           else
           {
             if (!fn)
