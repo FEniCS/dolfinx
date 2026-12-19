@@ -62,7 +62,9 @@ jobs:
         with:
           spack_ref: v1.2.2
           # spack-packages 'develop' at 2026-10-05. Bumping re-solves the
-          # graph and can invalidate cached binaries; warm the cache first.
+          # graph and can invalidate cached binaries; warm the cache first
+          # with a workflow_dispatch run on the branch, as pull requests
+          # skip the build legs.
           packages_ref: c0109598cd38b30d9af1d4fbbbbba23eb2efa828
 
       - name: Get FEniCS Spack packages
