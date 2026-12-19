@@ -214,3 +214,40 @@ def test_builtin_hybrid_partitioner() -> None:
     assert isinstance(part, graph.HybridPartitioner)
     msh = mesh.create_unit_square(MPI.COMM_WORLD, 12, 12, partitioner=part)
     assert msh.topology.index_map(2).size_global == 2 * 12 * 12
+
+
+@pytest.mark.parametrize("num_threads", [1, 2, 3, 8])
+def test_distribute(num_threads) -> None:
+    """Rows reach their owner and ghost ranks, independent of the thread count."""
+    comm = MPI.COMM_WORLD
+    rng = np.random.default_rng(comm.rank)
+    num_rows, degree = 40_000 + 1_000 * comm.rank, 4
+    offset = comm.exscan(num_rows) or 0
+    rows = np.arange(offset, offset + num_rows, dtype=np.int64)
+    data = 10 * rows[:, None] + np.arange(degree, dtype=np.int64)
+
+    # Each row has an owner and, on about half the rows, a ghost rank
+    owner = rng.integers(0, comm.size, size=num_rows, dtype=np.int32)
+    ghost = (rng.random(num_rows) < 0.5) & (comm.size > 1)
+    offsets = np.concatenate(([0], np.cumsum(1 + ghost))).astype(np.int32)
+    dest = np.empty(offsets[-1], dtype=np.int32)
+    dest[offsets[:-1]] = owner
+    dest[offsets[1:][ghost] - 1] = (owner[ghost] + 1) % comm.size
+    destinations = graph.adjacencylist(dest, offsets)
+
+    recv, src, global_index, ghost_owner = graph.distribute(comm, data, destinations, num_threads)
+
+    # Each received row is the row with its original global index, sent
+    # by the rank that held it
+    np.testing.assert_array_equal(recv, 10 * global_index[:, None] + np.arange(degree))
+    starts = np.array(comm.allgather(offset))
+    np.testing.assert_array_equal(src, np.searchsorted(starts, global_index, side="right") - 1)
+    assert np.all(ghost_owner != comm.rank)
+    num_owned = len(recv) - len(ghost_owner)
+    assert comm.allreduce(num_owned) == comm.allreduce(num_rows)
+    assert comm.allreduce(len(ghost_owner)) == comm.allreduce(int(ghost.sum()))
+
+    # The thread count does not change the result
+    ref = graph.distribute(comm, data, destinations, 1)
+    for a, b in zip((recv, src, global_index, ghost_owner), ref, strict=True):
+        np.testing.assert_array_equal(a, b)
