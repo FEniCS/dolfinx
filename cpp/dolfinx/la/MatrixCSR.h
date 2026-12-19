@@ -213,7 +213,7 @@ public:
         _row_ptr(A.row_ptr().begin(), A.row_ptr().end()),
         _off_diagonal_offset(A.off_diag_offset().begin(),
                              A.off_diag_offset().end()),
-        _comm(A.comm()), _unpack_pos(A._unpack_pos),
+        _comm(A._comm), _unpack_pos(A._unpack_pos),
         _val_send_disp(A._val_send_disp), _val_recv_disp(A._val_recv_disp),
         _ghost_row_to_rank(A._ghost_row_to_rank), _finalized(A._finalized)
   {
@@ -342,6 +342,10 @@ public:
     scatter_rev_end();
   }
 
+  /// @brief Setup the communication pattern for reverse scatter of ghost
+  /// rows to their owning ranks.
+  void setup_scatter_rev();
+
   /// @brief Begin transfer of ghost row data to owning ranks, where it
   /// will be accumulated into existing owned rows.
   ///
@@ -354,6 +358,9 @@ public:
   void scatter_rev_begin()
   {
     check_not_finalized();
+    if (_comm.comm() == MPI_COMM_NULL)
+      setup_scatter_rev();
+
     const std::int32_t local_size0 = _index_maps[0]->size_local();
     const std::int32_t num_ghosts0 = _index_maps[0]->num_ghosts();
     const int bs2 = _bs[0] * _bs[1];
@@ -406,6 +413,13 @@ public:
   void scatter_rev_end()
   {
     check_not_finalized();
+    if (_comm.comm() == MPI_COMM_NULL)
+    {
+      throw std::runtime_error(
+          "MatrixCSR::scatter_rev_end() called on matrix with no "
+          "scatter_rev communication plan.");
+    }
+
     int status = MPI_Wait(&_request.request(), MPI_STATUS_IGNORE);
     dolfinx::MPI::check_error(_comm.comm(), status);
 
@@ -441,8 +455,7 @@ public:
         std::next(_data.cbegin(), _row_ptr[num_owned_rows] * bs2), double(0),
         [](auto norm, value_type y) { return norm + std::norm(y); });
     double norm_sq;
-    MPI_Allreduce(&norm_sq_local, &norm_sq, 1, MPI_DOUBLE, MPI_SUM,
-                  _comm.comm());
+    MPI_Allreduce(&norm_sq_local, &norm_sq, 1, MPI_DOUBLE, MPI_SUM, comm());
     return norm_sq;
   }
 
@@ -491,7 +504,14 @@ public:
   void multT(Vector<value_type>& x, Vector<value_type>& y) const;
 
   /// @brief Get MPI communicator that matrix is defined on.
-  MPI_Comm comm() const { return _comm.comm(); }
+  /// When reverse scatter is disabled, use the row index map communicator.
+  MPI_Comm comm() const
+  {
+    if (_comm.comm() == MPI_COMM_NULL)
+      return _index_maps[0]->comm();
+
+    return _comm.comm();
+  }
 
   /// @brief Index map for the row or column space.
   ///
@@ -807,7 +827,11 @@ MatrixCSR<U, V, W, X>::MatrixCSR(const SparsityImplementation auto& p,
                            std::back_inserter(_off_diagonal_offset),
                            std::plus{});
   }
+}
 
+template <typename U, typename V, typename W, typename X>
+void MatrixCSR<U, V, W, X>::setup_scatter_rev()
+{
   // Some short-hand
   std::array local_size
       = {_index_maps[0]->size_local(), _index_maps[1]->size_local()};
@@ -820,7 +844,7 @@ MatrixCSR<U, V, W, X>::MatrixCSR(const SparsityImplementation auto& p,
   std::span dest_ranks = _index_maps[0]->dest();
 
   // Create neighbourhood communicator (owner <- ghost)
-  MPI_Comm comm;
+  MPI_Comm comm = MPI_COMM_NULL;
   MPI_Dist_graph_create_adjacent(_index_maps[0]->comm(), dest_ranks.size(),
                                  dest_ranks.data(), MPI_UNWEIGHTED,
                                  src_ranks.size(), src_ranks.data(),
