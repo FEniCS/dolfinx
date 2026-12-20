@@ -15,6 +15,12 @@ on:
         type: string
         required: true
 
+      cache_from_prefix:
+        description: "tag prefix of the images to read the build cache from"
+        default: "current"
+        type: string
+        required: true
+
       dockerfile:
         description: "Dockerfile"
         default: "docker/Dockerfile.test-env"
@@ -61,6 +67,18 @@ jobs:
           USER_INPUT=${{ github.event.inputs.tag_prefix }}
           echo "TAG=${{ env.DH_PREFIX }}/${{ matrix.variant }}:${USER_INPUT:-current}-${{ env.ARCH_TAG }}" >> $GITHUB_ENV
 
+      # Read the cache from the multi-arch images on ghcr.io, independent of the
+      # output tag, so that a new tag_prefix (e.g. a release) starts warm. Both
+      # variants share every layer up to the PETSc build, so each reads the
+      # other's cache too.
+      - name: Create cache image names
+        env:
+          CACHE_FROM_PREFIX: ${{ github.event.inputs.cache_from_prefix }}
+        run: |
+          PREFIX=${CACHE_FROM_PREFIX:-current}
+          echo "CACHE_TEST_ENV=ghcr.io/fenics/test-env:${PREFIX}" >> $GITHUB_ENV
+          echo "CACHE_DEV_ENV=ghcr.io/fenics/dolfinx/dev-env:${PREFIX}" >> $GITHUB_ENV
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
@@ -89,7 +107,9 @@ jobs:
             PETSC_SLEPC_OPTFLAGS=${{ env.PETSC_SLEPC_OPTFLAGS }}
             PETSC_SLEPC_DEBUGGING=${{ env.PETSC_SLEPC_DEBUGGING }}
           context: .
-          cache-from: type=registry,ref=${{ env.TAG }}
+          cache-from: |
+            type=registry,ref=${{ env.CACHE_TEST_ENV }}
+            type=registry,ref=${{ env.CACHE_DEV_ENV }}
           cache-to: type=inline
           file: ${{ env.DOCKERFILE }}
           push: true
