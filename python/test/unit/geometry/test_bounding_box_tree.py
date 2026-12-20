@@ -89,7 +89,8 @@ def find_colliding_cells(mesh, bbox, dtype, num_threads):
     body_1 = list(expand_bboxes(bboxes, dtype))
 
     # Compute distances and check for collision
-    distances = compute_distances_gjk(body_1, bounding_box, num_threads)
+    distances, converged = compute_distances_gjk(body_1, bounding_box, num_threads)
+    assert converged.all()
     norm_dist = np.linalg.norm(distances, axis=1) ** 2
     tol = 10 * np.finfo(dtype).eps
     colliding_cells = np.flatnonzero(norm_dist < tol).astype(np.int32)
@@ -125,7 +126,9 @@ def test_padded_bbox(padding, dtype) -> None:
         # 2*epsilon
         element_0 = extract_geometricial_data(mesh_0, mesh_0.topology.dim, [collisions[0][0]])[0]
         element_1 = extract_geometricial_data(mesh_1, mesh_1.topology.dim, [collisions[0][1]])[0]
-        distance = np.linalg.norm(compute_distance_gjk(element_0, element_1))
+        d, converged = compute_distance_gjk(element_0, element_1)
+        assert converged
+        distance = np.linalg.norm(d)
         assert np.isclose(distance, 2 * eps, rtol=1.0e-5, atol=1.0e-7)
     else:
         assert len(collisions) == 0
