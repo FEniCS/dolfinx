@@ -199,7 +199,7 @@ TEST_CASE("Assembly kernel block size dispatch", "[assembly_kernels]")
   };
 
   CHECK(bs_pair_of(1, 1) == std::pair{std::array{1, 1}, true});
-  CHECK(bs_pair_of(2, 2) == std::pair{std::array{2, 2}, false});
+  CHECK(bs_pair_of(2, 2) == std::pair{std::array{2, 2}, true});
   CHECK(bs_pair_of(3, 3) == std::pair{std::array{3, 3}, true});
   CHECK(bs_pair_of(3, 1) == std::pair{std::array{3, 1}, false});
   CHECK(bs_pair_of(1, 3) == std::pair{std::array{1, 3}, false});

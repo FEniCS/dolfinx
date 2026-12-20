@@ -11,9 +11,12 @@
 #include <cstdint>
 #include <dolfinx/common/types.h>
 #include <format>
+#include <functional>
 #include <ranges>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
+#include <utility>
 
 namespace dolfinx::la
 {
@@ -26,12 +29,39 @@ enum class Norm : std::int8_t
   frobenius
 };
 
-/// @brief Matrix accumulate/set concept for functions that can be used
-/// in assemblers to accumulate or set values in a matrix.
+/// @brief Matrix insertion callback taking rows, columns and values,
+/// optionally followed by the row and column data block sizes.
 template <class U, class T>
 concept MatSet
     = std::invocable<U, std::span<const std::int32_t>,
-                     std::span<const std::int32_t>, std::span<const T>>;
+                     std::span<const std::int32_t>, std::span<const T>>
+      or std::invocable<U, std::span<const std::int32_t>,
+                        std::span<const std::int32_t>, std::span<const T>, int,
+                        int>;
+
+/// @brief Invoke a matrix insertion callback, passing block sizes if accepted.
+/// @param[in] set_fn Matrix insertion callback.
+/// @param[in] rows Process-local row block indices.
+/// @param[in] cols Process-local column block indices.
+/// @param[in] x Row-major values.
+/// @param[in] bs0 Data row block size.
+/// @param[in] bs1 Data column block size.
+template <class F, class R, class C, class X, class B0, class B1>
+void invoke_mat_set(F&& set_fn, R&& rows, C&& cols, X&& x, B0 bs0, B1 bs1)
+{
+  if constexpr (std::invocable<F, R, C, X, B0, B1>)
+  {
+    std::invoke(std::forward<F>(set_fn), std::forward<R>(rows),
+                std::forward<C>(cols), std::forward<X>(x), std::move(bs0),
+                std::move(bs1));
+  }
+  else
+  {
+    std::invoke(std::forward<F>(set_fn), std::forward<R>(rows),
+                std::forward<C>(cols), std::forward<X>(x));
+  }
+}
+
 /// @brief Set a value on the diagonal of a matrix for specified rows.
 ///
 /// This function is typically called after assembly. The assembly
@@ -55,7 +85,8 @@ void set_diagonal(MatSet<T> auto&& set_fn,
   for (std::size_t i = 0; i < std::ranges::size(rows); ++i)
   {
     std::span<const std::int32_t, 1> row(std::ranges::data(rows) + i, 1);
-    set_fn(row, row, diag_span);
+    using One = std::integral_constant<int, 1>;
+    invoke_mat_set(set_fn, row, row, diag_span, One{}, One{});
   }
 }
 

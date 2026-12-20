@@ -338,12 +338,11 @@ void dispatch_bs(int bs, F&& f)
 }
 
 /// @brief Call `f` with the test and trial function block sizes as
-/// compile-time constants when they are equal and one of the common
-/// block sizes, and as plain `int`s otherwise.
+/// compile-time constants when both are 1, 2 or 3, and as plain
+/// `int`s otherwise.
 ///
-/// See the single block size overload. Only matching sizes are
-/// specialised; the mixed cases would multiply instantiations for a
-/// case a bilinear form rarely has.
+/// Only matching sizes are specialised. Mixed sizes would multiply
+/// instantiations for a case a bilinear form rarely has.
 ///
 /// @param[in] bs0 Test function dofmap block size.
 /// @param[in] bs1 Trial function dofmap block size.
@@ -358,6 +357,9 @@ void dispatch_bs(int bs0, int bs1, F&& f)
     case 1:
       return f(std::integral_constant<int, 1>{},
                std::integral_constant<int, 1>{});
+    case 2:
+      return f(std::integral_constant<int, 2>{},
+               std::integral_constant<int, 2>{});
     case 3:
       return f(std::integral_constant<int, 3>{},
                std::integral_constant<int, 3>{});

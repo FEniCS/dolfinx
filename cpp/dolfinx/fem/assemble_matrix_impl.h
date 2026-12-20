@@ -202,7 +202,7 @@ void assemble_cells_matrix(
       }
     }
 
-    mat_set(dofs0, dofs1, Ab);
+    la::invoke_mat_set(mat_set, dofs0, dofs1, Ab, bs0, bs1);
   }
 }
 
@@ -389,7 +389,7 @@ void assemble_entities_matrix(
       }
     }
 
-    mat_set(dofs0, dofs1, Ab);
+    la::invoke_mat_set(mat_set, dofs0, dofs1, Ab, bs0, bs1);
   }
 }
 
@@ -544,7 +544,7 @@ void assemble_interior_facets_matrix(
       std::copy_n(row, cdofs.size() * bs1,
                   std::next(Ae_block.begin(), i * cdofs.size() * bs1));
     }
-    mat_set(rdofs, cdofs, Ae_block);
+    la::invoke_mat_set(mat_set, rdofs, cdofs, Ae_block, bs0, bs1);
   };
 
   // P0/P1T do not change across facets in this call, so whether each is a
@@ -695,7 +695,7 @@ void assemble_interior_facets_matrix(
     // corresponding to existing (test, trial) cell pairs are present
     // in the sparsity pattern, so each must be inserted individually.
     if (cells0[0] >= 0 and cells0[1] >= 0 and cells1[0] >= 0 and cells1[1] >= 0)
-      mat_set(dmapjoint0, dmapjoint1, Ab);
+      la::invoke_mat_set(mat_set, dmapjoint0, dmapjoint1, Ab, bs0, bs1);
     else
     {
       insert_block(dmap0_cell0, dmap1_cell0, 0, 0);

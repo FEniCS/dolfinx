@@ -9,6 +9,15 @@ On Intel Macs, follow the [source installation
 instructions](https://github.com/FEniCS/dolfinx#from-source).
 See [#4757](https://github.com/FEniCS/dolfinx/issues/4757).
 
+### Matrix insertion callbacks
+
+C++ matrix assemblers and discrete operators can pass the row and column data
+block sizes to callbacks that take `(rows, cols, values, bs0, bs1)`.
+`la::MatSet` also accepts existing three-argument callbacks. Use
+`MatrixCSR::mat_add_values()` or `MatrixCSR::mat_set_values()` to let the
+assembler supply the layout. A direct three-argument call inserts scalar data.
+See [#4801](https://github.com/FEniCS/dolfinx/issues/4801).
+
 ## v0.12.0
 
 Since v0.11.0 we have merged 371 pull requests into DOLFINx, with contributions from 17 people.

@@ -574,7 +574,9 @@ void apply_lifting(
 /// replacing the mat_add function appropriately.
 /// @tparam T scalar type
 /// @tparam U geometry scalar type
-/// @param[in] mat_add The function for adding values into the matrix.
+/// @param[in] mat_add Matrix insertion callback (see la::MatSet). The
+/// row and column data block sizes are those of the test and trial
+/// dofmaps, respectively.
 /// @param[in] a The bilinear form to assemble.
 /// @param[in] constants Constants that appear in `a`.
 /// @param[in] coefficients Coefficients that appear in `a`.

@@ -104,6 +104,12 @@ public:
   /// Row pointer container type
   using rowptr_container_type = RowPtrContainer;
 
+  /// @brief Create a callback for setting data blocks.
+  /// @return Callback taking `(rows, cols, x, bs0, bs1)` and returning 0.
+  /// The block sizes have the same meaning as in
+  /// `set(x, rows, cols, bs0, bs1)`. A three-argument call inserts scalars.
+  auto mat_set_values() { return MatInsertValues<false>{this}; }
+
   /// @brief Create a callback for setting square data blocks.
   /// @param[in] bs Positive data block size. Pass an `int` or a
   /// `std::integral_constant<int, N>`. The default is compile-time 1.
@@ -128,6 +134,12 @@ public:
   {
     return mat_insert_values<false>(bs0, bs1);
   }
+
+  /// @brief Create a callback for adding data blocks.
+  /// @return Callback taking `(rows, cols, x, bs0, bs1)` and returning 0.
+  /// The block sizes have the same meaning as in
+  /// `add(x, rows, cols, bs0, bs1)`. A three-argument call inserts scalars.
+  auto mat_add_values() { return MatInsertValues<true>{this}; }
 
   /// @brief Create a callback for adding square data blocks.
   /// @param[in] bs Positive data block size. Pass an `int` or a
@@ -712,6 +724,34 @@ private:
                                   _bs[0], _bs[1], bs0, bs1);
     }
   }
+
+  // Insertion callback with block sizes supplied by the caller.
+  template <bool Add>
+  struct MatInsertValues
+  {
+    MatrixCSR* matrix;
+
+    int operator()(std::span<const std::int32_t> rows,
+                   std::span<const std::int32_t> cols,
+                   std::span<const value_type> data) const
+    {
+      using One = std::integral_constant<int, 1>;
+      return (*this)(rows, cols, data, One{}, One{});
+    }
+
+    int operator()(std::span<const std::int32_t> rows,
+                   std::span<const std::int32_t> cols,
+                   std::span<const value_type> data,
+                   impl::BlockSizeArg auto bs0,
+                   impl::BlockSizeArg auto bs1) const
+    {
+#ifndef NDEBUG
+      check_block_size(bs0, bs1);
+#endif
+      matrix->template insert<Add>(data, rows, cols, bs0, bs1);
+      return 0;
+    }
+  };
 
   // Insertion functor that adds (Add = true) or sets values. The block
   // sizes are checked once, here.

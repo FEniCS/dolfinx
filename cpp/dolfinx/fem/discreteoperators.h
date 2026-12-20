@@ -23,6 +23,7 @@
 #include <memory>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -85,8 +86,10 @@ void insert_entity_blocks(
       for (std::size_t j = 0; j < cdofs.size(); ++j)
         Ae[i * cdofs.size() + j] = A[rdofs[i] * ncols + cdofs[j]];
     }
-    mat_set(rows.first(rdofs.size()), cols.first(cdofs.size()),
-            Ae.first(rdofs.size() * cdofs.size()));
+    using One = std::integral_constant<int, 1>;
+    la::invoke_mat_set(mat_set, rows.first(rdofs.size()),
+                       cols.first(cdofs.size()),
+                       Ae.first(rdofs.size() * cdofs.size()), One{}, One{});
   }
 }
 } // namespace impl
@@ -616,7 +619,8 @@ void interpolation_matrix(const FunctionSpace<U>& V0,
   auto cell_map = mesh->topology()->index_map(tdim);
   assert(cell_map);
   std::int32_t num_cells = cell_map->size_local();
-  int row_bs = dofmap1->bs();
+  const int row_bs = dofmap1->bs();
+  const int col_bs = dofmap0->bs();
   std::int32_t num_owned_rows
       = dofmap1->index_map->size_local() * dofmap1->index_map_bs() / row_bs;
   std::int32_t num_ghosted_rows
@@ -795,7 +799,8 @@ void interpolation_matrix(const FunctionSpace<U>& V0,
         row_added[r] = 1;
       }
     }
-    mat_add(dofmap1->cell_dofs(c), dofmap0->cell_dofs(c), Ab);
+    la::invoke_mat_set(mat_add, dofmap1->cell_dofs(c), dofmap0->cell_dofs(c),
+                       Ab, row_bs, col_bs);
   }
 }
 

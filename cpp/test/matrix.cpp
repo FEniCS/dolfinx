@@ -111,7 +111,20 @@ void test_matrix_apply()
 
   // Assemble matrix
   la::MatrixCSR<double> A(sp);
-  fem::assemble_matrix(A.mat_add_values(), *a, {});
+  auto add = A.mat_add_values();
+  bool has_static_sizes = false;
+  auto mat_add = [&add, &has_static_sizes](std::span<const std::int32_t> rows,
+                                           std::span<const std::int32_t> cols,
+                                           std::span<const double> data,
+                                           auto bs0, auto bs1)
+  {
+    using One = std::integral_constant<int, 1>;
+    has_static_sizes
+        = std::same_as<decltype(bs0), One> and std::same_as<decltype(bs1), One>;
+    return add(rows, cols, data, bs0, bs1);
+  };
+  fem::assemble_matrix(mat_add, *a, {});
+  CHECK(has_static_sizes);
   A.scatter_rev();
   CHECK((V->dofmap()->index_map->size_local() == A.num_owned_rows()));
 
@@ -738,6 +751,12 @@ TEST_CASE("Insert mismatched CSR data blocks", "[la_matrix]")
   CHECK(std::ranges::equal(A.values(), square_expected));
   A.mat_set_values(Two{})(row_blocks, col0, square);
   CHECK(std::ranges::equal(A.values(), square_expected));
+
+  A.mat_set_values()(rows, col1, crossing, One{}, 2);
+  A.mat_add_values()(rows, col1, increments, 1, Two{});
+  constexpr std::array<double, 12> callback_expected{1, 2, 0, 3, 4, 7,
+                                                     0, 0, 0, 5, 0, 0};
+  CHECK(std::ranges::equal(A.values(), callback_expected));
 
   CHECK_THROWS_AS(A.mat_add_values(1, 0), std::invalid_argument);
 #ifndef NDEBUG
