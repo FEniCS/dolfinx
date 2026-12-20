@@ -411,8 +411,9 @@ void lift_bc(V&& b, const Form<T, U>& a, auto bs0, auto bs1,
   assert(bs0 == a.function_spaces()[0]->dofmaps().front()->bs());
   assert(bs1 == a.function_spaces()[1]->dofmaps().front()->bs());
 
+  // The data block sizes passed by the assembler are bs0 and bs1
   auto lifting_fn = [bs0, bs1, alpha, &b, &bc_values1, &bc_markers1,
-                     &x0](auto rows, auto cols, auto Ae)
+                     &x0](auto rows, auto cols, auto Ae, auto, auto)
   {
     const std::size_t nc = cols.size() * bs1;
     for (std::size_t i = 0; i < cols.size(); ++i)

@@ -62,29 +62,6 @@ template <typename T>
 concept BlockSizeArg = std::same_as<std::remove_cvref_t<T>, int>
                        or is_int_constant<std::remove_cvref_t<T>>;
 
-/// @brief Call `f(bs)`, passing an `int` block size of 1, 2 or 3 as a
-/// `std::integral_constant`.
-template <typename F>
-void dispatch_bs(BlockSizeArg auto bs, F&& f)
-{
-  if constexpr (std::same_as<decltype(bs), int>)
-  {
-    switch (bs)
-    {
-    case 1:
-      return f(std::integral_constant<int, 1>{});
-    case 2:
-      return f(std::integral_constant<int, 2>{});
-    case 3:
-      return f(std::integral_constant<int, 3>{});
-    default:
-      return f(bs);
-    }
-  }
-  else
-    return f(bs);
-}
-
 /// @brief Find a column in a sorted CSR row.
 /// @param[in] cols CSR column indices.
 /// @param[in] begin Start of the row in `cols`.

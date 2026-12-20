@@ -710,21 +710,7 @@ private:
     };
 
     if (_bs[0] == bs0 and _bs[1] == bs1)
-    {
-      // Common runtime block sizes take the specialised path
-      impl::dispatch_bs(
-          bs0,
-          [this, &x, &rows, &cols, &op, bs1](impl::BlockSizeArg auto b0)
-          {
-            impl::dispatch_bs(
-                bs1,
-                [this, &x, &rows, &cols, &op, b0](impl::BlockSizeArg auto b1)
-                {
-                  impl::insert_csr(_data, _cols, _row_ptr, x, rows, cols, op,
-                                   b0, b1);
-                });
-          });
-    }
+      impl::insert_csr(_data, _cols, _row_ptr, x, rows, cols, op, bs0, bs1);
     else if (_bs[0] == 1 and _bs[1] == 1)
     {
       impl::insert_blocked_csr(_data, _cols, _row_ptr, x, rows, cols, op, bs0,
@@ -737,22 +723,15 @@ private:
     }
   }
 
-  // Insertion callback with block sizes supplied by the caller.
+  // Insertion callback that adds (Add = true) or sets values. Block
+  // sizes passed with each call are checked in Debug builds only.
   template <bool Add>
   struct MatInsertValues
   {
     MatrixCSR* matrix;
 
-    int operator()(std::span<const std::int32_t> rows,
-                   std::span<const std::int32_t> cols,
-                   std::span<const value_type> data) const
-    {
-      using One = std::integral_constant<int, 1>;
-      return (*this)(rows, cols, data, One{}, One{});
-    }
-
-    int operator()(std::span<const std::int32_t> rows,
-                   std::span<const std::int32_t> cols,
+    int operator()(const common::LocalIndexRange auto& rows,
+                   const common::LocalIndexRange auto& cols,
                    std::span<const value_type> data,
                    impl::BlockSizeArg auto bs0,
                    impl::BlockSizeArg auto bs1) const
@@ -763,22 +742,27 @@ private:
       matrix->template insert<Add>(data, rows, cols, bs0, bs1);
       return 0;
     }
+
+    int operator()(const common::LocalIndexRange auto& rows,
+                   const common::LocalIndexRange auto& cols,
+                   std::span<const value_type> data) const
+    {
+      using One = std::integral_constant<int, 1>;
+      return (*this)(rows, cols, data, One{}, One{});
+    }
   };
 
-  // Insertion functor that adds (Add = true) or sets values. The block
-  // sizes are checked once, here.
+  // Insertion callback with fixed block sizes, checked once here.
   template <bool Add>
   auto mat_insert_values(impl::BlockSizeArg auto bs0,
                          impl::BlockSizeArg auto bs1)
   {
     check_block_size(bs0, bs1);
-    return [this, bs0, bs1](const common::LocalIndexRange auto& rows,
-                            const common::LocalIndexRange auto& cols,
-                            std::span<const value_type> data) -> int
-    {
-      this->template insert<Add>(data, rows, cols, bs0, bs1);
-      return 0;
-    };
+    return [insert = MatInsertValues<Add>{this}, bs0,
+            bs1](const common::LocalIndexRange auto& rows,
+                 const common::LocalIndexRange auto& cols,
+                 std::span<const value_type> data) -> int
+    { return insert(rows, cols, data, bs0, bs1); };
   }
 };
 //-----------------------------------------------------------------------------

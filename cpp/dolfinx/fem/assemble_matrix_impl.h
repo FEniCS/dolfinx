@@ -53,7 +53,8 @@ bool has_bc(auto& dofs, auto& bc, auto bs)
 /// @tparam T Matrix/form scalar type.
 /// @tparam U Geometry type.
 /// @param mat_set Function that accumulates computed entries into a
-/// matrix.
+/// matrix. Called with the data row and column block sizes
+/// (see la::MatSetBlocked).
 /// @param[in] geometry Mesh geometry dofmap and coordinates.
 /// @param[in] cells Cell indices to execute the kernel over. These are
 /// the indices into the geometry dofmap `geometry.dofmap`.
@@ -82,7 +83,7 @@ template <bool LiftingMode, typename AB, MDSpan2Int32 XD, std::floating_point U,
           dolfinx::scalar T = typename std::remove_cvref_t<AB>::value_type>
   requires ScratchBuffer<AB, T>
 void assemble_cells_matrix(
-    la::MatSet<T> auto mat_set, GeometryPack<XD, U> geometry,
+    la::MatSetBlocked<T> auto mat_set, GeometryPack<XD, U> geometry,
     const IndexList auto& cells, const FormArgumentCells<T> auto& arg0,
     const FormArgumentCells<T> auto& arg1, std::span<const std::int8_t> bc0,
     std::span<const std::int8_t> bc1, const FEkernel<T, U> auto& kernel,
@@ -202,7 +203,7 @@ void assemble_cells_matrix(
       }
     }
 
-    la::invoke_mat_set(mat_set, dofs0, dofs1, Ab, bs0, bs1);
+    mat_set(dofs0, dofs1, Ab, bs0, bs1);
   }
 }
 
@@ -235,7 +236,8 @@ void assemble_cells_matrix(
 /// @tparam T Matrix/form scalar type.
 /// @tparam U Geometry type.
 /// @param[in] mat_set Function that accumulates computed entries into a
-/// matrix.
+/// matrix. Called with the data row and column block sizes
+/// (see la::MatSetBlocked).
 /// @param[in] geometry Mesh geometry dofmap and coordinates.
 /// @param[in] entities Integration entities (in the integration domain mesh) to
 /// execute the kernel over. These are pairs (cell, local entity index)
@@ -265,7 +267,7 @@ template <bool LiftingMode, typename AB, MDSpan2Int32 XD, std::floating_point U,
           dolfinx::scalar T = typename std::remove_cvref_t<AB>::value_type>
   requires ScratchBuffer<AB, T>
 void assemble_entities_matrix(
-    la::MatSet<T> auto mat_set, GeometryPack<XD, U> geometry,
+    la::MatSetBlocked<T> auto mat_set, GeometryPack<XD, U> geometry,
     md::mdspan<const std::int32_t,
                md::extents<std::size_t, md::dynamic_extent, 2>>
         entities,
@@ -389,7 +391,7 @@ void assemble_entities_matrix(
       }
     }
 
-    la::invoke_mat_set(mat_set, dofs0, dofs1, Ab, bs0, bs1);
+    mat_set(dofs0, dofs1, Ab, bs0, bs1);
   }
 }
 
@@ -414,7 +416,8 @@ void assemble_entities_matrix(
 /// @tparam T Matrix/form scalar type.
 /// @tparam U Geometry type.
 /// @param mat_set Function that accumulates computed entries into a
-/// matrix.
+/// matrix. Called with the data row and column block sizes
+/// (see la::MatSetBlocked).
 /// @param[in] geometry Mesh geometry dofmap and coordinates.
 /// @param[in] facets Facet indices (in the integration domain mesh) to
 /// execute the kernel over.
@@ -453,7 +456,7 @@ template <bool LiftingMode, typename AB, MDSpan2Int32 XD, std::floating_point U,
           dolfinx::scalar T = typename std::remove_cvref_t<AB>::value_type>
   requires ScratchBuffer<AB, T>
 void assemble_interior_facets_matrix(
-    la::MatSet<T> auto mat_set, GeometryPack<XD, U> geometry,
+    la::MatSetBlocked<T> auto mat_set, GeometryPack<XD, U> geometry,
     md::mdspan<const std::int32_t,
                md::extents<std::size_t, md::dynamic_extent, 2, 2>>
         facets,
@@ -544,7 +547,7 @@ void assemble_interior_facets_matrix(
       std::copy_n(row, cdofs.size() * bs1,
                   std::next(Ae_block.begin(), i * cdofs.size() * bs1));
     }
-    la::invoke_mat_set(mat_set, rdofs, cdofs, Ae_block, bs0, bs1);
+    mat_set(rdofs, cdofs, Ae_block, bs0, bs1);
   };
 
   // P0/P1T do not change across facets in this call, so whether each is a
@@ -695,7 +698,7 @@ void assemble_interior_facets_matrix(
     // corresponding to existing (test, trial) cell pairs are present
     // in the sparsity pattern, so each must be inserted individually.
     if (cells0[0] >= 0 and cells0[1] >= 0 and cells1[0] >= 0 and cells1[1] >= 0)
-      la::invoke_mat_set(mat_set, dmapjoint0, dmapjoint1, Ab, bs0, bs1);
+      mat_set(dmapjoint0, dmapjoint1, Ab, bs0, bs1);
     else
     {
       insert_block(dmap0_cell0, dmap1_cell0, 0, 0);
@@ -726,7 +729,8 @@ void assemble_interior_facets_matrix(
 /// @tparam T Scalar type.
 /// @tparam U Geometry type.
 /// @param[in] mat_set Function that accumulates computed entries into a
-/// matrix.
+/// matrix. Called with the data row and column block sizes
+/// (see la::MatSetBlocked).
 /// @param[in] a Bilinear form to assemble.
 /// @param[in] x Mesh geometry (coordinates).
 /// @param[in] constants Constants that appear in `a`.
@@ -737,7 +741,7 @@ void assemble_interior_facets_matrix(
 /// applied.
 template <bool LiftingMode, dolfinx::scalar T, std::floating_point U>
 void assemble_matrix(
-    la::MatSet<T> auto mat_set, const Form<T, U>& a,
+    la::MatSetBlocked<T> auto mat_set, const Form<T, U>& a,
     md::mdspan<const U, md::extents<std::size_t, md::dynamic_extent, 3>> x,
     std::span<const T> constants,
     const std::map<std::pair<IntegralType, int>,

@@ -37,25 +37,36 @@ concept MatSet
                         std::span<const std::int32_t>, std::span<const T>, int,
                         int>;
 
-/// @brief Invoke a matrix insertion callback, passing block sizes if accepted.
-/// @param[in] set_fn Matrix insertion callback.
-/// @param[in] rows Process-local row block indices.
-/// @param[in] cols Process-local column block indices.
-/// @param[in] x Row-major values.
-/// @param[in] bs0 Data row block size (default compile-time 1).
-/// @param[in] bs1 Data column block size (default compile-time 1).
-template <class F, class B0 = std::integral_constant<int, 1>,
-          class B1 = std::integral_constant<int, 1>>
-void invoke_mat_set(F& set_fn, const auto& rows, const auto& cols,
-                    const auto& x, B0 bs0 = {}, B1 bs1 = {})
+/// @brief Matrix insertion callback taking rows, columns, values and
+/// the row and column data block sizes.
+template <class U, class T>
+concept MatSetBlocked = std::invocable<U, std::span<const std::int32_t>,
+                                       std::span<const std::int32_t>,
+                                       std::span<const T>, int, int>;
+
+/// @brief Adapt a matrix insertion callback to take data block sizes.
+///
+/// The returned callback takes `(rows, cols, x, bs0, bs1)`. It passes
+/// the block sizes on if `set_fn` takes them, and drops them
+/// otherwise.
+///
+/// @param[in] set_fn Matrix insertion callback (see MatSet). Must
+/// outlive the returned callback.
+/// @return Insertion callback satisfying MatSetBlocked.
+template <class F>
+auto with_block_sizes(F& set_fn)
 {
-  if constexpr (std::invocable<F&, decltype(rows), decltype(cols), decltype(x),
-                               B0, B1>)
+  return [&set_fn](const auto& rows, const auto& cols, const auto& x, auto bs0,
+                   auto bs1)
   {
-    set_fn(rows, cols, x, bs0, bs1);
-  }
-  else
-    set_fn(rows, cols, x);
+    if constexpr (std::invocable<F&, decltype(rows), decltype(cols),
+                                 decltype(x), decltype(bs0), decltype(bs1)>)
+    {
+      set_fn(rows, cols, x, bs0, bs1);
+    }
+    else
+      set_fn(rows, cols, x);
+  };
 }
 
 /// @brief Set a value on the diagonal of a matrix for specified rows.
@@ -77,11 +88,13 @@ template <dolfinx::scalar T>
 void set_diagonal(MatSet<T> auto&& set_fn,
                   const common::LocalIndexRange auto& rows, T diagonal = T(1))
 {
+  using One = std::integral_constant<int, 1>;
+  auto set = with_block_sizes(set_fn);
   std::span<const T, 1> diag_span(&diagonal, 1);
   for (std::size_t i = 0; i < std::ranges::size(rows); ++i)
   {
     std::span<const std::int32_t, 1> row(std::ranges::data(rows) + i, 1);
-    invoke_mat_set(set_fn, row, row, diag_span);
+    set(row, row, diag_span, One{}, One{});
   }
 }
 
