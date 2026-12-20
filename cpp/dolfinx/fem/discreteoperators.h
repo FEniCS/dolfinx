@@ -164,7 +164,7 @@ void insert_entity_blocks(
 /// div})\f$-conforming Raviart-Thomas space of one degree lower than
 /// `V0`.
 /// @param[in] mat_set A functor that sets (not add) values in a matrix
-/// \f$C\f$.
+/// \f$C\f$ (see la::MatSet). The data block sizes are 1.
 template <std::floating_point T, dolfinx::scalar U = T>
 void discrete_curl(const FunctionSpace<T>& V0, const FunctionSpace<T>& V1,
                    la::MatSet<U> auto&& mat_set)
@@ -371,7 +371,8 @@ void discrete_curl(const FunctionSpace<T>& V0, const FunctionSpace<T>& V1,
 /// interpolate the gradient from. The element must be H1-conforming.
 /// @param[in] V1 Nédélec (first kind) element and dofmap for
 /// corresponding space to interpolate into.
-/// @param[in] mat_set A functor that sets values in a matrix
+/// @param[in] mat_set A functor that sets values in a matrix (see
+/// la::MatSet). The data block sizes are 1.
 template <dolfinx::scalar T, std::floating_point U = dolfinx::scalar_value_t<T>>
 void discrete_gradient(mesh::Topology& topology,
                        std::pair<std::reference_wrapper<const FiniteElement<U>>,
@@ -850,7 +851,9 @@ void interpolation_matrix(const FunctionSpace<U>& V0,
 ///
 /// @param[in] V0 Space to interpolate from.
 /// @param[in] V1 Space to interpolate to.
-/// @param[in] mat_add Functor that adds values to a matrix.
+/// @param[in] mat_add Functor that adds values to a matrix (see
+/// la::MatSet). The row and column data block sizes are those of the
+/// `V1` and `V0` dofmaps, respectively.
 template <dolfinx::scalar T, std::floating_point U>
 void interpolation_matrix(const FunctionSpace<U>& V0,
                           const FunctionSpace<U>& V1, auto&& mat_add)
@@ -858,10 +861,17 @@ void interpolation_matrix(const FunctionSpace<U>& V0,
   assert(V0.dofmap());
   assert(V1.dofmap());
   auto mat_add_bs = la::with_block_sizes(mat_add);
-  impl::dispatch_bs_pairs(
-      V1.dofmap()->bs(), V0.dofmap()->bs(),
-      [&V0, &V1, &mat_add_bs](auto row_bs, auto col_bs)
-      { impl::interpolation_matrix<T>(V0, V1, mat_add_bs, row_bs, col_bs); });
+  const int row_bs = V1.dofmap()->bs();
+  const int col_bs = V0.dofmap()->bs();
+  // Specialise block sizes only for callbacks that use them
+  if constexpr (la::MatSetBlocked<std::remove_cvref_t<decltype(mat_add)>, T>)
+  {
+    impl::dispatch_bs_pairs(
+        row_bs, col_bs, [&V0, &V1, &mat_add_bs](auto bs0, auto bs1)
+        { impl::interpolation_matrix<T>(V0, V1, mat_add_bs, bs0, bs1); });
+  }
+  else
+    impl::interpolation_matrix<T>(V0, V1, mat_add_bs, row_bs, col_bs);
 }
 
 } // namespace dolfinx::fem

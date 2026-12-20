@@ -723,8 +723,8 @@ private:
     }
   }
 
-  // Insertion callback that adds (Add = true) or sets values. Block
-  // sizes passed with each call are checked in Debug builds only.
+  // Insertion callback that adds (Add = true) or sets values, with
+  // block sizes passed with each call.
   template <bool Add>
   struct MatInsertValues
   {
@@ -736,10 +736,10 @@ private:
                    impl::BlockSizeArg auto bs0,
                    impl::BlockSizeArg auto bs1) const
     {
-#ifndef NDEBUG
-      check_block_size(bs0, bs1);
-#endif
-      matrix->template insert<Add>(data, rows, cols, bs0, bs1);
+      if constexpr (Add)
+        matrix->add(data, rows, cols, bs0, bs1);
+      else
+        matrix->set(data, rows, cols, bs0, bs1);
       return 0;
     }
 
@@ -752,7 +752,7 @@ private:
     }
   };
 
-  // Insertion callback with fixed block sizes, checked once here.
+  // Insertion callback with fixed block sizes, checked on creation.
   template <bool Add>
   auto mat_insert_values(impl::BlockSizeArg auto bs0,
                          impl::BlockSizeArg auto bs1)

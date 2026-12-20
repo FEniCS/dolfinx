@@ -11,7 +11,6 @@
 #include "assemble_scalar_impl.h"
 #include "assemble_vector_impl.h"
 #include "pack.h"
-#include "traits.h"
 #include <algorithm>
 #include <array>
 #include <basix/mdspan.h>
@@ -358,21 +357,12 @@ void apply_lifting(
           bc_markers1[j].size(), bc_values1[j].size(), crange));
     }
 
-    const int bs0 = a[j]->get().function_spaces()[0]->dofmaps().front()->bs();
-    const int bs1 = dofmap->bs();
-
     std::span<const T> _x0;
     if (!x0.empty())
       _x0 = x0[j];
 
-    impl::dispatch_bs(bs0, bs1,
-                      [&b, &a, j, &constants, &coeffs, &bc_values1,
-                       &bc_markers1, &_x0, alpha](auto bs0, auto bs1)
-                      {
-                        impl::lift_bc(b, a[j]->get(), bs0, bs1, constants[j],
-                                      coeffs[j], bc_values1[j], bc_markers1[j],
-                                      _x0, alpha);
-                      });
+    impl::lift_bc(b, a[j]->get(), constants[j], coeffs[j], bc_values1[j],
+                  bc_markers1[j], _x0, alpha);
   }
 }
 

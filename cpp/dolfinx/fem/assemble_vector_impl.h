@@ -381,12 +381,6 @@ void assemble_interior_facets_vector(
 ///
 /// @param[in,out] b Vector to be modified.
 /// @param[in] a Bilinear form that generates A.
-/// @param[in] bs0 Block size for the test function dofmap, as
-/// `std::integral_constant<int, BS0>` if known at compile time, or a
-/// plain `int` for the runtime-determined value.
-/// @param[in] bs1 Block size for the trial function dofmap, as
-/// `std::integral_constant<int, BS1>` if known at compile time, or a
-/// plain `int` for the runtime-determined value.
 /// @param[in] constants Constants that appear in `a`.
 /// @param[in] coefficients Coefficients that appear in `a`.
 /// @param[in] bc_values1 Boundary condition 'values'.
@@ -397,23 +391,15 @@ void assemble_interior_facets_vector(
 /// @param[in] alpha Scaling to apply.
 template <dolfinx::scalar T, std::floating_point U, typename V>
   requires AssemblyVector<V, T>
-void lift_bc(V&& b, const Form<T, U>& a, auto bs0, auto bs1,
-             std::span<const T> constants,
+void lift_bc(V&& b, const Form<T, U>& a, std::span<const T> constants,
              const std::map<std::pair<IntegralType, int>,
                             std::pair<std::span<const T>, int>>& coefficients,
              std::span<const T> bc_values1,
              std::span<const std::int8_t> bc_markers1, std::span<const T> x0,
              T alpha)
 {
-  // Deduce runtime block sizes as fallback when compile-time sizes
-  // not given. The block size of the dofmap and indexmap is the same
-  // on all sub-topologies.
-  assert(bs0 == a.function_spaces()[0]->dofmaps().front()->bs());
-  assert(bs1 == a.function_spaces()[1]->dofmaps().front()->bs());
-
-  // The data block sizes passed by the assembler are bs0 and bs1
-  auto lifting_fn = [bs0, bs1, alpha, &b, &bc_values1, &bc_markers1,
-                     &x0](auto rows, auto cols, auto Ae, auto, auto)
+  auto lifting_fn = [alpha, &b, &bc_values1, &bc_markers1,
+                     &x0](auto rows, auto cols, auto Ae, auto bs0, auto bs1)
   {
     const std::size_t nc = cols.size() * bs1;
     for (std::size_t i = 0; i < cols.size(); ++i)

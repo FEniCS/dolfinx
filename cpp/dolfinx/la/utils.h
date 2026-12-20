@@ -27,22 +27,20 @@ enum class Norm : std::int8_t
   frobenius
 };
 
-/// @brief Matrix insertion callback taking rows, columns and values,
-/// optionally followed by the row and column data block sizes.
-template <class U, class T>
-concept MatSet
-    = std::invocable<U, std::span<const std::int32_t>,
-                     std::span<const std::int32_t>, std::span<const T>>
-      or std::invocable<U, std::span<const std::int32_t>,
-                        std::span<const std::int32_t>, std::span<const T>, int,
-                        int>;
-
 /// @brief Matrix insertion callback taking rows, columns, values and
 /// the row and column data block sizes.
 template <class U, class T>
 concept MatSetBlocked = std::invocable<U, std::span<const std::int32_t>,
                                        std::span<const std::int32_t>,
                                        std::span<const T>, int, int>;
+
+/// @brief Matrix insertion callback taking rows, columns and values,
+/// optionally followed by the row and column data block sizes.
+template <class U, class T>
+concept MatSet
+    = std::invocable<U, std::span<const std::int32_t>,
+                     std::span<const std::int32_t>, std::span<const T>>
+      or MatSetBlocked<U, T>;
 
 /// @brief Adapt a matrix insertion callback to take data block sizes.
 ///
