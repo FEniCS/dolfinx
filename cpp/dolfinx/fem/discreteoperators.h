@@ -23,7 +23,6 @@
 #include <memory>
 #include <span>
 #include <stdexcept>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -86,10 +85,9 @@ void insert_entity_blocks(
       for (std::size_t j = 0; j < cdofs.size(); ++j)
         Ae[i * cdofs.size() + j] = A[rdofs[i] * ncols + cdofs[j]];
     }
-    using One = std::integral_constant<int, 1>;
     la::invoke_mat_set(mat_set, rows.first(rdofs.size()),
                        cols.first(cdofs.size()),
-                       Ae.first(rdofs.size() * cdofs.size()), One{}, One{});
+                       Ae.first(rdofs.size() * cdofs.size()));
   }
 }
 } // namespace impl

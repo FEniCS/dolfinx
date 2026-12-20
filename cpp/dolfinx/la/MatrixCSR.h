@@ -112,10 +112,9 @@ public:
 
   /// @brief Create a callback for setting square data blocks.
   /// @param[in] bs Positive data block size. Pass an `int` or a
-  /// `std::integral_constant<int, N>`. The default is compile-time 1.
+  /// `std::integral_constant<int, N>`.
   /// @return Callback for data blocks of size `(bs, bs)`.
-  template <impl::BlockSizeArg BS = std::integral_constant<int, 1>>
-  auto mat_set_values(BS bs = {})
+  auto mat_set_values(impl::BlockSizeArg auto bs)
   {
     return mat_set_values(bs, bs);
   }
@@ -143,10 +142,9 @@ public:
 
   /// @brief Create a callback for adding square data blocks.
   /// @param[in] bs Positive data block size. Pass an `int` or a
-  /// `std::integral_constant<int, N>`. The default is compile-time 1.
+  /// `std::integral_constant<int, N>`.
   /// @return Callback for data blocks of size `(bs, bs)`.
-  template <impl::BlockSizeArg BS = std::integral_constant<int, 1>>
-  auto mat_add_values(BS bs = {})
+  auto mat_add_values(impl::BlockSizeArg auto bs)
   {
     return mat_add_values(bs, bs);
   }
@@ -712,7 +710,21 @@ private:
     };
 
     if (_bs[0] == bs0 and _bs[1] == bs1)
-      impl::insert_csr(_data, _cols, _row_ptr, x, rows, cols, op, bs0, bs1);
+    {
+      // Common runtime block sizes take the specialised path
+      impl::dispatch_bs(
+          bs0,
+          [this, &x, &rows, &cols, &op, bs1](impl::BlockSizeArg auto b0)
+          {
+            impl::dispatch_bs(
+                bs1,
+                [this, &x, &rows, &cols, &op, b0](impl::BlockSizeArg auto b1)
+                {
+                  impl::insert_csr(_data, _cols, _row_ptr, x, rows, cols, op,
+                                   b0, b1);
+                });
+          });
+    }
     else if (_bs[0] == 1 and _bs[1] == 1)
     {
       impl::insert_blocked_csr(_data, _cols, _row_ptr, x, rows, cols, op, bs0,

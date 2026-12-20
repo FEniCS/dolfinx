@@ -11,12 +11,10 @@
 #include <cstdint>
 #include <dolfinx/common/types.h>
 #include <format>
-#include <functional>
 #include <ranges>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
-#include <utility>
 
 namespace dolfinx::la
 {
@@ -44,22 +42,20 @@ concept MatSet
 /// @param[in] rows Process-local row block indices.
 /// @param[in] cols Process-local column block indices.
 /// @param[in] x Row-major values.
-/// @param[in] bs0 Data row block size.
-/// @param[in] bs1 Data column block size.
-template <class F, class R, class C, class X, class B0, class B1>
-void invoke_mat_set(F&& set_fn, R&& rows, C&& cols, X&& x, B0 bs0, B1 bs1)
+/// @param[in] bs0 Data row block size (default compile-time 1).
+/// @param[in] bs1 Data column block size (default compile-time 1).
+template <class F, class B0 = std::integral_constant<int, 1>,
+          class B1 = std::integral_constant<int, 1>>
+void invoke_mat_set(F& set_fn, const auto& rows, const auto& cols,
+                    const auto& x, B0 bs0 = {}, B1 bs1 = {})
 {
-  if constexpr (std::invocable<F, R, C, X, B0, B1>)
+  if constexpr (std::invocable<F&, decltype(rows), decltype(cols), decltype(x),
+                               B0, B1>)
   {
-    std::invoke(std::forward<F>(set_fn), std::forward<R>(rows),
-                std::forward<C>(cols), std::forward<X>(x), std::move(bs0),
-                std::move(bs1));
+    set_fn(rows, cols, x, bs0, bs1);
   }
   else
-  {
-    std::invoke(std::forward<F>(set_fn), std::forward<R>(rows),
-                std::forward<C>(cols), std::forward<X>(x));
-  }
+    set_fn(rows, cols, x);
 }
 
 /// @brief Set a value on the diagonal of a matrix for specified rows.
@@ -85,8 +81,7 @@ void set_diagonal(MatSet<T> auto&& set_fn,
   for (std::size_t i = 0; i < std::ranges::size(rows); ++i)
   {
     std::span<const std::int32_t, 1> row(std::ranges::data(rows) + i, 1);
-    using One = std::integral_constant<int, 1>;
-    invoke_mat_set(set_fn, row, row, diag_span, One{}, One{});
+    invoke_mat_set(set_fn, row, row, diag_span);
   }
 }
 
