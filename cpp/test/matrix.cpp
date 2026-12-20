@@ -112,19 +112,25 @@ void test_matrix_apply()
   // Assemble matrix
   la::MatrixCSR<double> A(sp);
   auto add = A.mat_add_values();
-  bool has_static_sizes = false;
-  auto mat_add = [&add, &has_static_sizes](std::span<const std::int32_t> rows,
-                                           std::span<const std::int32_t> cols,
-                                           std::span<const double> data,
-                                           auto bs0, auto bs1)
+  int num_calls = 0;
+  int num_static = 0;
+  auto mat_add = [&add, &num_calls,
+                  &num_static](std::span<const std::int32_t> rows,
+                               std::span<const std::int32_t> cols,
+                               std::span<const double> data, auto bs0, auto bs1)
   {
     using One = std::integral_constant<int, 1>;
-    has_static_sizes
-        = std::same_as<decltype(bs0), One> and std::same_as<decltype(bs1), One>;
+    ++num_calls;
+    if constexpr (std::same_as<decltype(bs0), One>
+                  and std::same_as<decltype(bs1), One>)
+    {
+      ++num_static;
+    }
     return add(rows, cols, data, bs0, bs1);
   };
   fem::assemble_matrix(mat_add, *a, {});
-  CHECK(has_static_sizes);
+  CHECK(num_calls > 0);
+  CHECK(num_static == num_calls);
   A.scatter_rev();
   CHECK((V->dofmap()->index_map->size_local() == A.num_owned_rows()));
 
