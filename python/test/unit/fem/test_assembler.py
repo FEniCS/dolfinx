@@ -190,6 +190,64 @@ def test_assemble_subspace_into_parent_matrix(block_mode, dtype) -> None:
         np.testing.assert_allclose(A.to_dense(), B.to_dense(), atol=10 * np.finfo(xtype).eps)
 
 
+@pytest.mark.parametrize(
+    "subspace_test, subspace_trial", [(True, True), (True, False), (False, True)]
+)
+def test_create_matrix_subspace_block_size(subspace_test, subspace_trial) -> None:
+    domain = create_unit_square(MPI.COMM_WORLD, 4, 3)
+    V = functionspace(domain, ("Lagrange", 1, (3,)))
+    V0 = V.sub(2)
+    u = ufl.TrialFunction(V0 if subspace_trial else V)
+    v = ufl.TestFunction(V0 if subspace_test else V)
+    a = form(inner(u if subspace_trial else u[2], v if subspace_test else v[2]) * dx)
+
+    msg = "incompatible with the parent index map"
+    with pytest.raises(ValueError, match=msg):
+        fem.create_matrix(a)
+
+    # Rejected whatever the pattern block size
+    index_map = V.dofmap.index_map
+    for bs in (1, 3):
+        pattern = la.sparsity_pattern(domain.comm, [index_map, index_map], [bs, bs])
+        with pytest.raises(ValueError, match=msg):
+            fem.build_sparsity_pattern(pattern, a)
+
+
+@pytest.mark.parametrize("form_kind", ["zero", "local"])
+def test_create_sparsity_pattern_subspace_without_local_integrals(form_kind) -> None:
+    comm = MPI.COMM_WORLD
+    domain = create_unit_square(comm, 4, 3)
+    V = functionspace(domain, ("Lagrange", 1, (3,))).sub(2)
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    if form_kind == "zero":
+        a = form(ufl.ZeroBaseForm((v, u)))
+    else:
+        # Supply an integration domain on one rank only.
+        domains = [(1, np.array([0], dtype=np.int32))] if comm.rank == 0 else []
+        dX = ufl.Measure("dx", domain=domain, subdomain_data=domains)
+        a = form(inner(u, v) * dX(1))
+
+    with pytest.raises(ValueError, match="incompatible with the parent index map"):
+        fem.create_sparsity_pattern(a)
+
+
+def test_build_sparsity_pattern_custom_block_sizes() -> None:
+    domain = create_unit_square(MPI.COMM_WORLD, 4, 3)
+    V = functionspace(domain, ("Lagrange", 1))
+    a = form(inner(ufl.TrialFunction(V), ufl.TestFunction(V)) * dx)
+
+    index_map = V.dofmap.index_map
+    blocked = la.sparsity_pattern(domain.comm, [index_map, index_map], [2, 2])
+    fem.build_sparsity_pattern(blocked, a)
+    blocked.finalize()
+
+    scalar = fem.create_sparsity_pattern(a)
+    scalar.finalize()
+    np.testing.assert_array_equal(blocked.graph[0], scalar.graph[0])
+    np.testing.assert_array_equal(blocked.graph[1], scalar.graph[1])
+    assert tuple(la.matrix_csr(blocked).block_size) == (2, 2)
+
+
 @pytest.mark.parametrize("block_mode", [la.BlockMode.compact, la.BlockMode.expanded])
 @pytest.mark.parametrize("vector_test", [True, False])
 def test_assemble_non_square_block_sizes(block_mode, vector_test) -> None:
