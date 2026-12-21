@@ -77,13 +77,13 @@ std::size_t csr_position(const auto& cols, std::size_t begin, std::size_t end,
 /// @param[out] data CSR matrix data.
 /// @param[in] cols CSR column indices.
 /// @param[in] row_ptr Pointer to the ith row in the CSR data.
+/// @param[in] xrows Row indices of `x`.
+/// @param[in] bs0 Row block size of both matrix and data.
+/// @param[in] xcols Column indices of `x`.
+/// @param[in] bs1 Column block size of both matrix and data.
 /// @param[in] x The `m` by `n` dense block of values (row-major) to add
 /// to the matrix.
-/// @param[in] xrows Row indices of `x`.
-/// @param[in] xcols Column indices of `x`.
-/// @param[in] op The operation (set or add),
-/// @param[in] bs0 Row block size of both matrix and data.
-/// @param[in] bs1 Column block size of both matrix and data.
+/// @param[in] op The operation (set or add).
 ///
 /// @note In the case of block data, where `bs0` or `bs1` are greater
 /// than one, the layout of the input data is still the same. For
@@ -99,9 +99,9 @@ std::size_t csr_position(const auto& cols, std::size_t begin, std::size_t end,
 ///
 template <typename OP, typename U, typename V, typename W, typename X,
           typename Y>
-void insert_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
-                const Y& xrows, const Y& xcols, OP op, BlockSize auto bs0,
-                BlockSize auto bs1)
+void insert_csr(U&& data, const V& cols, const W& row_ptr, const Y& xrows,
+                BlockSize auto bs0, const Y& xcols, BlockSize auto bs1,
+                const X& x, OP op)
 {
   const std::size_t nc = xcols.size();
   assert(x.size() == xrows.size() * xcols.size() * bs0 * bs1);
@@ -150,18 +150,18 @@ void insert_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
 /// @param[out] data CSR matrix data.
 /// @param[in] cols CSR column indices.
 /// @param[in] row_ptr Pointer to the ith row in the CSR data.
+/// @param[in] xrows Row indices of `x`.
+/// @param[in] bs0 Row block size of data.
+/// @param[in] xcols Column indices of `x`.
+/// @param[in] bs1 Column block size of data.
 /// @param[in] x The `m` by `n` dense block of values (row-major) to add
 /// to the matrix.
-/// @param[in] xrows Row indices of `x`.
-/// @param[in] xcols Column indices of `x`.
 /// @param[in] op The operation (set or add).
-/// @param[in] bs0 Row block size of data.
-/// @param[in] bs1 Column block size of data.
 template <typename OP, typename U, typename V, typename W, typename X,
           typename Y>
-void insert_blocked_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
-                        const Y& xrows, const Y& xcols, OP op,
-                        BlockSize auto bs0, BlockSize auto bs1)
+void insert_blocked_csr(U&& data, const V& cols, const W& row_ptr,
+                        const Y& xrows, BlockSize auto bs0, const Y& xcols,
+                        BlockSize auto bs1, const X& x, OP op)
 {
   const std::size_t nc = xcols.size();
   assert(x.size() == xrows.size() * xcols.size() * bs0 * bs1);
@@ -217,21 +217,21 @@ void insert_blocked_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
 /// @param[out] data CSR matrix data.
 /// @param[in] cols CSR column indices.
 /// @param[in] row_ptr Pointer to the ith row in the CSR data.
-/// @param[in] x The `m` by `n` dense block of values (row-major) to add
-/// to the matrix.
-/// @param[in] xrows Row indices of `x`.
-/// @param[in] xcols Column indices of `x`.
-/// @param[in] op The operation (set or add).
 /// @param[in] mbs0 Row block size of matrix.
 /// @param[in] mbs1 Column block size of matrix.
+/// @param[in] xrows Row indices of `x`.
 /// @param[in] bs0 Row block size of data.
+/// @param[in] xcols Column indices of `x`.
 /// @param[in] bs1 Column block size of data.
+/// @param[in] x The `m` by `n` dense block of values (row-major) to add
+/// to the matrix.
+/// @param[in] op The operation (set or add).
 template <typename OP, typename U, typename V, typename W, typename X,
           typename Y>
-void insert_mismatched_csr(U&& data, const V& cols, const W& row_ptr,
-                           const X& x, const Y& xrows, const Y& xcols, OP op,
-                           int mbs0, int mbs1, BlockSize auto bs0,
-                           BlockSize auto bs1)
+void insert_mismatched_csr(U&& data, const V& cols, const W& row_ptr, int mbs0,
+                           int mbs1, const Y& xrows, BlockSize auto bs0,
+                           const Y& xcols, BlockSize auto bs1, const X& x,
+                           OP op)
 {
   // x is row-major, (xrows.size() * bs0) x (xcols.size() * bs1). Entry
   // (i, j) of data block (r, c) is matrix entry

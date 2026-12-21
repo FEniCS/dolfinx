@@ -674,16 +674,16 @@ private:
     };
 
     if (_bs[0] == bs0 and _bs[1] == bs1)
-      impl::insert_csr(_data, _cols, _row_ptr, x, rows, cols, op, bs0, bs1);
+      impl::insert_csr(_data, _cols, _row_ptr, rows, bs0, cols, bs1, x, op);
     else if (_bs[0] == 1 and _bs[1] == 1)
     {
-      impl::insert_blocked_csr(_data, _cols, _row_ptr, x, rows, cols, op, bs0,
-                               bs1);
+      impl::insert_blocked_csr(_data, _cols, _row_ptr, rows, bs0, cols, bs1, x,
+                               op);
     }
     else
     {
-      impl::insert_mismatched_csr(_data, _cols, _row_ptr, x, rows, cols, op,
-                                  _bs[0], _bs[1], bs0, bs1);
+      impl::insert_mismatched_csr(_data, _cols, _row_ptr, _bs[0], _bs[1], rows,
+                                  bs0, cols, bs1, x, op);
     }
   }
 
