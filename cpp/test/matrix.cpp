@@ -115,9 +115,9 @@ void test_matrix_apply()
   int num_calls = 0;
   int num_static = 0;
   auto mat_add = [&add, &num_calls,
-                  &num_static](std::span<const std::int32_t> rows,
-                               std::span<const std::int32_t> cols,
-                               std::span<const double> data, auto bs0, auto bs1)
+                  &num_static](std::span<const std::int32_t> rows, auto bs0,
+                               std::span<const std::int32_t> cols, auto bs1,
+                               std::span<const double> data)
   {
     using One = std::integral_constant<int, 1>;
     ++num_calls;
@@ -126,7 +126,7 @@ void test_matrix_apply()
     {
       ++num_static;
     }
-    return add(rows, cols, data, bs0, bs1);
+    return add(rows, bs0, cols, bs1, data);
   };
   fem::assemble_matrix(mat_add, *a, {});
   CHECK(num_calls > 0);
@@ -725,18 +725,18 @@ TEST_CASE("Insert mismatched CSR data blocks", "[la_matrix]")
   using Three = std::integral_constant<int, 3>;
   constexpr std::array<std::int32_t, 1> rows{1}, col0{0}, col1{1};
   constexpr std::array<double, 3> values{1, 2, 3};
-  A.mat_add_values()(rows, col0, values, One{}, Three{});
+  A.mat_add_values()(rows, One{}, col0, Three{}, values);
   constexpr std::array<double, 12> expected{0, 0, 0, 1, 2, 3, 0, 0, 0, 0, 0, 0};
   CHECK(std::ranges::equal(A.values(), expected));
 
   // Data block 1 starts at scalar column 2 and spans both matrix blocks.
   constexpr std::array<double, 2> crossing{4, 5};
   constexpr std::array<double, 12> added{0, 0, 0, 1, 2, 7, 0, 0, 0, 5, 0, 0};
-  A.mat_add_values()(rows, col1, crossing, 1, 2);
+  A.mat_add_values()(rows, 1, col1, 2, crossing);
   CHECK(std::ranges::equal(A.values(), added));
 
   constexpr std::array<double, 12> assigned{0, 0, 0, 1, 2, 4, 0, 0, 0, 5, 0, 0};
-  A.mat_set_values()(rows, col1, crossing, One{}, Two{});
+  A.mat_set_values()(rows, One{}, col1, Two{}, crossing);
   CHECK(std::ranges::equal(A.values(), assigned));
 
   constexpr std::array<double, 2> increments{3, 0};
@@ -750,16 +750,16 @@ TEST_CASE("Insert mismatched CSR data blocks", "[la_matrix]")
   constexpr std::array<double, 4> square{1, 2, 3, 4};
   constexpr std::array<double, 12> square_expected{1, 2, 0, 3, 4, 0,
                                                    0, 0, 0, 0, 0, 0};
-  A.mat_add_values()(row_blocks, col0, square, 2, 2);
+  A.mat_add_values()(row_blocks, 2, col0, 2, square);
   CHECK(std::ranges::equal(A.values(), square_expected));
 
-  A.mat_set_values()(row_blocks, col0, square, 2, 2);
+  A.mat_set_values()(row_blocks, 2, col0, 2, square);
   CHECK(std::ranges::equal(A.values(), square_expected));
-  A.mat_set_values()(row_blocks, col0, square, Two{}, Two{});
+  A.mat_set_values()(row_blocks, Two{}, col0, Two{}, square);
   CHECK(std::ranges::equal(A.values(), square_expected));
 
-  A.mat_set_values()(rows, col1, crossing, One{}, 2);
-  A.mat_add_values()(rows, col1, increments, 1, Two{});
+  A.mat_set_values()(rows, One{}, col1, 2, crossing);
+  A.mat_add_values()(rows, 1, col1, Two{}, increments);
   constexpr std::array<double, 12> callback_expected{1, 2, 0, 3, 4, 7,
                                                      0, 0, 0, 5, 0, 0};
   CHECK(std::ranges::equal(A.values(), callback_expected));

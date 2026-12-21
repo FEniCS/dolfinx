@@ -11,6 +11,7 @@
 #include "FiniteElement.h"
 #include "FunctionSpace.h"
 #include "sparsitybuild.h"
+#include "traits.h"
 #include <algorithm>
 #include <array>
 #include <basix/sobolev-spaces.h>
@@ -88,8 +89,8 @@ void insert_entity_blocks(
         Ae[i * cdofs.size() + j] = A[rdofs[i] * ncols + cdofs[j]];
     }
     using One = std::integral_constant<int, 1>;
-    mat_set(rows.first(rdofs.size()), cols.first(cdofs.size()),
-            Ae.first(rdofs.size() * cdofs.size()), One{}, One{});
+    mat_set(rows.first(rdofs.size()), One{}, cols.first(cdofs.size()), One{},
+            Ae.first(rdofs.size() * cdofs.size()));
   }
 }
 } // namespace impl
@@ -465,8 +466,8 @@ void discrete_gradient(mesh::Topology& topology,
 namespace impl
 {
 /// @brief Call `f` with the row and column block sizes as compile-time
-/// constants for the pairs (1, 1), (2, 2), (3, 3), (2, 1), (1, 2),
-/// (3, 1) and (1, 3), and as `int`s otherwise.
+/// constants for the mixed pairs (2, 1), (1, 2), (3, 1) and (1, 3), and
+/// otherwise as dispatch_bs does.
 /// @param[in] bs0 Row block size.
 /// @param[in] bs1 Column block size.
 /// @param[in] f Callable taking the two block sizes.
@@ -476,13 +477,7 @@ void dispatch_bs_pairs(int bs0, int bs1, F&& f)
   using One = std::integral_constant<int, 1>;
   using Two = std::integral_constant<int, 2>;
   using Three = std::integral_constant<int, 3>;
-  if (bs0 == 1 and bs1 == 1)
-    f(One{}, One{});
-  else if (bs0 == 2 and bs1 == 2)
-    f(Two{}, Two{});
-  else if (bs0 == 3 and bs1 == 3)
-    f(Three{}, Three{});
-  else if (bs0 == 2 and bs1 == 1)
+  if (bs0 == 2 and bs1 == 1)
     f(Two{}, One{});
   else if (bs0 == 1 and bs1 == 2)
     f(One{}, Two{});
@@ -491,24 +486,35 @@ void dispatch_bs_pairs(int bs0, int bs1, F&& f)
   else if (bs0 == 1 and bs1 == 3)
     f(One{}, Three{});
   else
-    f(bs0, bs1);
+    dispatch_bs(bs0, bs1, f);
 }
+} // namespace impl
 
-/// @brief Assemble an interpolation operator matrix, given the matrix
-/// block sizes.
+/// @brief Assemble an interpolation operator matrix.
 ///
-/// See fem::interpolation_matrix.
+/// The interpolation operator \f$A\f$ interpolates a function in the
+/// space \f$V_0\f$ into a space \f$V_1\f$. If \f$u_0\f$ is the
+/// degree-of-freedom vector associated with \f$V_0\f$, then the
+/// degree-of-freedom vector \f$u_1\f$ for the interpolated function in
+/// \f$V_1\f$ is given by \f$u_1=Au_0\f$.
+///
+/// @note The sparsity pattern for a discrete operator can be
+/// initialised using sparsitybuild::cells. The space `V1` should be
+/// used for the rows of the sparsity pattern, `V0` for the columns.
+/// Unlike discrete_gradient and discrete_curl there is no narrower
+/// pattern: `V0` is general here, so its restriction to an entity need
+/// not be determined by the degrees-of-freedom on that entity's
+/// closure, and sparsitybuild::entity_closure does not apply.
 ///
 /// @param[in] V0 Space to interpolate from.
 /// @param[in] V1 Space to interpolate to.
-/// @param[in] mat_add Functor that adds values to a matrix.
-/// @param[in] row_bs Block size of the `V1` dofmap.
-/// @param[in] col_bs Block size of the `V0` dofmap.
+/// @param[in] mat_add Functor that adds values to a matrix (see
+/// la::MatSet). The row and column data block sizes are those of the
+/// `V1` and `V0` dofmaps, respectively.
 template <dolfinx::scalar T, std::floating_point U>
 void interpolation_matrix(const FunctionSpace<U>& V0,
                           const FunctionSpace<U>& V1,
-                          la::MatSet<T> auto&& mat_add, auto row_bs,
-                          auto col_bs)
+                          la::MatSet<T> auto&& mat_add)
 {
   // Get mesh
   auto mesh = V0.mesh();
@@ -645,8 +651,8 @@ void interpolation_matrix(const FunctionSpace<U>& V0,
   auto cell_map = mesh->topology()->index_map(tdim);
   assert(cell_map);
   std::int32_t num_cells = cell_map->size_local();
-  assert(row_bs == dofmap1->bs());
-  assert(col_bs == dofmap0->bs());
+  const int row_bs = dofmap1->bs();
+  const int col_bs = dofmap0->bs();
   std::int32_t num_owned_rows
       = dofmap1->index_map->size_local() * dofmap1->index_map_bs() / row_bs;
   std::int32_t num_ghosted_rows
@@ -825,43 +831,12 @@ void interpolation_matrix(const FunctionSpace<U>& V0,
         row_added[r] = 1;
       }
     }
-    mat_add(dofmap1->cell_dofs(c), dofmap0->cell_dofs(c), Ab, row_bs, col_bs);
+    // Specialise the block sizes for the insertion only
+    impl::dispatch_bs_pairs(
+        row_bs, col_bs,
+        [&mat_add, rows = dofmap1->cell_dofs(c), cols = dofmap0->cell_dofs(c),
+         &Ab](auto bs0, auto bs1) { mat_add(rows, bs0, cols, bs1, Ab); });
   }
-}
-} // namespace impl
-
-/// @brief Assemble an interpolation operator matrix.
-///
-/// The interpolation operator \f$A\f$ interpolates a function in the
-/// space \f$V_0\f$ into a space \f$V_1\f$. If \f$u_0\f$ is the
-/// degree-of-freedom vector associated with \f$V_0\f$, then the
-/// degree-of-freedom vector \f$u_1\f$ for the interpolated function in
-/// \f$V_1\f$ is given by \f$u_1=Au_0\f$.
-///
-/// @note The sparsity pattern for a discrete operator can be
-/// initialised using sparsitybuild::cells. The space `V1` should be
-/// used for the rows of the sparsity pattern, `V0` for the columns.
-/// Unlike discrete_gradient and discrete_curl there is no narrower
-/// pattern: `V0` is general here, so its restriction to an entity need
-/// not be determined by the degrees-of-freedom on that entity's
-/// closure, and sparsitybuild::entity_closure does not apply.
-///
-/// @param[in] V0 Space to interpolate from.
-/// @param[in] V1 Space to interpolate to.
-/// @param[in] mat_add Functor that adds values to a matrix (see
-/// la::MatSet). The row and column data block sizes are those of the
-/// `V1` and `V0` dofmaps, respectively.
-template <dolfinx::scalar T, std::floating_point U>
-void interpolation_matrix(const FunctionSpace<U>& V0,
-                          const FunctionSpace<U>& V1,
-                          la::MatSet<T> auto&& mat_add)
-{
-  assert(V0.dofmap());
-  assert(V1.dofmap());
-  impl::dispatch_bs_pairs(
-      V1.dofmap()->bs(), V0.dofmap()->bs(),
-      [&V0, &V1, &mat_add](auto bs0, auto bs1)
-      { impl::interpolation_matrix<T>(V0, V1, mat_add, bs0, bs1); });
 }
 
 } // namespace dolfinx::fem

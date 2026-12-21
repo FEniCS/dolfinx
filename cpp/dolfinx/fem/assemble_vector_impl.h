@@ -399,7 +399,7 @@ void lift_bc(V&& b, const Form<T, U>& a, std::span<const T> constants,
              T alpha)
 {
   auto lifting_fn = [alpha, &b, &bc_values1, &bc_markers1,
-                     &x0](auto rows, auto cols, auto Ae, auto bs0, auto bs1)
+                     &x0](auto rows, auto bs0, auto cols, auto bs1, auto Ae)
   {
     const std::size_t nc = cols.size() * bs1;
     for (std::size_t i = 0; i < cols.size(); ++i)

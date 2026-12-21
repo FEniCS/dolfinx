@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include "utils.h"
 #include <algorithm>
 #include <cassert>
 #include <concepts>
@@ -20,13 +21,6 @@ namespace dolfinx::la
 {
 namespace impl
 {
-/// @cond
-template <typename T>
-inline constexpr bool is_int_constant = false;
-template <int N>
-inline constexpr bool is_int_constant<std::integral_constant<int, N>> = true;
-/// @endcond
-
 /// @brief Get a raw pointer to container data.
 ///
 /// Host containers (e.g. `std::vector`) return a raw pointer from
@@ -56,11 +50,6 @@ auto* data_ptr(const Container& c)
   else
     return p.get();
 }
-
-/// Block size given as an `int` or a `std::integral_constant<int, N>`.
-template <typename T>
-concept BlockSizeArg = std::same_as<std::remove_cvref_t<T>, int>
-                       or is_int_constant<std::remove_cvref_t<T>>;
 
 /// @brief Find a column in a sorted CSR row.
 /// @param[in] cols CSR column indices.
@@ -111,8 +100,8 @@ std::size_t csr_position(const auto& cols, std::size_t begin, std::size_t end,
 template <typename OP, typename U, typename V, typename W, typename X,
           typename Y>
 void insert_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
-                const Y& xrows, const Y& xcols, OP op, BlockSizeArg auto bs0,
-                BlockSizeArg auto bs1)
+                const Y& xrows, const Y& xcols, OP op, BlockSize auto bs0,
+                BlockSize auto bs1)
 {
   const std::size_t nc = xcols.size();
   assert(x.size() == xrows.size() * xcols.size() * bs0 * bs1);
@@ -172,7 +161,7 @@ template <typename OP, typename U, typename V, typename W, typename X,
           typename Y>
 void insert_blocked_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
                         const Y& xrows, const Y& xcols, OP op,
-                        BlockSizeArg auto bs0, BlockSizeArg auto bs1)
+                        BlockSize auto bs0, BlockSize auto bs1)
 {
   const std::size_t nc = xcols.size();
   assert(x.size() == xrows.size() * xcols.size() * bs0 * bs1);
@@ -241,8 +230,8 @@ template <typename OP, typename U, typename V, typename W, typename X,
           typename Y>
 void insert_mismatched_csr(U&& data, const V& cols, const W& row_ptr,
                            const X& x, const Y& xrows, const Y& xcols, OP op,
-                           int mbs0, int mbs1, BlockSizeArg auto bs0,
-                           BlockSizeArg auto bs1)
+                           int mbs0, int mbs1, BlockSize auto bs0,
+                           BlockSize auto bs1)
 {
   // x is row-major, (xrows.size() * bs0) x (xcols.size() * bs1). Entry
   // (i, j) of data block (r, c) is matrix entry
@@ -333,7 +322,7 @@ template <typename T>
 void spmv(std::span<const T> values, std::span<const std::int64_t> row_begin,
           std::span<const std::int64_t> row_end,
           std::span<const std::int32_t> indices, std::span<const T> x,
-          std::span<T> y, BlockSizeArg auto bs0, BlockSizeArg auto bs1)
+          std::span<T> y, BlockSize auto bs0, BlockSize auto bs1)
 {
   assert(row_begin.size() == row_end.size());
   // Block layout: row-major within each block. The element at row-offset
@@ -391,7 +380,7 @@ template <typename T>
 void spmvT(std::span<const T> values, std::span<const std::int64_t> row_begin,
            std::span<const std::int64_t> row_end,
            std::span<const std::int32_t> indices, std::span<const T> x,
-           std::span<T> y, BlockSizeArg auto bs0, BlockSizeArg auto bs1)
+           std::span<T> y, BlockSize auto bs0, BlockSize auto bs1)
 {
   assert(row_begin.size() == row_end.size());
 

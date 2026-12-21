@@ -10,7 +10,7 @@
 #ifdef HAS_PETSC
 
 #include "Vector.h"
-#include "matrix_csr_impl.h"
+#include "utils.h"
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -285,10 +285,9 @@ public:
   static auto set_fn(Mat A, InsertMode mode)
   {
     return [A, mode, cache = std::vector<PetscInt>()](
-               const common::LocalIndexRange auto& rows,
-               const common::LocalIndexRange auto& cols,
-               std::span<const PetscScalar> vals, la::impl::BlockSizeArg auto,
-               la::impl::BlockSizeArg auto) mutable -> int
+               const common::LocalIndexRange auto& rows, int,
+               const common::LocalIndexRange auto& cols, int,
+               std::span<const PetscScalar> vals) mutable -> int
     {
       PetscErrorCode ierr;
 #ifdef PETSC_USE_64BIT_INDICES
@@ -326,10 +325,9 @@ public:
   static auto set_block_fn(Mat A, InsertMode mode)
   {
     return [A, mode, cache = std::vector<PetscInt>()](
-               const common::LocalIndexRange auto& rows,
-               const common::LocalIndexRange auto& cols,
-               std::span<const PetscScalar> vals, la::impl::BlockSizeArg auto,
-               la::impl::BlockSizeArg auto) mutable -> int
+               const common::LocalIndexRange auto& rows, int,
+               const common::LocalIndexRange auto& cols, int,
+               std::span<const PetscScalar> vals) mutable -> int
     {
       PetscErrorCode ierr;
 #ifdef PETSC_USE_64BIT_INDICES
@@ -366,13 +364,11 @@ public:
   /// @param[in] mode The PETSc insert mode (ADD_VALUES, INSERT_VALUES, ...)
   static auto set_block_expand_fn(Mat A, InsertMode mode)
   {
-    return
-        [A, mode, cache0 = std::vector<PetscInt>(),
-         cache1 = std::vector<PetscInt>()](
-            const common::LocalIndexRange auto& rows,
-            const common::LocalIndexRange auto& cols,
-            std::span<const PetscScalar> vals, la::impl::BlockSizeArg auto bs0,
-            la::impl::BlockSizeArg auto bs1) mutable -> int
+    return [A, mode, cache0 = std::vector<PetscInt>(),
+            cache1 = std::vector<PetscInt>()](
+               const common::LocalIndexRange auto& rows, la::BlockSize auto bs0,
+               const common::LocalIndexRange auto& cols, la::BlockSize auto bs1,
+               std::span<const PetscScalar> vals) mutable -> int
     {
       PetscErrorCode ierr;
       const std::int32_t* _rows = std::ranges::data(rows);

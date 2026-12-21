@@ -9,6 +9,7 @@
 #include "SparsityPattern.h"
 #include "Vector.h"
 #include "matrix_csr_impl.h"
+#include "utils.h"
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -106,41 +107,19 @@ public:
 
   /// @brief Create a callback for setting data blocks.
   ///
-  /// The callback takes `(rows, cols, x, bs0, bs1)` and returns 0. The
-  /// arguments have the same meaning as in `set(x, rows, cols, bs0,
-  /// bs1)`.
+  /// The callback satisfies la::MatSet and returns 0. Its arguments have
+  /// the same meaning as in `set(x, rows, cols, bs0, bs1)`.
   ///
   /// @return Callback for setting data blocks.
-  auto mat_set_values()
-  {
-    return [this](const common::LocalIndexRange auto& rows,
-                  const common::LocalIndexRange auto& cols,
-                  std::span<const value_type> x, impl::BlockSizeArg auto bs0,
-                  impl::BlockSizeArg auto bs1) -> int
-    {
-      this->set(x, rows, cols, bs0, bs1);
-      return 0;
-    };
-  }
+  auto mat_set_values() { return mat_insert_values<false>(); }
 
   /// @brief Create a callback for adding data blocks.
   ///
-  /// The callback takes `(rows, cols, x, bs0, bs1)` and returns 0. The
-  /// arguments have the same meaning as in `add(x, rows, cols, bs0,
-  /// bs1)`.
+  /// The callback satisfies la::MatSet and returns 0. Its arguments have
+  /// the same meaning as in `add(x, rows, cols, bs0, bs1)`.
   ///
   /// @return Callback for adding data blocks.
-  auto mat_add_values()
-  {
-    return [this](const common::LocalIndexRange auto& rows,
-                  const common::LocalIndexRange auto& cols,
-                  std::span<const value_type> x, impl::BlockSizeArg auto bs0,
-                  impl::BlockSizeArg auto bs1) -> int
-    {
-      this->add(x, rows, cols, bs0, bs1);
-      return 0;
-    };
-  }
+  auto mat_add_values() { return mat_insert_values<true>(); }
 
   /// @brief Create a distributed CSR matrix.
   ///
@@ -239,8 +218,8 @@ public:
   /// @pre Block sizes are positive and every addressed scalar entry
   /// belongs to the matrix sparsity pattern.
   void set(std::span<const value_type> x, std::span<const std::int32_t> rows,
-           std::span<const std::int32_t> cols, impl::BlockSizeArg auto bs0,
-           impl::BlockSizeArg auto bs1)
+           std::span<const std::int32_t> cols, BlockSize auto bs0,
+           BlockSize auto bs1)
   {
 #ifndef NDEBUG
     check_block_size(bs0, bs1);
@@ -268,8 +247,8 @@ public:
   /// @pre Block sizes are positive and every addressed scalar entry
   /// belongs to the matrix sparsity pattern.
   void add(std::span<const value_type> x, std::span<const std::int32_t> rows,
-           std::span<const std::int32_t> cols, impl::BlockSizeArg auto bs0,
-           impl::BlockSizeArg auto bs1)
+           std::span<const std::int32_t> cols, BlockSize auto bs0,
+           BlockSize auto bs1)
   {
 #ifndef NDEBUG
     check_block_size(bs0, bs1);
@@ -675,8 +654,8 @@ private:
   // and data block sizes. Callers check the block sizes.
   template <bool Add>
   void insert(std::span<const value_type> x, std::span<const std::int32_t> rows,
-              std::span<const std::int32_t> cols, impl::BlockSizeArg auto bs0,
-              impl::BlockSizeArg auto bs1)
+              std::span<const std::int32_t> cols, BlockSize auto bs0,
+              BlockSize auto bs1)
   {
     check_not_finalized();
     auto op = [](value_type& y, const value_type& v)
@@ -699,6 +678,22 @@ private:
       impl::insert_mismatched_csr(_data, _cols, _row_ptr, x, rows, cols, op,
                                   _bs[0], _bs[1], bs0, bs1);
     }
+  }
+
+  // Insertion callback that adds (Add = true) or sets values
+  template <bool Add>
+  auto mat_insert_values()
+  {
+    return [this](const common::LocalIndexRange auto& rows, BlockSize auto bs0,
+                  const common::LocalIndexRange auto& cols, BlockSize auto bs1,
+                  std::span<const value_type> x) -> int
+    {
+      if constexpr (Add)
+        this->add(x, rows, cols, bs0, bs1);
+      else
+        this->set(x, rows, cols, bs0, bs1);
+      return 0;
+    };
   }
 };
 //-----------------------------------------------------------------------------

@@ -27,17 +27,33 @@ enum class Norm : std::int8_t
   frobenius
 };
 
+namespace impl
+{
+/// @cond
+template <typename T>
+inline constexpr bool is_int_constant = false;
+template <int N>
+inline constexpr bool is_int_constant<std::integral_constant<int, N>> = true;
+/// @endcond
+} // namespace impl
+
+/// @brief Block size given as an `int` or a
+/// `std::integral_constant<int, N>`.
+template <typename T>
+concept BlockSize = std::same_as<std::remove_cvref_t<T>, int>
+                    or impl::is_int_constant<std::remove_cvref_t<T>>;
+
 /// @brief Matrix insertion callback.
 ///
-/// Called as `(rows, cols, x, bs0, bs1)`: process-local row and column
-/// block indices, a row-major array of values of shape
-/// `(rows.size() * bs0, cols.size() * bs1)`, and the row and column
-/// data block sizes. A block size is an `int` or a
-/// `std::integral_constant<int, N>`.
+/// Called as `(rows, bs0, cols, bs1, x)`: process-local row block
+/// indices, the row data block size, process-local column block
+/// indices, the column data block size, and a row-major array of values
+/// of shape `(rows.size() * bs0, cols.size() * bs1)`. Block sizes
+/// satisfy BlockSize.
 template <class U, class T>
-concept MatSet = std::invocable<U, std::span<const std::int32_t>,
-                                std::span<const std::int32_t>,
-                                std::span<const T>, int, int>;
+concept MatSet
+    = std::invocable<U, std::span<const std::int32_t>, int,
+                     std::span<const std::int32_t>, int, std::span<const T>>;
 
 /// @brief Set a value on the diagonal of a matrix for specified rows.
 ///
@@ -63,7 +79,7 @@ void set_diagonal(MatSet<T> auto&& set_fn,
   for (std::size_t i = 0; i < std::ranges::size(rows); ++i)
   {
     std::span<const std::int32_t, 1> row(std::ranges::data(rows) + i, 1);
-    set_fn(row, row, diag_span, One{}, One{});
+    set_fn(row, One{}, row, One{}, diag_span);
   }
 }
 

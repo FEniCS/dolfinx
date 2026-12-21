@@ -364,9 +364,10 @@ void declare_assembly_functions(nanobind::module_& m)
          nb::ndarray<const std::int8_t, nb::ndim<1>, nb::c_contig> dof_marker0,
          nb::ndarray<const std::int8_t, nb::ndim<1>, nb::c_contig> dof_marker1)
       {
-        auto f = [&fin](const dolfinx::common::LocalIndexRange auto& rows,
-                        const dolfinx::common::LocalIndexRange auto& cols,
-                        std::span<const T> data, int bs0, int bs1)
+        auto f
+            = [&fin](const dolfinx::common::LocalIndexRange auto& rows, int bs0,
+                     const dolfinx::common::LocalIndexRange auto& cols, int bs1,
+                     std::span<const T> data)
         {
           const std::size_t num_rows = std::ranges::size(rows);
           const std::size_t num_cols = std::ranges::size(cols);

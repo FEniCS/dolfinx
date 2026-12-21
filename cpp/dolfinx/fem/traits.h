@@ -10,7 +10,7 @@
 #include <concepts>
 #include <cstdint>
 #include <dolfinx/common/types.h>
-#include <dolfinx/la/matrix_csr_impl.h>
+#include <dolfinx/la/utils.h>
 #include <ranges>
 #include <span>
 #include <type_traits>
@@ -352,8 +352,7 @@ void dispatch_bs(int bs, F&& f)
 /// `std::integral_constant<int, N>`.
 /// @param[in] f Callable invoked with the two block sizes.
 template <class F>
-void dispatch_bs(la::impl::BlockSizeArg auto bs0,
-                 la::impl::BlockSizeArg auto bs1, F&& f)
+void dispatch_bs(la::BlockSize auto bs0, la::BlockSize auto bs1, F&& f)
 {
   if constexpr (std::same_as<decltype(bs0), int>
                 and std::same_as<decltype(bs1), int>)

@@ -308,9 +308,9 @@ TEST_CASE("Assemble cells into a matrix (block sizes and bcs)",
   // columns and values handed to `mat_set` are visible.
   auto collect = [](std::map<std::pair<std::int32_t, std::int32_t>, T>& out)
   {
-    return [&out](std::span<const std::int32_t> r,
-                  std::span<const std::int32_t> c1, std::span<const T> vals,
-                  int, int)
+    return
+        [&out](std::span<const std::int32_t> r, int,
+               std::span<const std::int32_t> c1, int, std::span<const T> vals)
     {
       const std::size_t nc = bs * c1.size();
       for (std::size_t i = 0; i < bs * r.size(); ++i)
@@ -640,8 +640,8 @@ TEST_CASE("Assemble cells into a matrix (lifting mode)", "[assembly_kernels]")
   {
     std::vector<std::int32_t> rows;
     auto collect
-        = [&rows](std::span<const std::int32_t> r,
-                  std::span<const std::int32_t>, std::span<const T>, int, int)
+        = [&rows](std::span<const std::int32_t> r, int,
+                  std::span<const std::int32_t>, int, std::span<const T>)
     { rows.insert(rows.end(), r.begin(), r.end()); };
     fem::impl::assemble_cells_matrix<true>(
         collect, geometry_pack(), c, arg(), arg(), {}, bc1, kernel, {}, {},
@@ -713,9 +713,8 @@ TEST_CASE("Assemble interior facets into a matrix (lifting mode)",
   std::array<std::int32_t, 4 * num_dofs_cell> dofs_b;
   std::array<T, num_dofs_cell * num_dofs_cell> Ae_block_b;
 
-  auto nothing
-      = [](std::span<const std::int32_t>, std::span<const std::int32_t>,
-           std::span<const T>, int, int) {};
+  auto nothing = [](std::span<const std::int32_t>, int,
+                    std::span<const std::int32_t>, int, std::span<const T>) {};
   fem::impl::assemble_interior_facets_matrix<true>(
       nothing, geometry_pack(), facets, row, col, {}, bc1, kernel, {},
       fcoeffs_t(nullptr, nfacets, 2, 0), perms_t(), std::span<T>(Ab),
