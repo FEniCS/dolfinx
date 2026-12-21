@@ -56,9 +56,10 @@ enum class PyInsertMode : std::uint8_t
 
 /// @brief Insert data blocks into the matrix.
 /// @param[in,out] A Matrix to update.
-/// @param[in] x Row-major values to insert.
-/// @param[in] rows Data block row indices.
-/// @param[in] cols Data block column indices.
+/// @param[in] x Flattened row-major data of shape
+/// (rows.size() * bs0, cols.size() * bs1).
+/// @param[in] rows Process-local data block row indices.
+/// @param[in] cols Process-local data block column indices.
 /// @param[in] bs0 Data block row size.
 /// @param[in] bs1 Data block column size.
 template <bool Add, typename T>
@@ -87,17 +88,10 @@ void insert_matrix_values(
   const std::span cols_span(cols.data(), cols.size());
 
 #ifndef NDEBUG
-  // O(n) index checks, debug only. Data block row r covers scalar rows
-  // [r * bs0, (r + 1) * bs0).
-  const std::int64_t num_scalar_rows
-      = std::int64_t(A.num_all_rows()) * A.block_size()[0];
-  if (std::ranges::any_of(rows_span,
-                          [bs0, num_scalar_rows](std::int32_t r)
-                          {
-                            const std::int64_t row_end
-                                = (std::int64_t(r) + 1) * bs0;
-                            return r < 0 or row_end > num_scalar_rows;
-                          }))
+  const std::int64_t num_data_block_rows
+      = std::int64_t(A.num_all_rows()) * A.block_size()[0] / bs0;
+  if (std::ranges::any_of(rows_span, [num_data_block_rows](std::int32_t r)
+                          { return r < 0 or r >= num_data_block_rows; }))
   {
     throw std::out_of_range("Index out of range in rows array.");
   }
