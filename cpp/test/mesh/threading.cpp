@@ -126,7 +126,7 @@ Fingerprint build(MPI_Comm comm, std::span<const std::int64_t> cells,
 TEST_CASE("Threaded mesh creation matches serial", "[mesh][threading]")
 {
   MPI_Comm comm = MPI_COMM_WORLD;
-  constexpr std::int64_t n = 12;
+  constexpr std::int64_t n = 16;
   auto [cells, x] = test::cube(comm, n);
   std::array<std::size_t, 2> xshape = {x.size() / 3, 3};
 
