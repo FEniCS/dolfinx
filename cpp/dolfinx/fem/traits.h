@@ -10,6 +10,7 @@
 #include <concepts>
 #include <cstdint>
 #include <dolfinx/common/types.h>
+#include <dolfinx/la/utils.h>
 #include <ranges>
 #include <span>
 #include <type_traits>
@@ -141,7 +142,7 @@ struct DofMapPack
 template <class T>
 concept DofMapPackBase = requires(const std::remove_cvref_t<T>& t) {
   requires MDSpan2Int32<decltype(t.map)>;
-  { t.bs } -> std::convertible_to<int>;
+  requires la::BlockSize<decltype(t.bs)>;
 };
 /// @endcond
 
