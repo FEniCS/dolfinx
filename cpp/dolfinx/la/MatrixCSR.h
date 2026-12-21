@@ -455,7 +455,7 @@ public:
         std::next(_data.cbegin(), _row_ptr[num_owned_rows] * bs2), double(0),
         [](auto norm, value_type y) { return norm + std::norm(y); });
     double norm_sq;
-    MPI_Allreduce(&norm_sq_local, &norm_sq, 1, MPI_DOUBLE, MPI_SUM, comm());
+    MPI_Allreduce(&norm_sq_local, &norm_sq, 1, MPI_DOUBLE, MPI_SUM, _index_maps[0]->comm());
     return norm_sq;
   }
 

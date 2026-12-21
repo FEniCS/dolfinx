@@ -793,8 +793,8 @@ TEST_CASE("MatrixCSR lazy reverse scatter setup", "[la_matrix]")
   la::MatrixCSR<double> B(sp);
   CHECK(A.row_ptr() == B.row_ptr());
   CHECK(A.cols() == B.cols());
-  // Before setup_scatter_rev(), comm() falls back to the row index map comm.
-  CHECK(A.comm() == map->comm());
+  // Before setup_scatter_rev(), comm() returns MPI_COMM_NULL.
+  CHECK(A.comm() == MPI_COMM_NULL);
 
   // Each rank assembles the full diagonal locally in A. In B the
   // preceding rank contributes half through its ghost row.
@@ -817,4 +817,5 @@ TEST_CASE("MatrixCSR lazy reverse scatter setup", "[la_matrix]")
   // scatter_rev_begin() lazily sets up the communication plan on first call.
   CHECK_NOTHROW(A.scatter_rev_begin());
   CHECK_NOTHROW(A.scatter_rev_end());
+  CHECK(A.comm() != MPI_COMM_NULL);
 }
