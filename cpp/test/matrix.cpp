@@ -390,18 +390,17 @@ void test_matrix()
 
   using T = float;
   la::MatrixCSR<T> A(p);
-  A.add(std::vector<decltype(A)::value_type>{1}, std::vector{0}, std::vector{0},
-        1, 1);
-  A.add(std::vector<decltype(A)::value_type>{2.3}, std::vector{4},
-        std::vector{5}, 1, 1);
+  A.add(std::vector{0}, 1, std::vector{0}, 1,
+        std::vector<decltype(A)::value_type>{1});
+  A.add(std::vector{4}, 1, std::vector{5}, 1,
+        std::vector<decltype(A)::value_type>{2.3});
 
 #ifndef NDEBUG
-  CHECK_THROWS_WITH(A.add(std::vector<T>{1},
-                          std::vector<std::int32_t>{A.num_all_rows()},
-                          std::vector<std::int32_t>{0}, 1, 1),
+  CHECK_THROWS_WITH(A.add(std::vector<std::int32_t>{A.num_all_rows()}, 1,
+                          std::vector<std::int32_t>{0}, 1, std::vector<T>{1}),
                     "Local row out of range");
-  CHECK_THROWS_WITH(A.add(std::vector<T>{1}, std::vector<std::int32_t>{-1},
-                          std::vector<std::int32_t>{0}, 1, 1),
+  CHECK_THROWS_WITH(A.add(std::vector<std::int32_t>{-1}, 1,
+                          std::vector<std::int32_t>{0}, 1, std::vector<T>{1}),
                     "Local row out of range");
 
   // Non-blocked insertion into a blocked matrix checks the block row,
@@ -413,15 +412,15 @@ void test_matrix()
               std::array<std::int32_t, 1>{0});
     p1.finalize();
     la::MatrixCSR<T> B(p1);
-    CHECK_THROWS_WITH(B.add(std::vector<T>{1},
-                            std::vector<std::int32_t>{2 * B.num_all_rows()},
-                            std::vector<std::int32_t>{0}, 1, 1),
+    CHECK_THROWS_WITH(B.add(std::vector<std::int32_t>{2 * B.num_all_rows()}, 1,
+                            std::vector<std::int32_t>{0}, 1, std::vector<T>{1}),
                       "Local row out of range");
-    CHECK_THROWS_WITH(B.add(std::vector<T>{1}, std::vector<std::int32_t>{-1},
-                            std::vector<std::int32_t>{0}, 1, 1),
+    CHECK_THROWS_WITH(B.add(std::vector<std::int32_t>{-1}, 1,
+                            std::vector<std::int32_t>{0}, 1, std::vector<T>{1}),
                       "Local row out of range");
-    CHECK_THROWS_WITH(B.add(std::vector<T>{1}, std::vector<std::int32_t>{0},
-                            std::vector<std::int32_t>{-1}, 1, 1),
+    CHECK_THROWS_WITH(B.add(std::vector<std::int32_t>{0}, 1,
+                            std::vector<std::int32_t>{-1}, 1,
+                            std::vector<T>{1}),
                       "Entry not in sparsity");
   }
 
@@ -438,18 +437,18 @@ void test_matrix()
     const std::vector<T> x{1, 2, 3, 4};
 
     // Last block row is incomplete: 5 rows is not a multiple of 2
-    CHECK_THROWS_WITH((B.add(x, std::vector<std::int32_t>{2},
-                             std::vector<std::int32_t>{0}, 2, 2)),
+    CHECK_THROWS_WITH((B.add(std::vector<std::int32_t>{2}, 2,
+                             std::vector<std::int32_t>{0}, 2, x)),
                       "Local row out of range");
 
     // Column 1 is missing, column 2 follows column 0
-    CHECK_THROWS_WITH((B.add(x, std::vector<std::int32_t>{0},
-                             std::vector<std::int32_t>{0}, 2, 2)),
+    CHECK_THROWS_WITH((B.add(std::vector<std::int32_t>{0}, 2,
+                             std::vector<std::int32_t>{0}, 2, x)),
                       "Entry not in sparsity");
 
     // Column 3 is missing, column 2 ends the row
-    CHECK_THROWS_WITH((B.add(x, std::vector<std::int32_t>{0},
-                             std::vector<std::int32_t>{1}, 2, 2)),
+    CHECK_THROWS_WITH((B.add(std::vector<std::int32_t>{0}, 2,
+                             std::vector<std::int32_t>{1}, 2, x)),
                       "Entry not in sparsity");
   }
 #endif
@@ -740,9 +739,9 @@ TEST_CASE("Insert mismatched CSR data blocks", "[la_matrix]")
   CHECK(std::ranges::equal(A.values(), assigned));
 
   constexpr std::array<double, 2> increments{3, 0};
-  A.add(increments, rows, col1, One{}, 2);
+  A.add(rows, One{}, col1, 2, increments);
   CHECK(std::ranges::equal(A.values(), added));
-  A.set(crossing, rows, col1, 1, Two{});
+  A.set(rows, 1, col1, Two{}, crossing);
   CHECK(std::ranges::equal(A.values(), assigned));
 
   std::ranges::fill(A.values(), 0.0);
@@ -766,8 +765,8 @@ TEST_CASE("Insert mismatched CSR data blocks", "[la_matrix]")
 
 #ifndef NDEBUG
   // Direct insertion checks block sizes in Debug builds only
-  CHECK_THROWS_AS(A.add(increments, rows, col1, 0, 2), std::invalid_argument);
-  CHECK_THROWS_AS(A.set(crossing, rows, col1, 1, 0), std::invalid_argument);
+  CHECK_THROWS_AS(A.add(rows, 0, col1, 2, increments), std::invalid_argument);
+  CHECK_THROWS_AS(A.set(rows, 1, col1, 0, crossing), std::invalid_argument);
 #endif
 }
 

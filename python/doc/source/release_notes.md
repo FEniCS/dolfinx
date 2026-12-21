@@ -54,7 +54,11 @@ C++ matrix insertion callbacks (`la::MatSet`) are called as
 caller (assemblers, discrete operators and `set_diagonal`). Three-argument
 callbacks are no longer supported. `MatrixCSR::mat_add_values()` and
 `MatrixCSR::mat_set_values()` no longer take block sizes, and neither does
-`la::petsc::Matrix::set_block_expand_fn`.
+`la::petsc::Matrix::set_block_expand_fn`. `MatrixCSR::add` and
+`MatrixCSR::set` take their arguments in the same order as the callbacks.
+In Python, `MatrixCSR.add(x, rows, cols, bs)` is now
+`MatrixCSR.add(rows, bs0, cols, bs1, x)`, and likewise for `MatrixCSR.set`.
+Row and column data block sizes may differ.
 See [#4801](https://github.com/FEniCS/dolfinx/issues/4801).
 
 ## v0.12.0

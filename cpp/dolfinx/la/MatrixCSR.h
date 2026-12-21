@@ -107,19 +107,19 @@ public:
 
   /// @brief Create a callback for setting data blocks.
   ///
-  /// The callback satisfies la::MatSet and returns 0. Its arguments have
-  /// the same meaning as in `set(x, rows, cols, bs0, bs1)`.
+  /// The callback satisfies la::MatSet, takes the same arguments as
+  /// `set()` and returns 0.
   ///
   /// @return Callback for setting data blocks.
-  auto mat_set_values() { return mat_insert_values<false>(); }
+  auto mat_set_values() { return mat_insert_values<InsertMode::set>(); }
 
   /// @brief Create a callback for adding data blocks.
   ///
-  /// The callback satisfies la::MatSet and returns 0. Its arguments have
-  /// the same meaning as in `add(x, rows, cols, bs0, bs1)`.
+  /// The callback satisfies la::MatSet, takes the same arguments as
+  /// `add()` and returns 0.
   ///
   /// @return Callback for adding data blocks.
-  auto mat_add_values() { return mat_insert_values<true>(); }
+  auto mat_add_values() { return mat_insert_values<InsertMode::add>(); }
 
   /// @brief Create a distributed CSR matrix.
   ///
@@ -207,24 +207,24 @@ public:
   /// `scatter_rev()` adds ghost contributions to their owners. To
   /// overwrite an assembled value, set its owned entry after the scatter.
   ///
-  /// @param[in] x Flattened row-major array of shape
-  /// `(rows.size() * bs0, cols.size() * bs1)`.
   /// @param[in] rows Process-local row block indices.
-  /// @param[in] cols Process-local column block indices.
   /// @param[in] bs0 Data row block size, an `int` or a
   /// `std::integral_constant<int, N>`.
+  /// @param[in] cols Process-local column block indices.
   /// @param[in] bs1 Data column block size, an `int` or a
   /// `std::integral_constant<int, N>`.
+  /// @param[in] x Flattened row-major array of shape
+  /// `(rows.size() * bs0, cols.size() * bs1)`.
   /// @pre Block sizes are positive and every addressed scalar entry
   /// belongs to the matrix sparsity pattern.
-  void set(std::span<const value_type> x, std::span<const std::int32_t> rows,
-           std::span<const std::int32_t> cols, BlockSize auto bs0,
-           BlockSize auto bs1)
+  void set(std::span<const std::int32_t> rows, BlockSize auto bs0,
+           std::span<const std::int32_t> cols, BlockSize auto bs1,
+           std::span<const value_type> x)
   {
 #ifndef NDEBUG
     check_block_size(bs0, bs1);
 #endif
-    insert<false>(x, rows, cols, bs0, bs1);
+    insert<InsertMode::set>(rows, bs0, cols, bs1, x);
   }
 
   /// @brief Add matrix values using the given data block sizes.
@@ -236,24 +236,24 @@ public:
   /// Use `scatter_rev()` after insertion to accumulate ghost-row
   /// contributions on their owners.
   ///
-  /// @param[in] x Flattened row-major array of shape
-  /// `(rows.size() * bs0, cols.size() * bs1)`.
   /// @param[in] rows Process-local row block indices.
-  /// @param[in] cols Process-local column block indices.
   /// @param[in] bs0 Data row block size, an `int` or a
   /// `std::integral_constant<int, N>`.
+  /// @param[in] cols Process-local column block indices.
   /// @param[in] bs1 Data column block size, an `int` or a
   /// `std::integral_constant<int, N>`.
+  /// @param[in] x Flattened row-major array of shape
+  /// `(rows.size() * bs0, cols.size() * bs1)`.
   /// @pre Block sizes are positive and every addressed scalar entry
   /// belongs to the matrix sparsity pattern.
-  void add(std::span<const value_type> x, std::span<const std::int32_t> rows,
-           std::span<const std::int32_t> cols, BlockSize auto bs0,
-           BlockSize auto bs1)
+  void add(std::span<const std::int32_t> rows, BlockSize auto bs0,
+           std::span<const std::int32_t> cols, BlockSize auto bs1,
+           std::span<const value_type> x)
   {
 #ifndef NDEBUG
     check_block_size(bs0, bs1);
 #endif
-    insert<true>(x, rows, cols, bs0, bs1);
+    insert<InsertMode::add>(rows, bs0, cols, bs1, x);
   }
 
   /// Number of local rows excluding ghost rows
@@ -650,17 +650,24 @@ private:
     }
   }
 
-  // Add (Add = true) or set x in the matrix, dispatching on the matrix
-  // and data block sizes. Callers check the block sizes.
-  template <bool Add>
-  void insert(std::span<const value_type> x, std::span<const std::int32_t> rows,
-              std::span<const std::int32_t> cols, BlockSize auto bs0,
-              BlockSize auto bs1)
+  // How inserted values combine with existing entries
+  enum class InsertMode : std::uint8_t
+  {
+    set,
+    add
+  };
+
+  // Set or add x in the matrix, dispatching on the matrix and data block
+  // sizes. Callers check the block sizes.
+  template <InsertMode Mode>
+  void insert(std::span<const std::int32_t> rows, BlockSize auto bs0,
+              std::span<const std::int32_t> cols, BlockSize auto bs1,
+              std::span<const value_type> x)
   {
     check_not_finalized();
     auto op = [](value_type& y, const value_type& v)
     {
-      if constexpr (Add)
+      if constexpr (Mode == InsertMode::add)
         y += v;
       else
         y = v;
@@ -680,18 +687,18 @@ private:
     }
   }
 
-  // Insertion callback that adds (Add = true) or sets values
-  template <bool Add>
+  // Insertion callback that sets or adds values
+  template <InsertMode Mode>
   auto mat_insert_values()
   {
     return [this](const common::LocalIndexRange auto& rows, BlockSize auto bs0,
                   const common::LocalIndexRange auto& cols, BlockSize auto bs1,
                   std::span<const value_type> x) -> int
     {
-      if constexpr (Add)
-        this->add(x, rows, cols, bs0, bs1);
+      if constexpr (Mode == InsertMode::add)
+        this->add(rows, bs0, cols, bs1, x);
       else
-        this->set(x, rows, cols, bs0, bs1);
+        this->set(rows, bs0, cols, bs1, x);
       return 0;
     };
   }
