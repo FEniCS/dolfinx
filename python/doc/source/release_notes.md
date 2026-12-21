@@ -42,7 +42,8 @@ coordinate type.
 
 ### Threaded reverse Cuthill-McKee reordering
 
-**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+**Authors**: [Garth N. Wells](https://github.com/garth-wells) and [Jørgen S.
+Dokken](https://github.com/jorgensd)
 
 The default reverse Cuthill-McKee cell reordering in mesh construction
 uses the mesh construction threads. The reordering does not depend on
