@@ -569,7 +569,8 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
 /// dolfinx::for_each_run), so appending the output of consecutive
 /// ranges reproduces one call over the whole of `perm`.
 ///
-/// @param[in] perm Facets, ordered by vertex key.
+/// @param[in] perm Rows of `facets` and `facet_cells`, sorted by vertex
+/// key.
 /// @param[in] p0 First position in `perm` to match.
 /// @param[in] p1 One past the last position in `perm` to match.
 /// @param[in] facets Facet vertices, column-major.
@@ -872,50 +873,53 @@ mesh::build_local_dual_graph(
 
   common::Timer timer5("Compute local part of mesh dual graph: 5");
 
-  // Bucket the edges of each chunk by the cell ranges of
-  // common::for_each_range, then let each range read its buckets in
-  // chunk order, so each row keeps the order a serial pass over the
-  // edges gives. A single range reads the edges directly.
+  // Group the edges of each facet sub-range by the cell sub-ranges
+  // (common::for_each_range) of their cells. Each cell sub-range then
+  // reads its edges in facet sub-range order, so each row keeps the
+  // order of a serial pass. With one cell sub-range, the edges are read
+  // directly.
   const std::int32_t num_cells = cell_offsets.back();
-  const int num_ranges = common::num_sub_ranges(num_cells, num_threads);
-  std::vector<std::vector<std::vector<std::int32_t>>> buckets;
-  if (num_ranges > 1)
+  const int num_cell_ranges = common::num_sub_ranges(num_cells, num_threads);
+  std::vector<std::vector<std::vector<std::int32_t>>> cell_range_edges;
+  if (num_cell_ranges > 1)
   {
-    buckets.resize(edges_t.size(),
-                   std::vector<std::vector<std::int32_t>>(num_ranges));
+    cell_range_edges.resize(
+        edges_t.size(),
+        std::vector<std::vector<std::int32_t>>(num_cell_ranges));
     common::for_each_range(
         edges_t.size(), num_threads,
-        [&edges_t, &buckets, num_ranges, num_cells](std::size_t k0,
-                                                    std::size_t k1)
+        [&edges_t, &cell_range_edges, num_cell_ranges,
+         num_cells](std::size_t k0, std::size_t k1)
         {
           for (std::size_t k = k0; k < k1; ++k)
           {
             for (std::size_t e = 0; e < edges_t[k].size(); ++e)
             {
               auto [a, b] = edges_t[k][e];
-              int ra = dolfinx::MPI::index_owner(num_ranges, a, num_cells);
-              int rb = dolfinx::MPI::index_owner(num_ranges, b, num_cells);
-              buckets[k][ra].push_back(e);
+              int ra = dolfinx::MPI::index_owner(num_cell_ranges, a, num_cells);
+              int rb = dolfinx::MPI::index_owner(num_cell_ranges, b, num_cells);
+              cell_range_edges[k][ra].push_back(e);
               if (rb != ra)
-                buckets[k][rb].push_back(e);
+                cell_range_edges[k][rb].push_back(e);
             }
           }
         });
   }
 
-  // Apply f(a, b) to the edges with a cell in range r, in serial order
-  auto for_each_edge = [&edges_t, &buckets](int r, auto&& f)
+  // Apply f(a, b) to the edges with a cell in cell sub-range r, in
+  // serial order
+  auto for_each_edge = [&edges_t, &cell_range_edges](int r, auto&& f)
   {
     for (std::size_t k = 0; k < edges_t.size(); ++k)
     {
-      if (buckets.empty())
+      if (cell_range_edges.empty())
       {
         for (auto [a, b] : edges_t[k])
           f(a, b);
       }
       else
       {
-        for (std::int32_t e : buckets[k][r])
+        for (std::int32_t e : cell_range_edges[k][r])
           f(edges_t[k][e][0], edges_t[k][e][1]);
       }
     }
@@ -923,7 +927,7 @@ mesh::build_local_dual_graph(
 
   std::vector<std::int32_t> offsets(num_cells + 1, 0);
   common::for_each_range(
-      num_cells, num_ranges,
+      num_cells, num_cell_ranges,
       [&for_each_edge, &offsets](int r, std::int64_t n0, std::int64_t n1)
       {
         // Unsigned difference is out of range for cells below n0 too
@@ -943,7 +947,7 @@ mesh::build_local_dual_graph(
 
   std::vector<std::int32_t> data(offsets.back());
   common::for_each_range(
-      num_cells, num_ranges,
+      num_cells, num_cell_ranges,
       [&for_each_edge, &offsets, &data](int r, std::int64_t n0, std::int64_t n1)
       {
         const std::uint32_t n = n1 - n0;
