@@ -8,6 +8,7 @@
 
 #include "local_range.h"
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <concepts>
 #include <cstddef>
@@ -21,6 +22,7 @@
 #include <span>
 #include <stdexcept>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -46,6 +48,21 @@ inline int num_sub_ranges(std::int64_t n, int num_threads,
 {
   return std::max<std::int64_t>(
       1, std::min<std::int64_t>(num_threads, n / min_size));
+}
+
+/// @brief Add `v` to `x` and return the old value of `x`.
+/// @param[in,out] x Value to add to.
+/// @param[in] v Value to add.
+/// @param[in] atomic Add atomically (relaxed order), for when other
+/// threads may add to `x` at the same time.
+/// @return The value of `x` before the addition.
+template <std::integral T>
+T fetch_add(T& x, std::type_identity_t<T> v, bool atomic)
+{
+  if (atomic)
+    return std::atomic_ref<T>(x).fetch_add(v, std::memory_order_relaxed);
+  else
+    return std::exchange(x, x + v);
 }
 
 /// @brief A function on sub-ranges, called as `f(i0, i1)` or, to also
