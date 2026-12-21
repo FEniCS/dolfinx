@@ -110,6 +110,7 @@ std::vector<std::int64_t> mesh::impl::reorder_cells(
           }
         },
         reorder_fn);
+    graph = graph::AdjacencyList<std::int32_t>(0); // Free memory
 
     // Validate that the reordering function returned a permutation of
     // [0, num_owned_cells), since remap is used as one below (both as a
