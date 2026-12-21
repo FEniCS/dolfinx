@@ -2,6 +2,44 @@
 
 ## v0.13.0 (draft)
 
+### Faster and more robust GJK distance computations
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+The GJK distance algorithm uses a new simplex solver that improves
+accuracy for high-aspect-ratio cells, such as those in boundary-layer
+meshes, and removes the Boost.Multiprecision dependency
+([#3836](https://github.com/FEniCS/dolfinx/issues/3836)). The algorithm
+uses the input precision throughout. For very small or large
+coordinates, cast all point arrays to `float64` before calling if
+intermediate products could underflow or overflow in `float32`.
+
+**Breaking changes**
+
+- In Python, `compute_distance_gjk` returns a vector and a Boolean.
+  `compute_distances_gjk` returns an array of vectors and a Boolean
+  array. Each flag reports convergence within `max_iterations`, which
+  defaults to 15 simplex updates. If a query reaches the limit without
+  converging, it returns its last vector. The norm is an upper bound
+  on the distance up to floating-point rounding.
+- The C++ functions also return pairs. Omit the former explicit
+  scalar template arguments so the compiler can deduce the range types.
+- `determine_point_ownership` tests each candidate cell using a
+  distance cutoff of `100 * eps` times the largest absolute mesh
+  coordinate across all ranks. Previously it used the fixed distance
+  cutoff `sqrt(10 * eps)`. A cell must first pass the bounding-box
+  search with the supplied `padding`. With `find_closest_cell=False`,
+  points with no candidate within the cutoff are left unowned.
+- `compute_colliding_cells` replaces the fixed distance cutoff of
+  `1e-6` with `100 * eps` times the largest absolute coordinate of the
+  query point and the candidate cell's nodes. The cutoff can increase
+  or decrease depending on the coordinate magnitudes and dtype.
+
+In both collision cutoffs, `eps` is the machine epsilon of the mesh
+coordinate type.
+
+[#4771](https://github.com/FEniCS/dolfinx/pull/4771).
+
 ### Intel macOS wheels
 
 DOLFINx has stopped building wheels for Intel Macs (`macosx_x86_64`).
