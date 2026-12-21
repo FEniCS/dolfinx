@@ -415,8 +415,6 @@ namespace impl
 ///
 /// @return Topology, and the sorted input ('original') global indices
 /// of the vertices in the topology, including ghost vertices.
-/// `original_cell_index` is taken by value so that a caller that no
-/// longer needs it can move it into the topology.
 std::pair<Topology, std::vector<std::int64_t>>
 create_topology(MPI_Comm comm, const std::vector<CellType>& cell_types,
                 std::vector<std::span<const std::int64_t>> cells,
