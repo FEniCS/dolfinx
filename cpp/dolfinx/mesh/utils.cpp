@@ -96,8 +96,7 @@ std::vector<std::int64_t> mesh::impl::reorder_cells(
         {
           using F = std::decay_t<decltype(fn)>;
           if constexpr (std::is_same_v<F, graph::reorder_graph_fn>)
-            return fn ? fn(graph)
-                      : graph::reorder_rcm_threaded(graph, num_threads);
+            return fn ? fn(graph) : graph::reorder_rcm(graph, num_threads);
           else
           {
             if (!fn)

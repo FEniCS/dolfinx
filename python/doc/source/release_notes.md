@@ -283,7 +283,13 @@ available for `Mesh.h`, `cell_normals`, `compute_midpoints`, and
 [#4396](https://github.com/FEniCS/dolfinx/pull/4396),
 [#4527](https://github.com/FEniCS/dolfinx/pull/4527),
 [#4380](https://github.com/FEniCS/dolfinx/pull/4380),
-[#4746](https://github.com/FEniCS/dolfinx/pull/4746).
+[#4746](https://github.com/FEniCS/dolfinx/pull/4746),
+[#4758](https://github.com/FEniCS/dolfinx/pull/4758).
+
+**Breaking changes**
+
+- In C++, `graph::reorder_rcm` takes a required `num_threads` argument.
+  In Python, `graph.reorder_rcm` accepts an optional `num_threads`.
 
 ### Faster repeated assembly
 

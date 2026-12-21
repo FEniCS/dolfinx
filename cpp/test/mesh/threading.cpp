@@ -214,7 +214,7 @@ TEST_CASE("Cell reordering uses the graph of retained cells",
         num_dropped * mesh::num_cell_vertices(cell_type));
     const auto [graph, facets, facet_width, attached_cells]
         = mesh::build_local_dual_graph(types, {retained}, 2, 1);
-    const std::vector<std::int32_t> remap = graph::reorder_rcm(graph);
+    const std::vector<std::int32_t> remap = graph::reorder_rcm(graph, 1);
     const graph::reorder_graph_fn reorder
         = [&graph, &remap](const graph::AdjacencyList<std::int32_t>& actual)
     {

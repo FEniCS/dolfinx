@@ -332,14 +332,8 @@ rcm_reorder_unlabelled(const graph::AdjacencyList<std::int32_t>& graph,
 
 //-----------------------------------------------------------------------------
 std::vector<std::int32_t>
-graph::reorder_rcm(const graph::AdjacencyList<std::int32_t>& graph)
-{
-  return graph::reorder_rcm_threaded(graph, 1);
-}
-//-----------------------------------------------------------------------------
-std::vector<std::int32_t>
-graph::reorder_rcm_threaded(const graph::AdjacencyList<std::int32_t>& graph,
-                            int num_threads)
+graph::reorder_rcm(const graph::AdjacencyList<std::int32_t>& graph,
+                   int num_threads)
 {
   if (num_threads < 1)
     throw std::invalid_argument("num_threads must be >= 1.");
