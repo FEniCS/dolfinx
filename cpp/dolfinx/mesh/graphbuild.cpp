@@ -8,7 +8,6 @@
 #include "cell_types.h"
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -59,31 +58,14 @@ merge_dual_graph(const graph::AdjacencyList<std::int32_t>& local_dual_graph,
 {
   common::Timer timer("Compute non-local part of mesh dual graph: build graph");
 
-  // Add v to x and return the old value of x. Atomic if threaded, as
-  // facets on different threads can share a cell.
-  auto fetch_add = [num_threads](std::int32_t& x, std::int32_t v)
-  {
-    if (num_threads == 1)
-      return std::exchange(x, x + v);
-    else
-    {
-      return std::atomic_ref<std::int32_t>(x).fetch_add(
-          v, std::memory_order_relaxed);
-    }
-  };
-
-  // Count edges per node: local, then non-local
+  // Count edges per node: local, then non-local. Facets on different
+  // threads can share a cell, so non-local counts are added atomically.
   const std::int32_t num_nodes = local_dual_graph.num_nodes();
-  std::vector<std::int32_t> offsets(num_nodes + 1, 0);
-  common::for_each_range(
-      num_nodes, num_threads,
-      [&local_dual_graph, &offsets](std::int32_t n0, std::int32_t n1)
-      {
-        for (std::int32_t n = n0; n < n1; ++n)
-          offsets[n + 1] = local_dual_graph.num_links(n);
-      });
+  std::vector<std::int32_t> offsets(num_nodes + 1);
+  std::adjacent_difference(local_dual_graph.offsets().begin(),
+                           local_dual_graph.offsets().end(), offsets.begin());
   common::for_each_range(cells.size(), num_threads,
-                         [cells, nonlocal_offsets, &fetch_add,
+                         [cells, nonlocal_offsets, num_threads,
                           &offsets](std::size_t f0, std::size_t f1)
                          {
                            for (std::size_t f = f0; f < f1; ++f)
@@ -91,7 +73,8 @@ merge_dual_graph(const graph::AdjacencyList<std::int32_t>& local_dual_graph,
                              const std::int32_t count = nonlocal_offsets[f + 1]
                                                         - nonlocal_offsets[f];
                              if (count > 0)
-                               fetch_add(offsets[cells[f] + 1], count);
+                               common::fetch_add(offsets[cells[f] + 1], count,
+                                                 num_threads > 1);
                            }
                          });
   std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
@@ -116,7 +99,7 @@ merge_dual_graph(const graph::AdjacencyList<std::int32_t>& local_dual_graph,
       });
   common::for_each_range(
       cells.size(), num_threads,
-      [cells, nonlocal_offsets, nonlocal_edges, &fetch_add, &pos,
+      [cells, nonlocal_offsets, nonlocal_edges, &pos, num_threads,
        &edges](std::size_t f0, std::size_t f1)
       {
         for (std::size_t f = f0; f < f1; ++f)
@@ -127,50 +110,47 @@ merge_dual_graph(const graph::AdjacencyList<std::int32_t>& local_dual_graph,
           {
             std::ranges::copy(
                 nonlocal_edges.subspan(nonlocal_offsets[f], count),
-                edges.data() + fetch_add(pos[cells[f]], count));
+                edges.data()
+                    + common::fetch_add(pos[cells[f]], count, num_threads > 1));
           }
         }
       });
 
-  // Local connections are possibly introduced again by remote -> remove
-  // duplicates. Each thread range is compacted in place.
+  // Local connections are possibly introduced again by remote -> sort
+  // and remove duplicates, then copy the unique links of each node
   std::vector<std::int32_t> unique_offsets(num_nodes + 1, 0);
   common::for_each_range(
       num_nodes, num_threads,
       [&offsets, &edges, &unique_offsets](std::int32_t n0, std::int32_t n1)
       {
-        std::int64_t* out = edges.data() + offsets[n0];
         for (std::int32_t n = n0; n < n1; ++n)
         {
           std::span<std::int64_t> links(edges.data() + offsets[n],
                                         offsets[n + 1] - offsets[n]);
           std::ranges::sort(links);
-          auto last = std::ranges::unique(links).begin();
-          unique_offsets[n + 1] = std::ranges::distance(links.begin(), last);
-          if (out == links.data())
-            out += unique_offsets[n + 1];
-          else
-            out = std::copy(links.begin(), last, out);
+          unique_offsets[n + 1] = std::ranges::distance(
+              links.begin(), std::ranges::unique(links).begin());
         }
       });
   std::partial_sum(unique_offsets.begin(), unique_offsets.end(),
                    unique_offsets.begin());
 
-  // Close the gaps between thread ranges
-  const int num_ranges = common::num_sub_ranges(num_nodes, num_threads);
-  for (int t = 1; t < num_ranges; ++t)
-  {
-    auto [n0, n1] = common::local_range(t, num_nodes, num_ranges);
-    if (unique_offsets[n0] != offsets[n0])
-    {
-      std::copy_n(edges.data() + offsets[n0],
-                  unique_offsets[n1] - unique_offsets[n0],
-                  edges.data() + unique_offsets[n0]);
-    }
-  }
-  edges.resize(unique_offsets.back());
+  std::vector<std::int64_t> unique_edges(unique_offsets.back());
+  common::for_each_range(num_nodes, num_threads,
+                         [&offsets, &edges, &unique_offsets,
+                          &unique_edges](std::int32_t n0, std::int32_t n1)
+                         {
+                           for (std::int32_t n = n0; n < n1; ++n)
+                           {
+                             std::copy_n(
+                                 edges.data() + offsets[n],
+                                 unique_offsets[n + 1] - unique_offsets[n],
+                                 unique_edges.data() + unique_offsets[n]);
+                           }
+                         });
 
-  return graph::AdjacencyList(std::move(edges), std::move(unique_offsets));
+  return graph::AdjacencyList(std::move(unique_edges),
+                              std::move(unique_offsets));
 }
 //-----------------------------------------------------------------------------
 /// @brief Build nonlocal part of dual graph for mesh and return number
@@ -398,9 +378,11 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
   MPI_Datatype compound_type;
   MPI_Type_contiguous(buffer_shape1, MPI_INT64_T, &compound_type);
   MPI_Type_commit(&compound_type);
-  std::vector<std::int64_t> recv_buffer(buffer_shape1 * recv_disp.back());
+  std::unique_ptr<std::int64_t[]> recv_buffer
+      = std::make_unique_for_overwrite<std::int64_t[]>(buffer_shape1
+                                                       * recv_disp.back());
   MPI_Neighbor_alltoallv(send_buffer.get(), num_items_per_dest.data(),
-                         send_disp.data(), compound_type, recv_buffer.data(),
+                         send_disp.data(), compound_type, recv_buffer.get(),
                          num_items_recv.data(), recv_disp.data(), compound_type,
                          comm_po_post);
 
@@ -435,12 +417,10 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
         [&recv_buffer, &key_storage, num_recv_facets, max_vertices_per_facet,
          buffer_shape1](std::size_t f0, std::size_t f1)
         {
-          for (std::int32_t k = 0; k < max_vertices_per_facet; ++k)
-          {
-            std::int64_t* key = key_storage.get() + k * num_recv_facets;
-            for (std::size_t f = f0; f < f1; ++f)
-              key[f] = recv_buffer[f * buffer_shape1 + k];
-          }
+          for (std::size_t f = f0; f < f1; ++f)
+            for (std::int32_t k = 0; k < max_vertices_per_facet; ++k)
+              key_storage[k * num_recv_facets + f]
+                  = recv_buffer[f * buffer_shape1 + k];
         });
     const std::vector<std::int32_t> sort_order
         = dolfinx::sort_by_perm(keys, num_threads);
@@ -526,8 +506,8 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
                            [edge_offsets](std::int32_t f)
                            { return edge_offsets[f]; });
     std::vector<int> count(displs.size() - 1);
-    for (std::size_t i = 0; i < count.size(); ++i)
-      count[i] = displs[i + 1] - displs[i];
+    std::adjacent_difference(std::next(displs.begin()), displs.end(),
+                             count.begin());
     return {std::move(count), std::move(displs)};
   };
 
