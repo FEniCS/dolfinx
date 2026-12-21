@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/common/Timer.h>
+#include <dolfinx/common/local_range.h>
 #include <dolfinx/common/log.h>
 #include <dolfinx/common/sort.h>
 #include <dolfinx/common/threading.h>
@@ -577,26 +578,40 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
 /// @param[in] facet_cells Attached cell index for each facet instance.
 /// @param[in] max_facet_to_cell_links Number of attached cells at
 /// which a facet counts as matched, as for ::build_local_dual_graph.
+/// @param[in] cell_range_starts First cell of each cell sub-range
+/// (common::for_each_range) after the first, to group the edges by.
 /// @return Tuple of (vertices of each unmatched facet, flattened; cell
 /// attached to each unmatched facet; dual graph edges, one direction
-/// only).
+/// only, for each cell sub-range the edges with a cell in it).
 std::tuple<std::vector<std::int64_t>, std::vector<std::int32_t>,
-           std::vector<std::array<std::int32_t, 2>>>
+           std::vector<std::vector<std::array<std::int32_t, 2>>>>
 match_facets(std::span<const std::int32_t> perm, std::size_t p0, std::size_t p1,
              std::span<const std::span<std::int64_t>> facets,
              std::span<const std::int32_t> facet_cells,
-             std::optional<std::int32_t> max_facet_to_cell_links)
+             std::optional<std::int32_t> max_facet_to_cell_links,
+             std::span<const std::int32_t> cell_range_starts)
 {
+  // Cell sub-range of a cell
+  auto cell_range = [cell_range_starts](std::int32_t c) -> int
+  {
+    return std::ranges::distance(
+        cell_range_starts.begin(),
+        std::ranges::upper_bound(cell_range_starts, c));
+  };
+
   std::vector<std::int64_t> unmatched_facets;
   std::vector<std::int32_t> local_cells;
-  std::vector<std::array<std::int32_t, 2>> edges;
-  edges.reserve((p1 - p0) / 2); // One per two facets, typically
+  std::vector<std::vector<std::array<std::int32_t, 2>>> edges(
+      cell_range_starts.size() + 1);
+  for (std::vector<std::array<std::int32_t, 2>>& e : edges)
+    e.reserve((p1 - p0) / (2 * edges.size())); // One per two facets
 
   dolfinx::for_each_run(
       perm, p0, p1, [facets](std::int32_t a, std::int32_t b)
       { return dolfinx::rows_equal(facets, a, b); },
-      [perm, facets, facet_cells, max_facet_to_cell_links, &unmatched_facets,
-       &local_cells, &edges](std::size_t first, std::size_t last)
+      [perm, facets, facet_cells, max_facet_to_cell_links, &cell_range,
+       &unmatched_facets, &local_cells,
+       &edges](std::size_t first, std::size_t last)
       {
         // All facets in [first, last) are the same facet
         const std::size_t cell_count = last - first;
@@ -614,12 +629,20 @@ match_facets(std::span<const std::int32_t> perm, std::size_t p0, std::size_t p1,
         }
 
         // Add dual graph edges (one direction only, the other is added
-        // later). All combinations within [first, last) are added.
+        // later). All combinations within [first, last) are added, to
+        // the cell sub-ranges of both cells.
         for (std::size_t a = first; a < last; ++a)
         {
           std::int32_t cell_a = facet_cells[perm[a]];
+          int ra = cell_range(cell_a);
           for (std::size_t b = a + 1; b < last; ++b)
-            edges.push_back({cell_a, facet_cells[perm[b]]});
+          {
+            std::int32_t cell_b = facet_cells[perm[b]];
+            int rb = cell_range(cell_b);
+            edges[ra].push_back({cell_a, cell_b});
+            if (rb != ra)
+              edges[rb].push_back({cell_a, cell_b});
+          }
         }
       });
 
@@ -837,24 +860,32 @@ mesh::build_local_dual_graph(
   // Each thread matches the runs of equal facets that start in its own
   // range of `perm` and appends to its own buffers; concatenating
   // those in range order gives the same result as one serial pass.
+  // Edges are grouped by the cell sub-ranges of step 5.
+  const std::int32_t num_cells = cell_offsets.back();
+  const int num_cell_ranges = common::num_sub_ranges(num_cells, num_threads);
+  std::vector<std::int32_t> cell_range_starts(num_cell_ranges - 1);
+  for (int r = 1; r < num_cell_ranges; ++r)
+    cell_range_starts[r - 1]
+        = common::local_range(r, num_cells, num_cell_ranges)[0];
   const int num_facet_ranges = common::num_sub_ranges(perm.size(), num_threads);
   std::vector<std::vector<std::int64_t>> unmatched_facets_t(num_facet_ranges);
   std::vector<std::vector<std::int32_t>> local_cells_t(num_facet_ranges);
-  std::vector<std::vector<std::array<std::int32_t, 2>>> edges_t(
+  std::vector<std::vector<std::vector<std::array<std::int32_t, 2>>>> edges_t(
       num_facet_ranges);
-  common::for_each_range(perm.size(), num_threads,
-                         [&perm, &facets, facet_cells, max_facet_to_cell_links,
-                          &unmatched_facets_t, &local_cells_t,
-                          &edges_t](int i, std::size_t p0, std::size_t p1)
-                         {
-                           std::tie(unmatched_facets_t[i], local_cells_t[i],
-                                    edges_t[i])
-                               = match_facets(perm, p0, p1, facets, facet_cells,
-                                              max_facet_to_cell_links);
-                         });
+  common::for_each_range(
+      perm.size(), num_threads,
+      [&perm, &facets, facet_cells, max_facet_to_cell_links, &cell_range_starts,
+       &unmatched_facets_t, &local_cells_t,
+       &edges_t](int i, std::size_t p0, std::size_t p1)
+      {
+        std::tie(unmatched_facets_t[i], local_cells_t[i], edges_t[i])
+            = match_facets(perm, p0, p1, facets, facet_cells,
+                           max_facet_to_cell_links, cell_range_starts);
+      });
 
   facets_storage.reset();
   cell_storage.reset();
+  perm = std::vector<std::int32_t>();
 
   // Concatenate the unmatched facets. Edges are consumed per range
   // below, not joined.
@@ -873,55 +904,15 @@ mesh::build_local_dual_graph(
 
   common::Timer timer5("Compute local part of mesh dual graph: 5");
 
-  // Group the edges of each facet sub-range by the cell sub-ranges
-  // (common::for_each_range) of their cells. Each cell sub-range then
-  // reads its edges in facet sub-range order, so each row keeps the
-  // order of a serial pass. With one cell sub-range, the edges are read
-  // directly.
-  const std::int32_t num_cells = cell_offsets.back();
-  const int num_cell_ranges = common::num_sub_ranges(num_cells, num_threads);
-  std::vector<std::vector<std::vector<std::int32_t>>> cell_range_edges;
-  if (num_cell_ranges > 1)
+  // Each cell sub-range reads its edges in facet sub-range order, so
+  // each row keeps the order of a serial pass.
+  auto for_each_edge = [&edges_t](int r, auto&& f)
   {
-    cell_range_edges.resize(
-        edges_t.size(),
-        std::vector<std::vector<std::int32_t>>(num_cell_ranges));
-    common::for_each_range(
-        edges_t.size(), num_threads,
-        [&edges_t, &cell_range_edges, num_cell_ranges,
-         num_cells](std::size_t k0, std::size_t k1)
-        {
-          for (std::size_t k = k0; k < k1; ++k)
-          {
-            for (std::size_t e = 0; e < edges_t[k].size(); ++e)
-            {
-              auto [a, b] = edges_t[k][e];
-              int ra = dolfinx::MPI::index_owner(num_cell_ranges, a, num_cells);
-              int rb = dolfinx::MPI::index_owner(num_cell_ranges, b, num_cells);
-              cell_range_edges[k][ra].push_back(e);
-              if (rb != ra)
-                cell_range_edges[k][rb].push_back(e);
-            }
-          }
-        });
-  }
-
-  // Apply f(a, b) to the edges with a cell in cell sub-range r, in
-  // serial order
-  auto for_each_edge = [&edges_t, &cell_range_edges](int r, auto&& f)
-  {
-    for (std::size_t k = 0; k < edges_t.size(); ++k)
+    for (const std::vector<std::vector<std::array<std::int32_t, 2>>>& edges_k :
+         edges_t)
     {
-      if (cell_range_edges.empty())
-      {
-        for (auto [a, b] : edges_t[k])
-          f(a, b);
-      }
-      else
-      {
-        for (std::int32_t e : cell_range_edges[k][r])
-          f(edges_t[k][e][0], edges_t[k][e][1]);
-      }
+      for (auto [a, b] : edges_k[r])
+        f(a, b);
     }
   };
 
