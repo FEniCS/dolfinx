@@ -16,6 +16,7 @@
 #include <dolfinx/common/local_range.h>
 #include <dolfinx/common/log.h>
 #include <exception>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <ranges>
@@ -29,6 +30,15 @@ using namespace dolfinx;
 
 namespace
 {
+/// @brief Sort `v[start:]` by increasing node degree.
+void sort_by_degree(const graph::AdjacencyList<int>& graph, std::vector<int>& v,
+                    std::size_t start)
+{
+  std::ranges::sort(std::ranges::subrange(std::next(v.begin(), start), v.end()),
+                    [&graph](int a, int b)
+                    { return graph.num_links(a) < graph.num_links(b); });
+}
+//-----------------------------------------------------------------------------
 /// @brief Breadth-first level structure of the graph from `root`.
 ///
 /// Each level lists the unvisited neighbours of the previous level's
@@ -36,100 +46,83 @@ namespace
 /// node's newly discovered neighbours are sorted by increasing degree
 /// (Cuthill-McKee order).
 ///
-/// @return Nodes in level order, and level offsets.
-std::pair<std::vector<int>, std::vector<int>>
-level_structure(const graph::AdjacencyList<int>& graph, int root, bool cm)
-{
-  common::Timer t("Graph: create_level_structure");
-
-  auto cmp_degree = [&graph](int a, int b)
-  { return graph.num_links(a) < graph.num_links(b); };
-
-  // Note: int8 is often faster than bool
-  std::vector<std::int8_t> labelled(graph.num_nodes(), false);
-  labelled[root] = true;
-  std::vector<int> nodes = {root};
-  nodes.reserve(graph.num_nodes());
-  std::vector<int> level_offsets{0};
-  while (static_cast<int>(nodes.size()) > level_offsets.back())
-  {
-    const int l0 = level_offsets.back();
-    const int l1 = nodes.size();
-    level_offsets.push_back(l1);
-    for (int p = l0; p < l1; ++p)
-    {
-      const std::size_t start = nodes.size();
-      for (int w : graph.links(nodes[p]))
-      {
-        if (!labelled[w])
-        {
-          nodes.push_back(w);
-          labelled[w] = true;
-        }
-      }
-      if (cm)
-      {
-        std::ranges::sort(
-            std::ranges::subrange(std::next(nodes.begin(), start), nodes.end()),
-            cmp_degree);
-      }
-    }
-  }
-
-  return {std::move(nodes), std::move(level_offsets)};
-}
-//-----------------------------------------------------------------------------
-/// @brief Threaded ::level_structure, with the same result.
+/// Levels are built serially until one has 4096 nodes. With
+/// three or more threads, each later level is split into contiguous
+/// thread ranges. Each unvisited node linked from the current level is
+/// claimed by the lowest thread whose range links to it, which holds
+/// its first parent in level order. Each thread then collects its
+/// claimed nodes in its range's order, so joining the threads' nodes in
+/// thread order gives the serial order.
 ///
-/// Levels are built in turn, each split into contiguous thread ranges.
-/// Each unvisited node linked from the current level is claimed by the
-/// lowest thread whose range links to it, which holds its first parent
-/// in level order. Each thread then collects its claimed nodes in its
-/// range's order, so joining the threads' nodes in thread order gives
-/// the serial order.
+/// @return Nodes in level order, and level offsets.
 std::pair<std::vector<int>, std::vector<int>>
 level_structure(const graph::AdjacencyList<int>& graph, int root, bool cm,
                 int num_threads)
 {
-  // Node state: `visited`, `unclaimed`, or the claiming thread
+  common::Timer timer("Graph: create_level_structure");
+
+  // Node state: `visited`, `unclaimed`, or the claiming thread. One
+  // byte per node keeps the state in cache.
   using state_t = std::int8_t;
   constexpr state_t visited = -1;
   constexpr state_t unclaimed = std::numeric_limits<state_t>::max();
-  // The extra pass and atomic claims make the threaded version slower
-  // than the serial version below three threads
-  num_threads = std::min<int>(num_threads, unclaimed);
-  if (num_threads < 3)
-    return level_structure(graph, root, cm);
-
-  common::Timer timer("Graph: create_level_structure");
-
-  auto cmp_degree = [&graph](int a, int b)
-  { return graph.num_links(a) < graph.num_links(b); };
-
-  // A single byte per node keeps the state in cache, as in the serial
-  // version
   std::vector<state_t> state(graph.num_nodes(), unclaimed);
   state[root] = visited;
 
-  std::vector<int> nodes(graph.num_nodes());
+  // The extra pass and atomic claims make threads slower than the
+  // serial search below three threads or for small levels. Starting
+  // serially also avoids starting threads for small components.
+  num_threads = std::min<int>(num_threads, unclaimed);
+  const std::size_t min_level
+      = num_threads < 3 ? std::numeric_limits<std::size_t>::max() : 4096;
+
+  std::vector<int> nodes = {root};
+  nodes.reserve(graph.num_nodes());
   std::vector<int> level_offsets{0};
-  level_offsets.reserve(graph.num_nodes() + 1);
+  while (true)
+  {
+    const std::size_t l0 = level_offsets.back();
+    const std::size_t l1 = nodes.size();
+    if (l1 == l0 or l1 - l0 >= min_level)
+      break;
+
+    level_offsets.push_back(l1);
+    for (std::size_t p = l0; p < l1; ++p)
+    {
+      const std::size_t start = nodes.size();
+      for (int w : graph.links(nodes[p]))
+      {
+        if (state[w] != visited)
+        {
+          nodes.push_back(w);
+          state[w] = visited;
+        }
+      }
+      if (cm)
+        sort_by_degree(graph, nodes, start);
+    }
+  }
+
+  if (static_cast<int>(nodes.size()) == level_offsets.back())
+    return {std::move(nodes), std::move(level_offsets)};
+
+  // Build the remaining levels with threads, starting from the current
+  // level nodes[l0:]
+  int l0 = level_offsets.back(); // Position of the current level in `nodes`
 
   // Nodes of the current level, found by each thread, and their offsets
   // in the level
   std::vector<std::vector<int>> found(num_threads);
-  found.front() = {root};
-  std::vector<int> found_offsets(num_threads + 1, 1);
+  found.front().assign(std::next(nodes.begin(), l0), nodes.end());
+  std::vector<int> found_offsets(num_threads + 1, found.front().size());
   found_offsets.front() = 0;
+  nodes.resize(graph.num_nodes());
 
-  int l0 = 0; // Position of the current level in `nodes`
   bool done = false;
   std::atomic<bool> failed = false;
   std::vector<std::exception_ptr> errors(num_threads);
 
-  std::barrier sync0(num_threads,
-                     [&level_offsets, &l0, &found_offsets]() noexcept
-                     { level_offsets.push_back(l0 + found_offsets.back()); });
+  std::barrier<> sync0(num_threads);
   std::barrier sync1(num_threads,
                      [&l0, &found, &found_offsets, &done, &failed]() noexcept
                      {
@@ -140,8 +133,9 @@ level_structure(const graph::AdjacencyList<int>& graph, int root, bool cm,
                        done = found_offsets.back() == 0 or failed;
                      });
 
-  auto work = [&graph, &cmp_degree, &state, &nodes, &found, &found_offsets, &l0,
-               &done, &failed, &errors, &sync0, &sync1, cm, num_threads](int t)
+  auto work
+      = [&graph, &state, &nodes, &level_offsets, &found, &found_offsets, &l0,
+         &done, &failed, &errors, &sync0, &sync1, cm, num_threads](int t)
   {
     const state_t tid = t;
 
@@ -194,13 +188,19 @@ level_structure(const graph::AdjacencyList<int>& graph, int root, bool cm,
       {
         try
         {
+          // Not in a noexcept barrier completion, where std::bad_alloc
+          // would terminate
+          if (t == 0)
+            level_offsets.push_back(l0 + found_offsets.back());
+
           next.clear();
           for (std::size_t j = 0; j + 1 < candidate_offsets.size(); ++j)
           {
             const std::size_t start = next.size();
             for (int w :
-                 std::span(candidates.data() + candidate_offsets[j],
-                           candidates.data() + candidate_offsets[j + 1]))
+                 std::span(candidates)
+                     .subspan(candidate_offsets[j],
+                              candidate_offsets[j + 1] - candidate_offsets[j]))
             {
               // Only the claiming thread writes state[w]
               std::atomic_ref<state_t> s(state[w]);
@@ -211,11 +211,7 @@ level_structure(const graph::AdjacencyList<int>& graph, int root, bool cm,
               }
             }
             if (cm)
-            {
-              std::ranges::sort(std::ranges::subrange(
-                                    std::next(next.begin(), start), next.end()),
-                                cmp_degree);
-            }
+              sort_by_degree(graph, next, start);
           }
           std::swap(found[t], next);
         }
@@ -229,6 +225,8 @@ level_structure(const graph::AdjacencyList<int>& graph, int root, bool cm,
     }
   };
 
+  // Not common::for_each_range: a failed thread launch must drop the
+  // unstarted threads from the barriers, or the started ones deadlock
   {
     std::vector<std::jthread> threads;
     threads.reserve(num_threads - 1);
@@ -254,12 +252,9 @@ level_structure(const graph::AdjacencyList<int>& graph, int root, bool cm,
     work(0);
   } // Join threads
 
-  if (auto it = std::ranges::find_if(errors, [](const std::exception_ptr& e)
-                                     { return static_cast<bool>(e); });
-      it != errors.end())
-  {
-    std::rethrow_exception(*it);
-  }
+  for (const std::exception_ptr& e : errors)
+    if (e)
+      std::rethrow_exception(e);
 
   nodes.resize(l0);
   return {std::move(nodes), std::move(level_offsets)};
@@ -275,10 +270,6 @@ rcm_reorder_unlabelled(const graph::AdjacencyList<std::int32_t>& graph,
   common::Timer timer("Reverse Cuthill-McKee ordering");
 
   const std::int32_t n = graph.num_nodes();
-
-  // Degree comparison function
-  auto cmp_degree = [&graph](auto a, auto b)
-  { return graph.num_links(a) < graph.num_links(b); };
 
   // Pick an arbitrary vertex of minimal degree and call it v
   std::int32_t v = 0;
@@ -298,9 +289,11 @@ rcm_reorder_unlabelled(const graph::AdjacencyList<std::int32_t>& graph,
   auto [lv, lv_offsets] = level_structure(graph, v, false, num_threads);
   while (true)
   {
-    std::span<const int> lv_final(
-        std::next(lv.begin(), lv_offsets[lv_offsets.size() - 2]), lv.end());
-    int s = *std::ranges::min_element(lv_final, cmp_degree);
+    std::span<const int> lv_final
+        = std::span(lv).subspan(lv_offsets[lv_offsets.size() - 2]);
+    int s = *std::ranges::min_element(lv_final, std::ranges::less{},
+                                      [&graph](int a)
+                                      { return graph.num_links(a); });
     auto [ls, ls_offsets] = level_structure(graph, s, false, num_threads);
     if (ls_offsets.size() > lv_offsets.size())
     {
@@ -312,13 +305,9 @@ rcm_reorder_unlabelled(const graph::AdjacencyList<std::int32_t>& graph,
       break;
   }
 
-  // Cuthill-McKee numbering, breadth-first from the root: each time a
-  // vertex is processed, its not-yet-discovered neighbours are appended
-  // in increasing degree order. Note this sorts each vertex's own
-  // newly-discovered neighbours as they are found, not each BFS level
-  // as a whole group -- the latter is a common but lower-quality
-  // simplification, since it discards the parent/discovery order that
-  // the standard algorithm relies on.
+  // Cuthill-McKee numbering. Sorting each vertex's new neighbours, not
+  // each level as a whole, keeps the discovery order the algorithm
+  // relies on.
   std::vector<int> rv = level_structure(graph, v, true, num_threads).first;
 
   // Reverse the numbering -- the "reverse" in Reverse Cuthill-McKee --
@@ -332,14 +321,8 @@ rcm_reorder_unlabelled(const graph::AdjacencyList<std::int32_t>& graph,
 
 //-----------------------------------------------------------------------------
 std::vector<std::int32_t>
-graph::reorder_rcm(const graph::AdjacencyList<std::int32_t>& graph)
-{
-  return graph::reorder_rcm_threaded(graph, 1);
-}
-//-----------------------------------------------------------------------------
-std::vector<std::int32_t>
-graph::reorder_rcm_threaded(const graph::AdjacencyList<std::int32_t>& graph,
-                            int num_threads)
+graph::reorder_rcm(const graph::AdjacencyList<std::int32_t>& graph,
+                   int num_threads)
 {
   if (num_threads < 1)
     throw std::invalid_argument("num_threads must be >= 1.");

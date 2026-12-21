@@ -72,6 +72,7 @@
 #include <dolfinx.h>
 #include <dolfinx/common/types.h>
 #include <dolfinx/fem/Constant.h>
+#include <iostream>
 #include <memory>
 #include <petscsystypes.h>
 
