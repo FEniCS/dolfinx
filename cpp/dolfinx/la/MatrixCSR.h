@@ -677,8 +677,8 @@ private:
       impl::insert_csr(_data, _cols, _row_ptr, rows, bs0, cols, bs1, x, op);
     else if (_bs[0] == 1 and _bs[1] == 1)
     {
-      impl::insert_blocked_csr(_data, _cols, _row_ptr, rows, bs0, cols, bs1, x,
-                               op);
+      impl::insert_scalar_csr(_data, _cols, _row_ptr, rows, bs0, cols, bs1, x,
+                              op);
     }
     else
     {

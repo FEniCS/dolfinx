@@ -71,7 +71,8 @@ std::size_t csr_position(const auto& cols, std::size_t begin, std::size_t end,
   return it - c;
 }
 
-/// @brief Incorporate data into a CSR matrix.
+/// @brief Insert data into a CSR matrix whose block size equals the
+/// data block size.
 ///
 /// @tparam OP The operation (usually "set" or "add").
 /// @param[out] data CSR matrix data.
@@ -139,11 +140,12 @@ void insert_csr(U&& data, const V& cols, const W& row_ptr, const Y& xrows,
   }
 }
 
-/// @brief Incorporate blocked data with given block sizes into a
-/// non-blocked MatrixCSR.
+/// @brief Insert data with any block size into a CSR matrix with
+/// scalar entries (block size 1).
 ///
-/// @note Matrix block size (bs=1). Matrix sparsity must be correct to
-/// accept the data.
+/// @note Matrix sparsity must be correct to accept the data. Release
+/// builds check only the first column of each data block against the
+/// sparsity.
 /// @note See ::insert_csr for data layout.
 ///
 /// @tparam OP The operation (usually "set" or "add").
@@ -159,9 +161,9 @@ void insert_csr(U&& data, const V& cols, const W& row_ptr, const Y& xrows,
 /// @param[in] op The operation (set or add).
 template <typename OP, typename U, typename V, typename W, typename X,
           typename Y>
-void insert_blocked_csr(U&& data, const V& cols, const W& row_ptr,
-                        const Y& xrows, BlockSize auto bs0, const Y& xcols,
-                        BlockSize auto bs1, const X& x, OP op)
+void insert_scalar_csr(U&& data, const V& cols, const W& row_ptr,
+                       const Y& xrows, BlockSize auto bs0, const Y& xcols,
+                       BlockSize auto bs1, const X& x, OP op)
 {
   const std::size_t nc = xcols.size();
   assert(x.size() == xrows.size() * xcols.size() * bs0 * bs1);
@@ -204,7 +206,7 @@ void insert_blocked_csr(U&& data, const V& cols, const W& row_ptr,
   }
 }
 
-/// @brief Incorporate data into a blocked matrix whose block size
+/// @brief Insert data into a blocked CSR matrix whose block size
 /// differs from the data block size.
 ///
 /// Search once per matrix block row and data block column, then walk

@@ -407,7 +407,7 @@ def test_bad_entry(dtype) -> None:
     sp = create_test_sparsity(6, 1)
     mat1 = matrix_csr(sp, dtype=dtype)
 
-    # Set block in bs=1 matrix (tests insert_blocked_csr)
+    # Set block in bs=1 matrix (tests insert_scalar_csr)
     with pytest.raises(IndexError):
         mat1.set(np.array([0]), 2, np.array([0]), 2, np.array([1.0, 2.0, 3.0, 4.0], dtype=dtype))
 
