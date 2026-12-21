@@ -287,9 +287,7 @@ namespace impl
 /// cells per celltype.
 /// @param[in] local_dual_graph Previously built graph and unmatched facets
 /// for a single cell type with unchanged owned cell order, if available.
-/// @param[in] num_threads Number of threads to use when building the
-/// local dual graph and, if `reorder_fn` is empty, computing the
-/// reverse Cuthill-McKee reordering. Must be >= 1.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
 /// @return Boundary vertices (for all cell types).
 std::vector<std::int64_t>
 reorder_cells(const graph::Reorder& reorder_fn,
@@ -1231,9 +1229,7 @@ compute_cell_centroids(MPI_Comm comm,
 /// graph if `partitioner` holds a graph::partition_fn or a
 /// graph::hybrid_partition_fn; has no effect if it holds a
 /// graph::geom_partition_fn, which never needs the dual graph.
-/// @param[in] num_threads Number of threads to use when building the
-/// mesh dual graph. Must be >= 1. Used only if `partitioner` holds a
-/// graph::partition_fn or a graph::hybrid_partition_fn.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
 /// @param[in] commg Communicator that `x` is distributed on. Used only
 /// if `partitioner` holds a graph::geom_partition_fn or a
 /// graph::hybrid_partition_fn.
