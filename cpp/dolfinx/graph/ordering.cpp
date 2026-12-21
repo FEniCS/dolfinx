@@ -126,9 +126,7 @@ level_structure(const graph::AdjacencyList<int>& graph, int root, bool cm,
   std::atomic<bool> failed = false;
   std::vector<std::exception_ptr> errors(num_threads);
 
-  std::barrier sync0(num_threads,
-                     [&level_offsets, &l0, &found_offsets]() noexcept
-                     { level_offsets.push_back(l0 + found_offsets.back()); });
+  std::barrier<> sync0(num_threads);
   std::barrier sync1(num_threads,
                      [&l0, &found, &found_offsets, &done, &failed]() noexcept
                      {
@@ -139,8 +137,9 @@ level_structure(const graph::AdjacencyList<int>& graph, int root, bool cm,
                        done = found_offsets.back() == 0 or failed;
                      });
 
-  auto work = [&graph, &state, &nodes, &found, &found_offsets, &l0, &done,
-               &failed, &errors, &sync0, &sync1, cm, num_threads](int t)
+  auto work
+      = [&graph, &state, &nodes, &level_offsets, &found, &found_offsets, &l0,
+         &done, &failed, &errors, &sync0, &sync1, cm, num_threads](int t)
   {
     const state_t tid = t;
 
@@ -193,6 +192,11 @@ level_structure(const graph::AdjacencyList<int>& graph, int root, bool cm,
       {
         try
         {
+          // Not in a noexcept barrier completion, where std::bad_alloc
+          // would terminate
+          if (t == 0)
+            level_offsets.push_back(l0 + found_offsets.back());
+
           next.clear();
           for (std::size_t j = 0; j + 1 < candidate_offsets.size(); ++j)
           {
