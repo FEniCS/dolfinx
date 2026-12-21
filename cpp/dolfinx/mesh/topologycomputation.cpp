@@ -1156,7 +1156,9 @@ compute_from_transpose(const graph::AdjacencyList<std::int32_t>& c_d1_d0,
 /// Compute the d0 -> d1 connectivity, where d0 > d1
 ///
 /// Edges are grouped by their lower vertex, so finding an edge of a
-/// facet scans the few edges that share its lower vertex.
+/// facet scans the few edges that share its lower vertex. Large groups
+/// are sorted and binary searched, so a high-valence vertex is not
+/// scanned once per incident facet.
 ///
 /// @param[in] c_d0_0 The d0 -> 0 (entity (d0) to vertex) connectivity
 /// @param[in] c_d1_0 The d1 -> 0 (entity (d1) to vertex) connectivity
@@ -1216,6 +1218,19 @@ compute_from_map(const graph::AdjacencyList<std::int32_t>& c_d0_0,
         }
       });
 
+  // Groups larger than this are sorted by upper vertex and binary
+  // searched
+  constexpr std::size_t max_scan = 16;
+  auto group = [&offsets, &edges](std::int32_t v)
+  { return edges.subspan(offsets[v], offsets[v + 1] - offsets[v]); };
+  common::for_each_range(num_vertices, num_threads,
+                         [&group](std::int32_t v0, std::int32_t v1)
+                         {
+                           for (std::int32_t v = v0; v < v1; ++v)
+                             if (group(v).size() > max_scan)
+                               std::ranges::sort(group(v));
+                         });
+
   // Number of edges for a tri/quad is the same as number of vertices so
   // AdjacencyList will have same offset pattern
   std::vector<std::int32_t> connections(c_d0_0.array().size());
@@ -1225,9 +1240,11 @@ compute_from_map(const graph::AdjacencyList<std::int32_t>& c_d0_0,
       = get_entity_vertices(mesh::CellType::quadrilateral, 1);
   common::for_each_range(
       c_d0_0.num_nodes(), num_threads,
-      [&c_d0_0, &tri_vertices_ref, &quad_vertices_ref, &offsets, &edges,
+      [&c_d0_0, &tri_vertices_ref, &quad_vertices_ref, &group,
        &connections](std::int32_t f0, std::int32_t f1)
       {
+        auto upper = [](const std::array<std::int32_t, 2>& e) -> std::int32_t
+        { return e[0]; };
         for (std::int32_t f = f0; f < f1; ++f)
         {
           std::span<const std::int32_t> fv = c_d0_0.links(f);
@@ -1238,12 +1255,11 @@ compute_from_map(const graph::AdjacencyList<std::int32_t>& c_d0_0,
           {
             std::span<const int> v = vref.links(i);
             const auto [v0, v1] = std::minmax(fv[v[0]], fv[v[1]]);
-            auto it = std::ranges::find_if(
-                std::next(edges.begin(), offsets[v0]),
-                std::next(edges.begin(), offsets[v0 + 1]),
-                [v1](const std::array<std::int32_t, 2>& e)
-                { return e[0] == v1; });
-            assert(it != std::next(edges.begin(), offsets[v0 + 1]));
+            std::span<const std::array<std::int32_t, 2>> g = group(v0);
+            auto it = g.size() > max_scan
+                          ? std::ranges::lower_bound(g, v1, {}, upper)
+                          : std::ranges::find(g, v1, upper);
+            assert(it != g.end() and (*it)[0] == v1);
             connections[offset + i] = (*it)[1];
           }
         }
