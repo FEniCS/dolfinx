@@ -49,13 +49,15 @@ See [#4757](https://github.com/FEniCS/dolfinx/issues/4757).
 
 ### Matrix insertion callbacks
 
-C++ matrix assemblers and discrete operators pass the row and column data block
-sizes to callbacks that take `(rows, cols, values, bs0, bs1)`. Three-argument
-callbacks still work. The callbacks returned by `MatrixCSR::mat_add_values()`
-and `MatrixCSR::mat_set_values()` take the block sizes as arguments; the
-overloads taking block sizes have been removed. Code that calls the
-`fem::impl` assembly kernels directly must pass a five-argument callback, e.g.
-by wrapping it with `la::with_block_sizes`.
+C++ matrix insertion callbacks (`la::MatSet`) take the row and column data block
+sizes as arguments, `(rows, cols, values, bs0, bs1)`. Assemblers, discrete
+operators and `set_diagonal` pass them. Three-argument callbacks are no longer
+supported. The callbacks returned by `MatrixCSR::mat_add_values()`,
+`MatrixCSR::mat_set_values()` and `la::petsc::Matrix::set_fn`, `set_block_fn`
+and `set_block_expand_fn` take the block sizes, and the overloads that took them
+when creating the callback have been removed. `set_block_expand_fn` no longer
+takes block sizes. `la::MatSetBlocked` and `la::with_block_sizes` have been
+removed.
 See [#4801](https://github.com/FEniCS/dolfinx/issues/4801).
 
 ## v0.12.0

@@ -593,7 +593,7 @@ void assemble_matrix(
   std::shared_ptr<const mesh::Mesh<U>> mesh = a.mesh();
   assert(mesh);
   std::span x = mesh->geometry().x();
-  impl::assemble_matrix<false>(la::with_block_sizes(mat_add), a,
+  impl::assemble_matrix<false>(mat_add, a,
                                mdspanx3_t(x.data(), x.size() / 3, 3), constants,
                                coefficients, dof_marker0, dof_marker1);
 }

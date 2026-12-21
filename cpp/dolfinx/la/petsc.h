@@ -10,6 +10,7 @@
 #ifdef HAS_PETSC
 
 #include "Vector.h"
+#include "matrix_csr_impl.h"
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -275,6 +276,10 @@ public:
   /// @brief Return a function with an interface for adding or inserting
   /// values into the matrix A (calls MatSetValuesLocal).
   ///
+  /// The function satisfies la::MatSet. Its indices are scalar
+  /// (unblocked) indices and the data block sizes are ignored, so use it
+  /// only for data block size 1.
+  ///
   /// @param[in] A The matrix to set values in
   /// @param[in] mode The PETSc insert mode (ADD_VALUES, INSERT_VALUES, ...)
   static auto set_fn(Mat A, InsertMode mode)
@@ -282,7 +287,8 @@ public:
     return [A, mode, cache = std::vector<PetscInt>()](
                const common::LocalIndexRange auto& rows,
                const common::LocalIndexRange auto& cols,
-               std::span<const PetscScalar> vals) mutable -> int
+               std::span<const PetscScalar> vals, la::impl::BlockSizeArg auto,
+               la::impl::BlockSizeArg auto) mutable -> int
     {
       PetscErrorCode ierr;
 #ifdef PETSC_USE_64BIT_INDICES
@@ -311,6 +317,10 @@ public:
   /// @brief Return a function with an interface for adding or
   /// inserting values into the matrix A using blocked indices (calls
   /// MatSetValuesBlockedLocal).
+  ///
+  /// The function satisfies la::MatSet. The data block sizes are
+  /// ignored: PETSc uses the block size of `A`.
+  ///
   /// @param[in] A The matrix to set values in
   /// @param[in] mode The PETSc insert mode (ADD_VALUES, INSERT_VALUES, ...)
   static auto set_block_fn(Mat A, InsertMode mode)
@@ -318,7 +328,8 @@ public:
     return [A, mode, cache = std::vector<PetscInt>()](
                const common::LocalIndexRange auto& rows,
                const common::LocalIndexRange auto& cols,
-               std::span<const PetscScalar> vals) mutable -> int
+               std::span<const PetscScalar> vals, la::impl::BlockSizeArg auto,
+               la::impl::BlockSizeArg auto) mutable -> int
     {
       PetscErrorCode ierr;
 #ifdef PETSC_USE_64BIT_INDICES
@@ -348,19 +359,20 @@ public:
   /// blocked values to the matrix A using non-blocked insertion (calls
   /// MatSetValuesLocal).
   ///
-  /// Internally it expands the blocked indices into non-blocked arrays.
+  /// The function satisfies la::MatSet. It expands the blocked indices
+  /// into non-blocked arrays using the data block sizes.
   ///
   /// @param[in] A The matrix to set values in
-  /// @param[in] bs0 Block size for the matrix rows
-  /// @param[in] bs1 Block size for the matrix columns
   /// @param[in] mode The PETSc insert mode (ADD_VALUES, INSERT_VALUES, ...)
-  static auto set_block_expand_fn(Mat A, int bs0, int bs1, InsertMode mode)
+  static auto set_block_expand_fn(Mat A, InsertMode mode)
   {
-    return [A, bs0, bs1, mode, cache0 = std::vector<PetscInt>(),
-            cache1 = std::vector<PetscInt>()](
-               const common::LocalIndexRange auto& rows,
-               const common::LocalIndexRange auto& cols,
-               std::span<const PetscScalar> vals) mutable -> int
+    return
+        [A, mode, cache0 = std::vector<PetscInt>(),
+         cache1 = std::vector<PetscInt>()](
+            const common::LocalIndexRange auto& rows,
+            const common::LocalIndexRange auto& cols,
+            std::span<const PetscScalar> vals, la::impl::BlockSizeArg auto bs0,
+            la::impl::BlockSizeArg auto bs1) mutable -> int
     {
       PetscErrorCode ierr;
       const std::int32_t* _rows = std::ranges::data(rows);

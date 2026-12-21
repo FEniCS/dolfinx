@@ -75,8 +75,7 @@ void insert_entity_blocks(
     std::span<const T> A, std::size_t ncols,
     std::span<const std::int32_t> cell_rows,
     std::span<const std::int32_t> cell_cols, std::span<std::int32_t> rows,
-    std::span<std::int32_t> cols, std::span<T> Ae,
-    la::MatSetBlocked<T> auto&& mat_set)
+    std::span<std::int32_t> cols, std::span<T> Ae, la::MatSet<T> auto&& mat_set)
 {
   for (const auto& [rdofs, cdofs] : blocks)
   {
@@ -271,7 +270,6 @@ void discrete_curl(const FunctionSpace<T>& V0, const FunctionSpace<T>& V1,
           dofmap1->element_dof_layout(), dofmap0->element_dof_layout());
   std::vector<U> Ab_e(Ab.size());
   std::vector<std::int32_t> rows(space_dim1), cols(space_dim0);
-  auto mat_set_bs = la::with_block_sizes(mat_set);
 
   // Iterate over mesh and interpolate on each cell
   assert(mesh->topology()->index_map(gdim));
@@ -339,7 +337,7 @@ void discrete_curl(const FunctionSpace<T>& V0, const FunctionSpace<T>& V1,
 
     impl::insert_entity_blocks<U>(blocks, Ab, space_dim0, dofmap1->cell_dofs(c),
                                   dofmap0->cell_dofs(c), rows, cols, Ab_e,
-                                  mat_set_bs);
+                                  mat_set);
   }
 }
 
@@ -453,7 +451,6 @@ void discrete_gradient(mesh::Topology& topology,
   std::int32_t num_cells = cell_map->size_local();
   std::vector<T> Ae(Ab.size()), Ab_e(Ab.size());
   std::vector<std::int32_t> rows(e1.space_dimension()), cols(ndofs0);
-  auto mat_set_bs = la::with_block_sizes(mat_set);
   for (std::int32_t c = 0; c < num_cells; ++c)
   {
     std::ranges::copy(Ab, Ae.begin());
@@ -461,7 +458,7 @@ void discrete_gradient(mesh::Topology& topology,
       apply_inverse_dof_transform(Ae, cell_info, c, ndofs0);
     impl::insert_entity_blocks<T>(blocks, Ae, ndofs0, dofmap1.cell_dofs(c),
                                   dofmap0.cell_dofs(c), rows, cols, Ab_e,
-                                  mat_set_bs);
+                                  mat_set);
   }
 }
 
@@ -510,7 +507,7 @@ void dispatch_bs_pairs(int bs0, int bs1, F&& f)
 template <dolfinx::scalar T, std::floating_point U>
 void interpolation_matrix(const FunctionSpace<U>& V0,
                           const FunctionSpace<U>& V1,
-                          la::MatSetBlocked<T> auto&& mat_add, auto row_bs,
+                          la::MatSet<T> auto&& mat_add, auto row_bs,
                           auto col_bs)
 {
   // Get mesh
@@ -856,22 +853,15 @@ void interpolation_matrix(const FunctionSpace<U>& V0,
 /// `V1` and `V0` dofmaps, respectively.
 template <dolfinx::scalar T, std::floating_point U>
 void interpolation_matrix(const FunctionSpace<U>& V0,
-                          const FunctionSpace<U>& V1, auto&& mat_add)
+                          const FunctionSpace<U>& V1,
+                          la::MatSet<T> auto&& mat_add)
 {
   assert(V0.dofmap());
   assert(V1.dofmap());
-  auto mat_add_bs = la::with_block_sizes(mat_add);
-  const int row_bs = V1.dofmap()->bs();
-  const int col_bs = V0.dofmap()->bs();
-  // Specialise block sizes only for callbacks that use them
-  if constexpr (la::MatSetBlocked<std::remove_cvref_t<decltype(mat_add)>, T>)
-  {
-    impl::dispatch_bs_pairs(
-        row_bs, col_bs, [&V0, &V1, &mat_add_bs](auto bs0, auto bs1)
-        { impl::interpolation_matrix<T>(V0, V1, mat_add_bs, bs0, bs1); });
-  }
-  else
-    impl::interpolation_matrix<T>(V0, V1, mat_add_bs, row_bs, col_bs);
+  impl::dispatch_bs_pairs(
+      V1.dofmap()->bs(), V0.dofmap()->bs(),
+      [&V0, &V1, &mat_add](auto bs0, auto bs1)
+      { impl::interpolation_matrix<T>(V0, V1, mat_add, bs0, bs1); });
 }
 
 } // namespace dolfinx::fem

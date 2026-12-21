@@ -366,7 +366,7 @@ void declare_assembly_functions(nanobind::module_& m)
       {
         auto f = [&fin](const dolfinx::common::LocalIndexRange auto& rows,
                         const dolfinx::common::LocalIndexRange auto& cols,
-                        std::span<const T> data)
+                        std::span<const T> data, int bs0, int bs1)
         {
           const std::size_t num_rows = std::ranges::size(rows);
           const std::size_t num_cols = std::ranges::size(cols);
@@ -376,7 +376,7 @@ void declare_assembly_functions(nanobind::module_& m)
               nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig,
                           nb::numpy>(std::ranges::data(cols), {num_cols}),
               nb::ndarray<const T, nb::ndim<2>, nb::c_contig, nb::numpy>(
-                  data.data(), {num_rows, num_cols}));
+                  data.data(), {num_rows * bs0, num_cols * bs1}));
         };
         dolfinx::fem::assemble_matrix(
             f, a, std::span(constants.data(), constants.size()),
