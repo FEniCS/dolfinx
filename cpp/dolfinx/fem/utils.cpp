@@ -38,7 +38,8 @@ fem::DofMap fem::create_dofmap(
     const std::function<void(std::span<std::int32_t>, std::uint32_t)>&
         permute_inv,
     const std::function<std::vector<int>(
-        const graph::AdjacencyList<std::int32_t>&)>& reorder_fn)
+        const graph::AdjacencyList<std::int32_t>&)>& reorder_fn,
+    int num_threads)
 {
   // Create required mesh entities
   const int D = topology.dim();
@@ -53,11 +54,11 @@ fem::DofMap fem::create_dofmap(
 
     logger().debug("Counting entity dofs, dim={}: {}", dim, dim_sum);
     if (dim_sum > 0)
-      topology.create_entities(dim);
+      topology.create_entities(dim, num_threads);
   }
 
   auto [_index_map, bs, dofmaps]
-      = build_dofmap_data(comm, topology, {layout}, reorder_fn);
+      = build_dofmap_data(comm, topology, {layout}, reorder_fn, num_threads);
   auto index_map = std::make_shared<common::IndexMap>(std::move(_index_map));
 
   // If the element's DOF transformations are permutations, permute the
@@ -65,7 +66,7 @@ fem::DofMap fem::create_dofmap(
   if (permute_inv)
   {
     const int num_cells = topology.connectivity(D, 0)->num_nodes();
-    topology.create_cell_permutations();
+    topology.create_cell_permutations(num_threads);
     const std::vector<std::uint32_t>& cell_info
         = topology.get_cell_permutation_info();
     int dim = layout.num_dofs();
@@ -85,7 +86,8 @@ std::vector<fem::DofMap> fem::create_dofmaps(
     const std::function<void(std::span<std::int32_t>, std::uint32_t)>&
         permute_inv,
     const std::function<std::vector<int>(
-        const graph::AdjacencyList<std::int32_t>&)>& reorder_fn)
+        const graph::AdjacencyList<std::int32_t>&)>& reorder_fn,
+    int num_threads)
 {
   std::int32_t D = topology.dim();
   assert(layouts.size() == topology.entity_types(D).size());
@@ -103,12 +105,12 @@ std::vector<fem::DofMap> fem::create_dofmaps(
 
       logger().debug("Counting entity dofs, dim={}: {}", dim, dim_sum);
       if (dim_sum > 0)
-        topology.create_entities(dim);
+        topology.create_entities(dim, num_threads);
     }
   }
 
   auto [_index_map, bs, dofmaps]
-      = build_dofmap_data(comm, topology, layouts, reorder_fn);
+      = build_dofmap_data(comm, topology, layouts, reorder_fn, num_threads);
   auto index_map = std::make_shared<common::IndexMap>(std::move(_index_map));
 
   // If the element's DOF transformations are permutations, permute the
@@ -121,7 +123,7 @@ std::vector<fem::DofMap> fem::create_dofmaps(
           "DOF transformations not yet supported in mixed topology.");
     }
     std::int32_t num_cells = topology.connectivity(D, 0)->num_nodes();
-    topology.create_cell_permutations();
+    topology.create_cell_permutations(num_threads);
     const std::vector<std::uint32_t>& cell_info
         = topology.get_cell_permutation_info();
     std::int32_t dim = layouts.front().num_dofs();

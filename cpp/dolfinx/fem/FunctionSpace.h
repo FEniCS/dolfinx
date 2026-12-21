@@ -187,9 +187,10 @@ public:
 
   /// Collapse a subspace and return a new function space and a map from
   /// new to old dofs
+  /// @param[in] num_threads Number of threads. Must be >= 1.
   /// @return The new function space and a map from new to old dofs
   std::pair<FunctionSpace, std::vector<std::vector<std::int32_t>>>
-  collapse() const
+  collapse(int num_threads = 1) const
   {
     logger().debug("FunctionSpace::collapse");
     if (_component.empty())
@@ -202,8 +203,8 @@ public:
     {
       assert(d);
       logger().debug("Call DofMap::collapse");
-      auto [_collapsed_dofmap, _collapsed_dofs]
-          = d->collapse(_mesh->comm(), *_mesh->topology());
+      auto [_collapsed_dofmap, _collapsed_dofs] = d->collapse(
+          _mesh->comm(), *_mesh->topology(), nullptr, num_threads);
       logger().debug("Got collapsed dofmap");
       collapsed_dofmaps.push_back(
           std::make_shared<DofMap>(std::move(_collapsed_dofmap)));

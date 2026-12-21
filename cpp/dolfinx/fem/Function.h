@@ -117,11 +117,12 @@ public:
 
   /// @brief Collapse a subfunction (view into a Function) to a
   /// stand-alone Function.
+  /// @param[in] num_threads Number of threads. Must be >= 1.
   /// @return New collapsed Function.
-  Function collapse() const
+  Function collapse(int num_threads = 1) const
   {
     // Create new collapsed FunctionSpace
-    auto [V, map] = _function_space->collapse();
+    auto [V, map] = _function_space->collapse(num_threads);
 
     // Create new vector
     auto x = std::make_shared<la::Vector<value_type>>(
