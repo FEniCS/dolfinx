@@ -9,7 +9,6 @@
 #include "cell_types.h"
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cassert>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
@@ -1181,25 +1180,17 @@ compute_from_map(const graph::AdjacencyList<std::int32_t>& c_d0_0,
     return std::minmax(v[0], v[1]);
   };
 
-  // Add to a counter and return its new value, atomic if threaded
-  auto add = [num_threads](std::int32_t& c, std::int32_t a) -> std::int32_t
-  {
-    return num_threads == 1 ? c += a
-                            : std::atomic_ref<std::int32_t>(c).fetch_add(
-                                  a, std::memory_order_relaxed)
-                                  + a;
-  };
-
   // (upper vertex, edge) of each edge, grouped by lower vertex. Each
   // group is filled from its end, which turns the end offsets into start
   // offsets. The order within a group is arbitrary.
   std::vector<std::int32_t> offsets(num_vertices + 1, 0);
   common::for_each_range(
       num_edges, num_threads,
-      [&edge_vertices, &add, &offsets](std::int32_t e0, std::int32_t e1)
+      [&edge_vertices, num_threads, &offsets](std::int32_t e0, std::int32_t e1)
       {
         for (std::int32_t e = e0; e < e1; ++e)
-          add(offsets[edge_vertices(e).first], 1);
+          common::fetch_add(offsets[edge_vertices(e).first], 1,
+                            num_threads > 1);
       });
   std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
 
@@ -1209,12 +1200,14 @@ compute_from_map(const graph::AdjacencyList<std::int32_t>& c_d0_0,
   std::span<std::array<std::int32_t, 2>> edges(edge_buffer.get(), num_edges);
   common::for_each_range(
       num_edges, num_threads,
-      [&edge_vertices, &add, &offsets, &edges](std::int32_t e0, std::int32_t e1)
+      [&edge_vertices, num_threads, &offsets, &edges](std::int32_t e0,
+                                                      std::int32_t e1)
       {
         for (std::int32_t e = e0; e < e1; ++e)
         {
           const auto [v0, v1] = edge_vertices(e);
-          edges[add(offsets[v0], -1)] = {v1, e};
+          edges[common::fetch_add(offsets[v0], -1, num_threads > 1) - 1]
+              = {v1, e};
         }
       });
 
