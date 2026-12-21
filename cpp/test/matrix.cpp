@@ -725,18 +725,18 @@ TEST_CASE("Insert mismatched CSR data blocks", "[la_matrix]")
   using Three = std::integral_constant<int, 3>;
   constexpr std::array<std::int32_t, 1> rows{1}, col0{0}, col1{1};
   constexpr std::array<double, 3> values{1, 2, 3};
-  A.mat_add_values(One{}, Three{})(rows, col0, values);
+  A.mat_add_values()(rows, col0, values, One{}, Three{});
   constexpr std::array<double, 12> expected{0, 0, 0, 1, 2, 3, 0, 0, 0, 0, 0, 0};
   CHECK(std::ranges::equal(A.values(), expected));
 
   // Data block 1 starts at scalar column 2 and spans both matrix blocks.
   constexpr std::array<double, 2> crossing{4, 5};
   constexpr std::array<double, 12> added{0, 0, 0, 1, 2, 7, 0, 0, 0, 5, 0, 0};
-  A.mat_add_values(1, 2)(rows, col1, crossing);
+  A.mat_add_values()(rows, col1, crossing, 1, 2);
   CHECK(std::ranges::equal(A.values(), added));
 
   constexpr std::array<double, 12> assigned{0, 0, 0, 1, 2, 4, 0, 0, 0, 5, 0, 0};
-  A.mat_set_values(One{}, Two{})(rows, col1, crossing);
+  A.mat_set_values()(rows, col1, crossing, One{}, Two{});
   CHECK(std::ranges::equal(A.values(), assigned));
 
   constexpr std::array<double, 2> increments{3, 0};
@@ -750,12 +750,12 @@ TEST_CASE("Insert mismatched CSR data blocks", "[la_matrix]")
   constexpr std::array<double, 4> square{1, 2, 3, 4};
   constexpr std::array<double, 12> square_expected{1, 2, 0, 3, 4, 0,
                                                    0, 0, 0, 0, 0, 0};
-  A.mat_add_values(2)(row_blocks, col0, square);
+  A.mat_add_values()(row_blocks, col0, square, 2, 2);
   CHECK(std::ranges::equal(A.values(), square_expected));
 
-  A.mat_set_values(2)(row_blocks, col0, square);
+  A.mat_set_values()(row_blocks, col0, square, 2, 2);
   CHECK(std::ranges::equal(A.values(), square_expected));
-  A.mat_set_values(Two{})(row_blocks, col0, square);
+  A.mat_set_values()(row_blocks, col0, square, Two{}, Two{});
   CHECK(std::ranges::equal(A.values(), square_expected));
 
   A.mat_set_values()(rows, col1, crossing, One{}, 2);
@@ -764,7 +764,6 @@ TEST_CASE("Insert mismatched CSR data blocks", "[la_matrix]")
                                                      0, 0, 0, 5, 0, 0};
   CHECK(std::ranges::equal(A.values(), callback_expected));
 
-  CHECK_THROWS_AS(A.mat_add_values(1, 0), std::invalid_argument);
 #ifndef NDEBUG
   // Direct insertion checks block sizes in Debug builds only
   CHECK_THROWS_AS(A.add(increments, rows, col1, 0, 2), std::invalid_argument);

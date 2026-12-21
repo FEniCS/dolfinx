@@ -51,9 +51,9 @@ See [#4757](https://github.com/FEniCS/dolfinx/issues/4757).
 
 C++ matrix assemblers and discrete operators pass the row and column data block
 sizes to callbacks that take `(rows, cols, values, bs0, bs1)`. Three-argument
-callbacks still work. Use `MatrixCSR::mat_add_values()` or
-`MatrixCSR::mat_set_values()` to let the assembler supply the layout. A direct
-three-argument call to these callbacks inserts scalar data. Code that calls the
+callbacks still work. The callbacks returned by `MatrixCSR::mat_add_values()`
+and `MatrixCSR::mat_set_values()` take the block sizes as arguments; the
+overloads taking block sizes have been removed. Code that calls the
 `fem::impl` assembly kernels directly must pass a five-argument callback, e.g.
 by wrapping it with `la::with_block_sizes`.
 See [#4801](https://github.com/FEniCS/dolfinx/issues/4801).

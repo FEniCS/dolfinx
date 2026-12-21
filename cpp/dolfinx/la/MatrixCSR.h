@@ -105,63 +105,41 @@ public:
   using rowptr_container_type = RowPtrContainer;
 
   /// @brief Create a callback for setting data blocks.
-  /// @return Callback taking `(rows, cols, x, bs0, bs1)` and returning 0.
-  /// The block sizes have the same meaning as in
-  /// `set(x, rows, cols, bs0, bs1)`. A three-argument call inserts scalars.
-  auto mat_set_values() { return MatInsertValues<false>{this}; }
-
-  /// @brief Create a callback for setting square data blocks.
-  /// @param[in] bs Positive data block size. Pass an `int` or a
-  /// `std::integral_constant<int, N>`.
-  /// @return Callback for data blocks of size `(bs, bs)`.
-  auto mat_set_values(impl::BlockSizeArg auto bs)
-  {
-    return mat_set_values(bs, bs);
-  }
-
-  /// @brief Create a callback for setting data blocks.
   ///
-  /// The callback takes `(rows, cols, x)` and returns 0. The indices are
-  /// `common::LocalIndexRange`s. Their units and the layout of `x` are
-  /// the same as in `set(x, rows, cols, bs0, bs1)`.
+  /// The callback takes `(rows, cols, x, bs0, bs1)` and returns 0. The
+  /// arguments have the same meaning as in `set(x, rows, cols, bs0,
+  /// bs1)`.
   ///
-  /// @param[in] bs0 Data row block size.
-  /// @param[in] bs1 Data column block size.
-  /// @return Callback using the given data block sizes.
-  /// @throws std::invalid_argument If either block size is nonpositive.
-  auto mat_set_values(impl::BlockSizeArg auto bs0, impl::BlockSizeArg auto bs1)
+  /// @return Callback for setting data blocks.
+  auto mat_set_values()
   {
-    return mat_insert_values<false>(bs0, bs1);
-  }
-
-  /// @brief Create a callback for adding data blocks.
-  /// @return Callback taking `(rows, cols, x, bs0, bs1)` and returning 0.
-  /// The block sizes have the same meaning as in
-  /// `add(x, rows, cols, bs0, bs1)`. A three-argument call inserts scalars.
-  auto mat_add_values() { return MatInsertValues<true>{this}; }
-
-  /// @brief Create a callback for adding square data blocks.
-  /// @param[in] bs Positive data block size. Pass an `int` or a
-  /// `std::integral_constant<int, N>`.
-  /// @return Callback for data blocks of size `(bs, bs)`.
-  auto mat_add_values(impl::BlockSizeArg auto bs)
-  {
-    return mat_add_values(bs, bs);
+    return [this](const common::LocalIndexRange auto& rows,
+                  const common::LocalIndexRange auto& cols,
+                  std::span<const value_type> x, impl::BlockSizeArg auto bs0,
+                  impl::BlockSizeArg auto bs1) -> int
+    {
+      this->set(x, rows, cols, bs0, bs1);
+      return 0;
+    };
   }
 
   /// @brief Create a callback for adding data blocks.
   ///
-  /// The callback takes `(rows, cols, x)` and returns 0. The indices are
-  /// `common::LocalIndexRange`s. Their units and the layout of `x` are
-  /// the same as in `add(x, rows, cols, bs0, bs1)`.
+  /// The callback takes `(rows, cols, x, bs0, bs1)` and returns 0. The
+  /// arguments have the same meaning as in `add(x, rows, cols, bs0,
+  /// bs1)`.
   ///
-  /// @param[in] bs0 Data row block size.
-  /// @param[in] bs1 Data column block size.
-  /// @return Callback using the given data block sizes.
-  /// @throws std::invalid_argument If either block size is nonpositive.
-  auto mat_add_values(impl::BlockSizeArg auto bs0, impl::BlockSizeArg auto bs1)
+  /// @return Callback for adding data blocks.
+  auto mat_add_values()
   {
-    return mat_insert_values<true>(bs0, bs1);
+    return [this](const common::LocalIndexRange auto& rows,
+                  const common::LocalIndexRange auto& cols,
+                  std::span<const value_type> x, impl::BlockSizeArg auto bs0,
+                  impl::BlockSizeArg auto bs1) -> int
+    {
+      this->add(x, rows, cols, bs0, bs1);
+      return 0;
+    };
   }
 
   /// @brief Create a distributed CSR matrix.
@@ -721,48 +699,6 @@ private:
       impl::insert_mismatched_csr(_data, _cols, _row_ptr, x, rows, cols, op,
                                   _bs[0], _bs[1], bs0, bs1);
     }
-  }
-
-  // Insertion callback that adds (Add = true) or sets values, with
-  // block sizes passed with each call.
-  template <bool Add>
-  struct MatInsertValues
-  {
-    MatrixCSR* matrix;
-
-    int operator()(const common::LocalIndexRange auto& rows,
-                   const common::LocalIndexRange auto& cols,
-                   std::span<const value_type> data,
-                   impl::BlockSizeArg auto bs0,
-                   impl::BlockSizeArg auto bs1) const
-    {
-      if constexpr (Add)
-        matrix->add(data, rows, cols, bs0, bs1);
-      else
-        matrix->set(data, rows, cols, bs0, bs1);
-      return 0;
-    }
-
-    int operator()(const common::LocalIndexRange auto& rows,
-                   const common::LocalIndexRange auto& cols,
-                   std::span<const value_type> data) const
-    {
-      using One = std::integral_constant<int, 1>;
-      return (*this)(rows, cols, data, One{}, One{});
-    }
-  };
-
-  // Insertion callback with fixed block sizes, checked on creation.
-  template <bool Add>
-  auto mat_insert_values(impl::BlockSizeArg auto bs0,
-                         impl::BlockSizeArg auto bs1)
-  {
-    check_block_size(bs0, bs1);
-    return [insert = MatInsertValues<Add>{this}, bs0,
-            bs1](const common::LocalIndexRange auto& rows,
-                 const common::LocalIndexRange auto& cols,
-                 std::span<const value_type> data) -> int
-    { return insert(rows, cols, data, bs0, bs1); };
   }
 };
 //-----------------------------------------------------------------------------
