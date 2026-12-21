@@ -40,6 +40,22 @@ coordinate type.
 
 [#4771](https://github.com/FEniCS/dolfinx/pull/4771).
 
+### Threaded reverse Cuthill-McKee reordering
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+The default reverse Cuthill-McKee cell reordering in mesh construction
+uses the mesh construction threads. The reordering does not depend on
+the number of threads. `functionspace`, `create_dofmaps`,
+`FunctionSpace.collapse` and `Function.collapse` accept `num_threads`.
+[#4758](https://github.com/FEniCS/dolfinx/pull/4758),
+[#4812](https://github.com/FEniCS/dolfinx/pull/4812).
+
+**Breaking changes**
+
+- In C++, `graph::reorder_rcm` takes a required `num_threads` argument.
+  In Python, `graph.reorder_rcm` accepts an optional `num_threads`.
+
 ### Intel macOS wheels
 
 DOLFINx has stopped building wheels for Intel Macs (`macosx_x86_64`).
@@ -315,22 +331,13 @@ Mesh reading and construction uses threaded topology and permutation routines
 and more efficient sorting for large meshes. Both `XDMFFile.read_mesh` and
 `dolfinx.io.vtkhdf.read_mesh` now accept `num_threads`. Set it to the number of
 threads per MPI rank to use when building the imported mesh. The same option is
-available for `Mesh.h`, `cell_normals`, `compute_midpoints`,
-`entities_to_geometry`, `functionspace`, `create_dofmaps`,
-`FunctionSpace.collapse`, and `Function.collapse`.
-[#4302](https://github.com/FEniCS/dolfinx/pull/4302),
+available for `Mesh.h`, `cell_normals`, `compute_midpoints`, and
+`entities_to_geometry`. [#4302](https://github.com/FEniCS/dolfinx/pull/4302),
 [#4319](https://github.com/FEniCS/dolfinx/pull/4319),
 [#4396](https://github.com/FEniCS/dolfinx/pull/4396),
 [#4527](https://github.com/FEniCS/dolfinx/pull/4527),
 [#4380](https://github.com/FEniCS/dolfinx/pull/4380),
-[#4746](https://github.com/FEniCS/dolfinx/pull/4746),
-[#4758](https://github.com/FEniCS/dolfinx/pull/4758),
-[#4812](https://github.com/FEniCS/dolfinx/pull/4812).
-
-**Breaking changes**
-
-- In C++, `graph::reorder_rcm` takes a required `num_threads` argument.
-  In Python, `graph.reorder_rcm` accepts an optional `num_threads`.
+[#4746](https://github.com/FEniCS/dolfinx/pull/4746).
 
 ### Faster repeated assembly
 
