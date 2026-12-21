@@ -10,6 +10,7 @@
 #include <concepts>
 #include <cstdint>
 #include <dolfinx/common/types.h>
+#include <dolfinx/la/matrix_csr_impl.h>
 #include <ranges>
 #include <span>
 #include <type_traits>
@@ -338,31 +339,39 @@ void dispatch_bs(int bs, F&& f)
 }
 
 /// @brief Call `f` with the test and trial function block sizes as
-/// compile-time constants when both are 1, 2 or 3, and as plain
-/// `int`s otherwise.
+/// compile-time constants when both are `int`s equal to 1, 2 or 3.
 ///
 /// Only matching sizes are specialised. Mixed sizes would multiply
-/// instantiations for a case a bilinear form rarely has.
+/// instantiations for a case a bilinear form rarely has. Otherwise,
+/// including when either block size is already a
+/// `std::integral_constant`, `f` gets the block sizes unchanged.
 ///
-/// @param[in] bs0 Test function dofmap block size.
-/// @param[in] bs1 Trial function dofmap block size.
+/// @param[in] bs0 Test function dofmap block size, an `int` or a
+/// `std::integral_constant<int, N>`.
+/// @param[in] bs1 Trial function dofmap block size, an `int` or a
+/// `std::integral_constant<int, N>`.
 /// @param[in] f Callable invoked with the two block sizes.
 template <class F>
-void dispatch_bs(int bs0, int bs1, F&& f)
+void dispatch_bs(la::impl::BlockSizeArg auto bs0,
+                 la::impl::BlockSizeArg auto bs1, F&& f)
 {
-  if (bs0 == bs1)
+  if constexpr (std::same_as<decltype(bs0), int>
+                and std::same_as<decltype(bs1), int>)
   {
-    switch (bs0)
+    if (bs0 == bs1)
     {
-    case 1:
-      return f(std::integral_constant<int, 1>{},
-               std::integral_constant<int, 1>{});
-    case 2:
-      return f(std::integral_constant<int, 2>{},
-               std::integral_constant<int, 2>{});
-    case 3:
-      return f(std::integral_constant<int, 3>{},
-               std::integral_constant<int, 3>{});
+      switch (bs0)
+      {
+      case 1:
+        return f(std::integral_constant<int, 1>{},
+                 std::integral_constant<int, 1>{});
+      case 2:
+        return f(std::integral_constant<int, 2>{},
+                 std::integral_constant<int, 2>{});
+      case 3:
+        return f(std::integral_constant<int, 3>{},
+                 std::integral_constant<int, 3>{});
+      }
     }
   }
 
