@@ -1117,7 +1117,7 @@ compute_from_transpose(const graph::AdjacencyList<std::int32_t>& c_d1_d0,
 
   // The links of a band start at its first pair, so each band is counted
   // and filled independently
-  const int num_groups = common::num_sub_ranges(num_bands, num_threads);
+  const int num_groups = common::num_sub_ranges(num_links, num_threads);
   const std::vector<std::size_t> group_band
       = common::balanced_groups(band_start, num_groups);
   std::vector<std::int32_t> connections(num_links);
@@ -1147,7 +1147,8 @@ compute_from_transpose(const graph::AdjacencyList<std::int32_t>& c_d1_d0,
           for (auto [e0, e1] : band)
             connections[pos[e0 - e_begin]++] = e1;
         }
-      });
+      },
+      1);
   offsets.back() = num_links;
 
   return graph::AdjacencyList(std::move(connections), std::move(offsets));
