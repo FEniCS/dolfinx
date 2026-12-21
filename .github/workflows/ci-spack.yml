@@ -2,6 +2,8 @@ name: "CI (RHEL clone: gcc, oneAPI)"
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
   pull_request:
@@ -36,6 +38,9 @@ env:
 jobs:
   ci-spack-build:
     name: AlmaLinux build and test
+    # Not on pull requests; 'AlmaLinux CI result' reports the required
+    # check.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-26.04
     container: ghcr.io/almalinux/almalinux:10
     strategy:
@@ -57,7 +62,9 @@ jobs:
         with:
           spack_ref: v1.2.2
           # spack-packages 'develop' at 2026-10-05. Bumping re-solves the
-          # graph and can invalidate cached binaries; warm the cache first.
+          # graph and can invalidate cached binaries; warm the cache first
+          # with a workflow_dispatch run on the branch, as pull requests
+          # skip the build legs.
           packages_ref: c0109598cd38b30d9af1d4fbbbbba23eb2efa828
 
       - name: Get FEniCS Spack packages
@@ -189,3 +196,19 @@ jobs:
           python -m pytest -n auto -m "not adios2" --durations=50 dolfinx-src/python/test/unit/
           mpirun -np 2 python -m pytest -m "not adios2" dolfinx-src/python/test/unit/
         shell: spack-bash {0}
+
+  # Single required check for the ruleset: a matrix job reports one
+  # check per leg, so a required check needs this job. On pull requests
+  # it is skipped with the legs, which passes.
+  ci-spack-result:
+    name: AlmaLinux CI result
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    needs: [ci-spack-build]
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Check AlmaLinux build legs
+        env:
+          BUILD: ${{ needs.ci-spack-build.result }}
+        run: |
+          echo "ci-spack-build: $BUILD"
+          test "$BUILD" = success

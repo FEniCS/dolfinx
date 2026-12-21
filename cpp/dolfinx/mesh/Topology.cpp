@@ -69,70 +69,42 @@ determine_sharing_ranks(MPI_Comm comm, std::span<const std::int64_t> indices,
     global_range += 1;
   }
 
-  // Build {dest, pos} list, stably grouped by dest, the list of
-  // neighbour dest ranks and the number of indices to send to each post
-  // office
-  std::vector<std::array<int, 2>> dest_to_index(indices.size());
+  // Pack the indices into the send buffer, stably grouped by
+  // destination rank (post office), and build the list of destination
+  // ranks and the number of indices sent to each. Each sub-range needs a
+  // table of `size` counts, so threads are used only if the tables are
+  // no larger than the index list.
+  const int size = dolfinx::MPI::size(comm);
+  const int nt = static_cast<std::size_t>(num_threads) * size <= indices.size()
+                     ? num_threads
+                     : 1;
+  std::vector<int> send_buffer0(indices.size());
+  const std::vector<std::int32_t> count = common::counting_scatter(
+      indices.size(), size, nt,
+      [indices, size, global_range](std::int64_t i0, std::int64_t i1,
+                                    std::span<std::int32_t> c)
+      {
+        for (std::int64_t i = i0; i < i1; ++i)
+          ++c[dolfinx::MPI::index_owner(size, indices[i], global_range)];
+      },
+      [indices, size, global_range, &send_buffer0](
+          std::int64_t i0, std::int64_t i1, std::span<std::int32_t> pos)
+      {
+        for (std::int64_t i = i0; i < i1; ++i)
+        {
+          const int r
+              = dolfinx::MPI::index_owner(size, indices[i], global_range);
+          send_buffer0[pos[r]++] = static_cast<int>(indices[i]);
+        }
+      });
   std::vector<int> dest;
   std::vector<std::int32_t> num_items_per_dest0;
-  if (const int size = dolfinx::MPI::size(comm);
-      static_cast<std::size_t>(size) <= indices.size())
+  for (int r = 0; r < size; ++r)
   {
-    // Counting sort by rank. Each sub-range needs a table of `size`
-    // counts, so threads are used only if the tables are no larger than
-    // the index list.
-    const int nt
-        = static_cast<std::size_t>(num_threads) * size <= indices.size()
-              ? num_threads
-              : 1;
-    const std::vector<std::int32_t> count = common::counting_scatter(
-        indices.size(), size, nt,
-        [indices, size, global_range](std::int64_t i0, std::int64_t i1,
-                                      std::span<std::int32_t> c)
-        {
-          for (std::int64_t i = i0; i < i1; ++i)
-            ++c[dolfinx::MPI::index_owner(size, indices[i], global_range)];
-        },
-        [indices, size, global_range, &dest_to_index](
-            std::int64_t i0, std::int64_t i1, std::span<std::int32_t> pos)
-        {
-          for (std::int64_t i = i0; i < i1; ++i)
-          {
-            const int r
-                = dolfinx::MPI::index_owner(size, indices[i], global_range);
-            dest_to_index[pos[r]++] = {r, static_cast<int>(i)};
-          }
-        });
-    for (int r = 0; r < size; ++r)
+    if (count[r] > 0)
     {
-      if (count[r] > 0)
-      {
-        dest.push_back(r);
-        num_items_per_dest0.push_back(count[r]);
-      }
-    }
-  }
-  else
-  {
-    for (std::size_t i = 0; i < indices.size(); ++i)
-    {
-      dest_to_index[i]
-          = {dolfinx::MPI::index_owner(size, indices[i], global_range),
-             static_cast<int>(i)};
-    }
-    dolfinx::radix_sort(dest_to_index,
-                        [](const std::array<int, 2>& e) { return e[0]; });
-
-    auto it = dest_to_index.begin();
-    while (it != dest_to_index.end())
-    {
-      // Store global rank and find iterator to next global rank
-      dest.push_back(it->front());
-      auto it1 = std::ranges::find_if(it, dest_to_index.end(),
-                                      [r = dest.back()](auto& idx)
-                                      { return idx[0] != r; });
-      num_items_per_dest0.push_back(std::ranges::distance(it, it1));
-      it = it1;
+      dest.push_back(r);
+      num_items_per_dest0.push_back(count[r]);
     }
   }
 
@@ -166,12 +138,6 @@ determine_sharing_ranks(MPI_Comm comm, std::span<const std::int64_t> indices,
   std::vector<std::int32_t> recv_disp0(num_items_recv0.size() + 1, 0);
   std::partial_sum(num_items_recv0.begin(), num_items_recv0.end(),
                    std::next(recv_disp0.begin()));
-
-  // Pack send buffer
-  std::vector<int> send_buffer0;
-  send_buffer0.reserve(send_disp0.back());
-  for (auto idx : dest_to_index)
-    send_buffer0.push_back(static_cast<int>(indices[idx[1]]));
 
   // Send/receive global indices
   std::vector<int> recv_buffer0(recv_disp0.back());
@@ -376,7 +342,8 @@ sorted_unique(const std::vector<std::span<const std::int64_t>>& lists,
     }
 
     // Read marked values in order
-    std::vector<std::vector<std::int64_t>> values_t(num_threads);
+    std::vector<std::vector<std::int64_t>> values_t(
+        common::num_sub_ranges(marked.size(), num_threads));
     common::for_each_range(
         marked.size(), num_threads,
         [&marked, &values_t, vmin](int t, std::int64_t i0, std::int64_t i1)

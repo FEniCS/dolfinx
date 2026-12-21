@@ -307,7 +307,7 @@ if _partitioner_parmetis_hybrid is not None:
     )
 
 
-def reorder_rcm(graph: AdjacencyList[np.int32]) -> npt.NDArray[np.int32]:
+def reorder_rcm(graph: AdjacencyList[np.int32], num_threads: int = 1) -> npt.NDArray[np.int32]:
     """Re-order a graph using the reverse Cuthill-McKee algorithm.
 
     Pass it as :func:`create_mesh <dolfinx.mesh.create_mesh>`'s
@@ -315,12 +315,14 @@ def reorder_rcm(graph: AdjacencyList[np.int32]) -> npt.NDArray[np.int32]:
 
     Args:
         graph: Graph to re-order.
+        num_threads: Number of threads to use. Must be >= 1. The
+            reordering does not depend on it.
 
     Returns:
         New index of each node, i.e. entry ``i`` is the new index of
         node ``i``.
     """
-    return np.asarray(_cpp.graph.reorder_rcm(graph._cpp_object), dtype=np.int32)  # type: ignore[arg-type]
+    return np.asarray(_cpp.graph.reorder_rcm(graph._cpp_object, num_threads), dtype=np.int32)  # type: ignore[arg-type]
 
 
 def partition(

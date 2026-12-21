@@ -96,8 +96,7 @@ std::vector<std::int64_t> mesh::impl::reorder_cells(
         {
           using F = std::decay_t<decltype(fn)>;
           if constexpr (std::is_same_v<F, graph::reorder_graph_fn>)
-            return fn ? fn(graph)
-                      : graph::reorder_rcm_threaded(graph, num_threads);
+            return fn ? fn(graph) : graph::reorder_rcm(graph, num_threads);
           else
           {
             if (!fn)
@@ -111,6 +110,7 @@ std::vector<std::int64_t> mesh::impl::reorder_cells(
           }
         },
         reorder_fn);
+    graph = graph::AdjacencyList<std::int32_t>(0); // Free memory
 
     // Validate that the reordering function returned a permutation of
     // [0, num_owned_cells), since remap is used as one below (both as a

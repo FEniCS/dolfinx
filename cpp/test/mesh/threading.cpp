@@ -41,7 +41,6 @@
 #include <mpi.h>
 #include <numeric>
 #include <optional>
-#include <random>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -54,20 +53,23 @@ using namespace dolfinx;
 namespace
 {
 
-/// @brief Everything about a mesh's topology that threading must not
-/// perturb: for each dimension, the index map (local/ghost counts,
-/// ghost global indices and their owners), entity-vertex
-/// and cell-entity connectivity, plus permutations and inter-process facets.
+/// @brief Everything about a mesh's topology and geometry that
+/// threading must not perturb: for each dimension, the index map
+/// (local/ghost counts, ghost global indices and their owners),
+/// entity-vertex and cell-entity connectivity, plus permutations,
+/// inter-process facets, and the geometry index map, dofmap, input
+/// global indices and coordinates.
 struct Fingerprint
 {
   std::vector<std::int64_t> ints;
   std::vector<std::uint32_t> perms;
+  std::vector<double> x;
 
   bool operator==(const Fingerprint&) const = default;
 };
 
 /// @brief Build the cube mesh with `num_threads` threads and fingerprint
-/// its topology and geometry dofmap.
+/// its topology and geometry.
 Fingerprint build(MPI_Comm comm, std::span<const std::int64_t> cells,
                   std::span<const double> x, std::array<std::size_t, 2> xshape,
                   int num_threads,
@@ -122,6 +124,9 @@ Fingerprint build(MPI_Comm comm, std::span<const std::int64_t> cells,
     std::span<const std::int32_t> gdofs(dofmap.data_handle(), dofmap.size());
     f.ints.insert(f.ints.end(), gdofs.begin(), gdofs.end());
   }
+  const std::vector<std::int64_t>& igi = geometry.input_global_indices();
+  f.ints.insert(f.ints.end(), igi.begin(), igi.end());
+  f.x.assign(geometry.x().begin(), geometry.x().end());
 
   f.perms = mesh.topology()->get_cell_permutation_info();
   return f;
@@ -131,7 +136,7 @@ Fingerprint build(MPI_Comm comm, std::span<const std::int64_t> cells,
 TEST_CASE("Threaded mesh creation matches serial", "[mesh][threading]")
 {
   MPI_Comm comm = MPI_COMM_WORLD;
-  constexpr std::int64_t n = 12;
+  constexpr std::int64_t n = 28;
   auto [cells, x] = test::cube(comm, n);
   std::array<std::size_t, 2> xshape = {x.size() / 3, 3};
 
@@ -213,7 +218,7 @@ TEST_CASE("Cell reordering uses the graph of retained cells",
         num_dropped * mesh::num_cell_vertices(cell_type));
     const auto [graph, facets, facet_width, attached_cells]
         = mesh::build_local_dual_graph(types, {retained}, 2, 1);
-    const std::vector<std::int32_t> remap = graph::reorder_rcm(graph);
+    const std::vector<std::int32_t> remap = graph::reorder_rcm(graph, 1);
     const graph::reorder_graph_fn reorder
         = [&graph, &remap](const graph::AdjacencyList<std::int32_t>& actual)
     {
@@ -231,36 +236,6 @@ TEST_CASE("Cell reordering uses the graph of retained cells",
       original[remap[i]] = i + num_dropped;
     CHECK(m.topology()->original_cell_index.front() == original);
   }
-}
-
-TEST_CASE("Local dual graph preserves equal-facet order", "[mesh][threading]")
-{
-  // Each group of three tetrahedra shares a facet. Shuffle the cells
-  // so that the two sorting paths must order interleaved equal keys.
-  constexpr std::int64_t num_groups = 24000;
-  std::vector<std::array<std::int64_t, 4>> tetrahedra;
-  tetrahedra.reserve(3 * num_groups);
-  for (std::int64_t i = 0; i < num_groups; ++i)
-  {
-    std::int64_t v = 6 * i;
-    for (int j = 3; j < 6; ++j)
-      tetrahedra.push_back({v, v + 1, v + 2, v + j});
-  }
-  std::mt19937 rng(5);
-  std::ranges::shuffle(tetrahedra, rng);
-
-  std::vector<std::int64_t> cells;
-  cells.reserve(4 * tetrahedra.size());
-  for (const auto& cell : tetrahedra)
-    cells.insert(cells.end(), cell.begin(), cell.end());
-
-  const std::array types{mesh::CellType::tetrahedron};
-  const std::vector<std::span<const std::int64_t>> input{cells};
-  const auto serial
-      = mesh::build_local_dual_graph(types, input, std::nullopt, 1);
-  const auto threaded
-      = mesh::build_local_dual_graph(types, input, std::nullopt, 4);
-  CHECK(threaded == serial);
 }
 
 TEST_CASE("Threaded connectivity matches serial", "[mesh][threading]")

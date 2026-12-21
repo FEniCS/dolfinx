@@ -1,6 +1,7 @@
 from mpi4py import MPI
 
 import numpy as np
+import pytest
 
 from dolfinx import graph, mesh
 
@@ -29,3 +30,53 @@ def test_dgrsph_1d() -> None:
     assert w.num_nodes == 3
     for i in range(w.num_nodes):
         assert len(w.links(i)) == 2
+
+
+def branching_tetrahedra(num_groups):
+    """Groups of three tetrahedra sharing one facet."""
+    v = 6 * np.arange(num_groups, dtype=np.int64)
+    tets = [np.stack([v, v + 1, v + 2, v + j], axis=1) for j in (3, 4, 5)]
+    return [np.stack(tets, axis=1).reshape(-1, 4)]
+
+
+def tetrahedra_and_prisms(num_groups):
+    """A tetrahedron and three prisms per group, sharing triangles and a quadrilateral."""
+    v = 16 * np.arange(num_groups, dtype=np.int64)
+    tets = np.stack([v, v + 1, v + 2, v + 3], axis=1)
+    prisms = [
+        np.stack([v, v + 1, v + 2, v + 4, v + 5, v + 6], axis=1),
+        np.stack([v, v + 1, v + 10, v + 4, v + 5, v + 11], axis=1),
+        np.stack([v + 4, v + 5, v + 6, v + 7, v + 8, v + 9], axis=1),
+    ]
+    return [tets, np.stack(prisms, axis=1).reshape(-1, 6)]
+
+
+@pytest.mark.parametrize("max_facet_to_cell_links", [None, 2])
+@pytest.mark.parametrize(
+    "cell_types, create_cells",
+    [
+        ([mesh.CellType.tetrahedron], branching_tetrahedra),
+        ([mesh.CellType.tetrahedron, mesh.CellType.prism], tetrahedra_and_prisms),
+    ],
+)
+def test_dual_graph_threads(cell_types, create_cells, max_facet_to_cell_links):
+    """The dual graph does not depend on the number of threads."""
+    # Enough cells and facets per rank for several sub-ranges. Shuffled,
+    # so that equal facets are interleaved, and with the vertices
+    # renumbered, so that the facets of a cell are spread over the
+    # sub-ranges.
+    rng = np.random.default_rng(5)
+    cells = create_cells(20_000)
+    num_vertices = max(c.max() for c in cells) + 1
+    vertices = 2**20 * MPI.COMM_WORLD.rank + rng.permutation(num_vertices)
+    for c in cells:
+        rng.shuffle(c)
+    cells = [vertices[c].ravel() for c in cells]
+
+    g1 = mesh.build_dual_graph(MPI.COMM_WORLD, cell_types, cells, max_facet_to_cell_links, 1)
+    for num_threads in (2, 4):
+        g = mesh.build_dual_graph(
+            MPI.COMM_WORLD, cell_types, cells, max_facet_to_cell_links, num_threads
+        )
+        np.testing.assert_array_equal(g.offsets, g1.offsets)
+        np.testing.assert_array_equal(g.array, g1.array)
