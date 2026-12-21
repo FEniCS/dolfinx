@@ -267,8 +267,8 @@ class SparsityPattern:
 def _data_block_sizes(bs: SupportsIndex | Sequence[SupportsIndex]) -> tuple[int, int]:
     """Return the row and column sizes of a data block."""
     if isinstance(bs, Sequence):
-        row_bs, col_bs = bs
-        return index(row_bs), index(col_bs)
+        bs0, bs1 = bs
+        return index(bs0), index(bs1)
     size = index(bs)
     return size, size
 
@@ -378,13 +378,12 @@ class MatrixCSR(Generic[Scalar]):
 
         Args:
             x: Row-major values, of size
-                ``(rows.size * row_bs) * (cols.size * col_bs)``.
-            rows: Process-local row indices in units of ``row_bs``,
+                ``(rows.size * bs0) * (cols.size * bs1)``.
+            rows: Process-local row indices in units of ``bs0``,
                 including ghost rows.
-            cols: Process-local column indices in units of ``col_bs``.
-            bs: Data block sizes ``(row_bs, col_bs)``, or one integer
-                for square data blocks. These sizes may differ from
-                the matrix block sizes.
+            cols: Process-local column indices in units of ``bs1``.
+            bs: Row and column block sizes ``(bs0, bs1)``, or one integer
+                for square data blocks.
 
         Raises:
             ValueError: If a block size is not positive, a sequence
@@ -396,15 +395,14 @@ class MatrixCSR(Generic[Scalar]):
 
         Note:
             Release builds do not check ``rows`` and ``cols`` bounds;
-            out-of-range indices are undefined behavior. If ``col_bs > 1``
+            out-of-range indices are undefined behavior. If ``bs1 > 1``
             and the matrix is scalar-blocked (including
             ``BlockMode.expanded``), Release builds check only the
             first column of each data block against the sparsity
             pattern. Inserting a block that is only partly in the
             pattern is then undefined behavior.
         """
-        row_bs, col_bs = _data_block_sizes(bs)
-        self._cpp_object.add(x, rows, cols, row_bs, col_bs)  # type: ignore[arg-type]
+        self._cpp_object.add(x, rows, cols, *_data_block_sizes(bs))  # type: ignore[arg-type]
 
     def set(
         self,
@@ -417,8 +415,7 @@ class MatrixCSR(Generic[Scalar]):
 
         Arguments, exceptions and notes are as for :meth:`add`.
         """
-        row_bs, col_bs = _data_block_sizes(bs)
-        self._cpp_object.set(x, rows, cols, row_bs, col_bs)  # type: ignore[arg-type]
+        self._cpp_object.set(x, rows, cols, *_data_block_sizes(bs))  # type: ignore[arg-type]
 
     def set_value(self, x: Scalar) -> None:
         """Set all non-zero entries to a value.

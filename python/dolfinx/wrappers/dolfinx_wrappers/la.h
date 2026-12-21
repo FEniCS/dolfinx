@@ -59,27 +59,27 @@ enum class PyInsertMode : std::uint8_t
 /// @param[in] x Row-major values to insert.
 /// @param[in] rows Data block row indices.
 /// @param[in] cols Data block column indices.
-/// @param[in] row_bs Data block row size.
-/// @param[in] col_bs Data block column size.
+/// @param[in] bs0 Data block row size.
+/// @param[in] bs1 Data block column size.
 template <bool Add, typename T>
 void insert_matrix_values(
     dolfinx::la::MatrixCSR<T>& A,
     nb::ndarray<const T, nb::ndim<1>, nb::c_contig> x,
     nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig> rows,
-    nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig> cols, int row_bs,
-    int col_bs)
+    nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig> cols, int bs0,
+    int bs1)
 {
-  if (row_bs < 1 or col_bs < 1)
+  if (bs0 < 1 or bs1 < 1)
     throw std::invalid_argument("Block sizes must be positive.");
   const std::uint64_t num_rows = rows.size();
   const std::uint64_t num_cols = cols.size();
-  const std::uint64_t block_area = std::uint64_t(row_bs) * col_bs;
+  const std::uint64_t block_area = std::uint64_t(bs0) * bs1;
   // Bound num_rows first so the product cannot overflow.
   if ((num_cols != 0 and num_rows > x.size() / num_cols / block_area)
       or num_rows * num_cols * block_area != x.size())
   {
     throw std::invalid_argument(
-        "x size must equal rows size * cols size * row_bs * col_bs.");
+        "x size must equal rows size * cols size * bs0 * bs1.");
   }
 
   const std::span x_span(x.data(), x.size());
@@ -88,14 +88,14 @@ void insert_matrix_values(
 
 #ifndef NDEBUG
   // O(n) index checks, debug only. Data block row r covers scalar rows
-  // [r * row_bs, (r + 1) * row_bs).
+  // [r * bs0, (r + 1) * bs0).
   const std::int64_t num_scalar_rows
       = std::int64_t(A.num_all_rows()) * A.block_size()[0];
   if (std::ranges::any_of(rows_span,
-                          [row_bs, num_scalar_rows](std::int32_t r)
+                          [bs0, num_scalar_rows](std::int32_t r)
                           {
                             const std::int64_t row_end
-                                = (std::int64_t(r) + 1) * row_bs;
+                                = (std::int64_t(r) + 1) * bs0;
                             return r < 0 or row_end > num_scalar_rows;
                           }))
   {
@@ -106,9 +106,9 @@ void insert_matrix_values(
 #endif
 
   if constexpr (Add)
-    A.add(x_span, rows_span, cols_span, row_bs, col_bs);
+    A.add(x_span, rows_span, cols_span, bs0, bs1);
   else
-    A.set(x_span, rows_span, cols_span, row_bs, col_bs);
+    A.set(x_span, rows_span, cols_span, bs0, bs1);
 }
 
 /// Declare linear algebra objects (Vector, MatrixCSR) for a given scalar type
@@ -175,10 +175,9 @@ void declare_la_objects(nanobind::module_& m, std::string_view type)
       .def("squared_norm", &dolfinx::la::MatrixCSR<T>::squared_norm)
       .def("index_map", &dolfinx::la::MatrixCSR<T>::index_map, nb::arg("dim"))
       .def("add", &insert_matrix_values<true, T>, nb::arg("x"), nb::arg("rows"),
-           nb::arg("cols"), nb::arg("row_bs"), nb::arg("col_bs"))
+           nb::arg("cols"), nb::arg("bs0"), nb::arg("bs1"))
       .def("set", &insert_matrix_values<false, T>, nb::arg("x"),
-           nb::arg("rows"), nb::arg("cols"), nb::arg("row_bs"),
-           nb::arg("col_bs"))
+           nb::arg("rows"), nb::arg("cols"), nb::arg("bs0"), nb::arg("bs1"))
       .def("scatter_reverse", &dolfinx::la::MatrixCSR<T>::scatter_rev)
       .def("mult", &dolfinx::la::MatrixCSR<T>::mult, nb::arg("x"), nb::arg("y"))
       .def(

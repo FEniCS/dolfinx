@@ -384,11 +384,11 @@ def test_insert_rectangular_data_blocks(block_mode, bs) -> None:
 
     A = matrix_csr(sp, block_mode, dtype=np.float64)
     ref = matrix_csr(sp, block_mode, dtype=np.float64)
-    row_bs, col_bs = bs
+    bs0, bs1 = bs
     rows = np.array([1, 0], dtype=np.int32)
     cols = np.array([1, 0], dtype=np.int32)
-    scalar_rows = (rows[:, None] * row_bs + np.arange(row_bs, dtype=np.int32)).ravel()
-    scalar_cols = (cols[:, None] * col_bs + np.arange(col_bs, dtype=np.int32)).ravel()
+    scalar_rows = (rows[:, None] * bs0 + np.arange(bs0, dtype=np.int32)).ravel()
+    scalar_cols = (cols[:, None] * bs1 + np.arange(bs1, dtype=np.int32)).ravel()
     x = np.arange(1, scalar_rows.size * scalar_cols.size + 1, dtype=np.float64)
 
     ref.set(x, scalar_rows, scalar_cols)
