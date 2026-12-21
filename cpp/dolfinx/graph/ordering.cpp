@@ -46,32 +46,56 @@ void sort_by_degree(const graph::AdjacencyList<int>& graph, std::vector<int>& v,
 /// node's newly discovered neighbours are sorted by increasing degree
 /// (Cuthill-McKee order).
 ///
+/// Levels are built serially until one has 4096 nodes. With
+/// three or more threads, each later level is split into contiguous
+/// thread ranges. Each unvisited node linked from the current level is
+/// claimed by the lowest thread whose range links to it, which holds
+/// its first parent in level order. Each thread then collects its
+/// claimed nodes in its range's order, so joining the threads' nodes in
+/// thread order gives the serial order.
+///
 /// @return Nodes in level order, and level offsets.
 std::pair<std::vector<int>, std::vector<int>>
-level_structure(const graph::AdjacencyList<int>& graph, int root, bool cm)
+level_structure(const graph::AdjacencyList<int>& graph, int root, bool cm,
+                int num_threads)
 {
-  common::Timer t("Graph: create_level_structure");
+  common::Timer timer("Graph: create_level_structure");
 
-  // Note: int8 is often faster than bool
-  std::vector<std::int8_t> labelled(graph.num_nodes(), false);
-  labelled[root] = true;
+  // Node state: `visited`, `unclaimed`, or the claiming thread. One
+  // byte per node keeps the state in cache.
+  using state_t = std::int8_t;
+  constexpr state_t visited = -1;
+  constexpr state_t unclaimed = std::numeric_limits<state_t>::max();
+  std::vector<state_t> state(graph.num_nodes(), unclaimed);
+  state[root] = visited;
+
+  // The extra pass and atomic claims make threads slower than the
+  // serial search below three threads or for small levels. Starting
+  // serially also avoids starting threads for small components.
+  num_threads = std::min<int>(num_threads, unclaimed);
+  const std::size_t min_level
+      = num_threads < 3 ? std::numeric_limits<std::size_t>::max() : 4096;
+
   std::vector<int> nodes = {root};
   nodes.reserve(graph.num_nodes());
   std::vector<int> level_offsets{0};
-  while (static_cast<int>(nodes.size()) > level_offsets.back())
+  while (true)
   {
-    const int l0 = level_offsets.back();
-    const int l1 = nodes.size();
+    const std::size_t l0 = level_offsets.back();
+    const std::size_t l1 = nodes.size();
+    if (l1 == l0 or l1 - l0 >= min_level)
+      break;
+
     level_offsets.push_back(l1);
-    for (int p = l0; p < l1; ++p)
+    for (std::size_t p = l0; p < l1; ++p)
     {
       const std::size_t start = nodes.size();
       for (int w : graph.links(nodes[p]))
       {
-        if (!labelled[w])
+        if (state[w] != visited)
         {
           nodes.push_back(w);
-          labelled[w] = true;
+          state[w] = visited;
         }
       }
       if (cm)
@@ -79,49 +103,21 @@ level_structure(const graph::AdjacencyList<int>& graph, int root, bool cm)
     }
   }
 
-  return {std::move(nodes), std::move(level_offsets)};
-}
-//-----------------------------------------------------------------------------
-/// @brief Threaded ::level_structure, with the same result.
-///
-/// Levels are built in turn, each split into contiguous thread ranges.
-/// Each unvisited node linked from the current level is claimed by the
-/// lowest thread whose range links to it, which holds its first parent
-/// in level order. Each thread then collects its claimed nodes in its
-/// range's order, so joining the threads' nodes in thread order gives
-/// the serial order.
-std::pair<std::vector<int>, std::vector<int>>
-level_structure(const graph::AdjacencyList<int>& graph, int root, bool cm,
-                int num_threads)
-{
-  // Node state: `visited`, `unclaimed`, or the claiming thread
-  using state_t = std::int8_t;
-  constexpr state_t visited = -1;
-  constexpr state_t unclaimed = std::numeric_limits<state_t>::max();
-  // The extra pass and atomic claims make the threaded version slower
-  // than the serial version below three threads
-  num_threads = std::min<int>(num_threads, unclaimed);
-  if (num_threads < 3)
-    return level_structure(graph, root, cm);
+  if (static_cast<int>(nodes.size()) == level_offsets.back())
+    return {std::move(nodes), std::move(level_offsets)};
 
-  common::Timer timer("Graph: create_level_structure");
-
-  // A single byte per node keeps the state in cache, as in the serial
-  // version
-  std::vector<state_t> state(graph.num_nodes(), unclaimed);
-  state[root] = visited;
-
-  std::vector<int> nodes(graph.num_nodes());
-  std::vector<int> level_offsets{0};
+  // Build the remaining levels with threads, starting from the current
+  // level nodes[l0:]
+  int l0 = level_offsets.back(); // Position of the current level in `nodes`
 
   // Nodes of the current level, found by each thread, and their offsets
   // in the level
   std::vector<std::vector<int>> found(num_threads);
-  found.front() = {root};
-  std::vector<int> found_offsets(num_threads + 1, 1);
+  found.front().assign(std::next(nodes.begin(), l0), nodes.end());
+  std::vector<int> found_offsets(num_threads + 1, found.front().size());
   found_offsets.front() = 0;
+  nodes.resize(graph.num_nodes());
 
-  int l0 = 0; // Position of the current level in `nodes`
   bool done = false;
   std::atomic<bool> failed = false;
   std::vector<std::exception_ptr> errors(num_threads);
