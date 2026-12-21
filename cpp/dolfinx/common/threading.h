@@ -8,6 +8,7 @@
 
 #include "local_range.h"
 #include <algorithm>
+#include <cassert>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -240,21 +241,16 @@ std::vector<std::int32_t> counting_scatter(std::int64_t n, std::size_t num_keys,
 /// Bands of consecutive keys keep the per-thread counts of
 /// common::counting_scatter small when there are many keys.
 ///
-/// @param[in] num_keys Number of keys. Must be >= 1.
+/// @param[in] max_key Largest key. Keys are in `[0, max_key]`.
 /// @param[in] num_threads Number of threads. Must be >= 1.
 /// @return Smallest `shift` for which key `k` being in band `k >>
 /// shift` gives at most `256 * num_threads` bands.
-/// @throws std::invalid_argument If `num_keys` or `num_threads` is < 1.
-inline int band_shift(std::size_t num_keys, int num_threads)
+inline int band_shift(std::uint64_t max_key, int num_threads)
 {
-  if (num_keys < 1)
-    throw std::invalid_argument("num_keys must be >= 1.");
-  if (num_threads < 1)
-    throw std::invalid_argument("num_threads must be >= 1.");
-
-  const std::size_t max_bands = 256 * static_cast<std::size_t>(num_threads);
+  assert(num_threads >= 1);
+  const std::uint64_t max_bands = 256 * static_cast<std::uint64_t>(num_threads);
   int shift = 0;
-  while (((num_keys - 1) >> shift) >= max_bands)
+  while ((max_key >> shift) >= max_bands)
     ++shift;
   return shift;
 }
@@ -266,16 +262,11 @@ inline int band_shift(std::size_t num_keys, int num_threads)
 /// @param[in] num_groups Number of groups. Must be >= 1.
 /// @return First band of each group, followed by the number of bands.
 /// Groups may be empty.
-/// @throws std::invalid_argument If `band_start` is empty or
-/// `num_groups` is < 1.
 inline std::vector<std::size_t>
 balanced_groups(std::span<const std::int32_t> band_start, int num_groups)
 {
-  if (band_start.empty())
-    throw std::invalid_argument("band_start must not be empty.");
-  if (num_groups < 1)
-    throw std::invalid_argument("num_groups must be >= 1.");
-
+  assert(!band_start.empty());
+  assert(num_groups >= 1);
   std::vector<std::size_t> group_band(num_groups + 1, band_start.size() - 1);
   group_band.front() = 0;
   const std::int64_t num_items = band_start.back();

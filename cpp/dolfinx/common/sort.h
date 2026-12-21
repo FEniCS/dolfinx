@@ -371,10 +371,7 @@ std::vector<std::int32_t> banded_sort(std::span<const S> x,
   }
 
   // Bands of 2^shift buckets
-  const std::size_t max_bands = 256 * static_cast<std::size_t>(num_threads);
-  int shift = 0;
-  while ((width >> shift) >= max_bands)
-    ++shift;
+  const int shift = common::band_shift(width, num_threads);
   const std::size_t num_bands = (width >> shift) + 1;
   auto band = [x0, x0_min, shift](std::size_t i) -> std::size_t
   { return unsigned_distance(x0[i], x0_min) >> shift; };
