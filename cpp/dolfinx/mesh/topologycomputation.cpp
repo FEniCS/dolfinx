@@ -385,11 +385,12 @@ get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
     // Each thread takes a range of entities and appends to its own
     // buffers; concatenating those in range order gives the same
     // result as one serial pass.
-    std::vector<std::vector<std::int64_t>> e2l_t(num_threads);
+    const int num_ranges = common::num_sub_ranges(entity_count, num_threads);
+    std::vector<std::vector<std::int64_t>> e2l_t(num_ranges);
     std::vector<std::vector<std::vector<std::int64_t>>> send_entities_t(
-        num_threads, std::vector<std::vector<std::int64_t>>(all_ranks.size()));
+        num_ranges, std::vector<std::vector<std::int64_t>>(all_ranks.size()));
     std::vector<std::vector<std::vector<std::int32_t>>> send_index_t(
-        num_threads, std::vector<std::vector<std::int32_t>>(all_ranks.size()));
+        num_ranges, std::vector<std::vector<std::int32_t>>(all_ranks.size()));
     common::for_each_range(
         entity_count, num_threads,
         [&first_instance, &entity_list, num_vertices_per_e, &vertex_ranks,
@@ -404,23 +405,18 @@ get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
 
     entity_to_local_idx = common::concatenate(std::move(e2l_t));
 
-    // Pack rank-major, then in thread (entity) order
-    for (std::size_t r = 0; r < all_ranks.size(); ++r)
-      for (int i = 0; i < num_threads; ++i)
-        send_sizes[r] += send_entities_t[i][r].size();
-    std::size_t num_send
-        = std::reduce(send_sizes.begin(), send_sizes.end(), std::size_t(0));
-    send_buffer.reserve(num_send);
-    send_index.reserve(num_send / num_vertices_per_e);
+    // Pack rank-major, then in range (entity) order
     for (std::size_t r = 0; r < all_ranks.size(); ++r)
     {
-      for (int i = 0; i < num_threads; ++i)
+      const std::size_t size0 = send_buffer.size();
+      for (int i = 0; i < num_ranges; ++i)
       {
         send_buffer.insert(send_buffer.end(), send_entities_t[i][r].begin(),
                            send_entities_t[i][r].end());
         send_index.insert(send_index.end(), send_index_t[i][r].begin(),
                           send_index_t[i][r].end());
       }
+      send_sizes[r] = send_buffer.size() - size0;
     }
 
     // Rows are [vglobal..., id] and unique by vglobal, so sort by the
@@ -897,10 +893,6 @@ compute_entities_by_key_matching(
       }
     }
 
-    // First instance of each entity, grouped by the range that labelled
-    // it
-    std::vector<std::vector<std::int32_t>> first_instance_t(num_threads);
-
     common::Timer timer_number(
         "Compute entities by key matching: number entities");
 
@@ -909,8 +901,12 @@ compute_entities_by_key_matching(
         = dolfinx::sort_by_perm(entity_list_sorted, num_threads);
 
     // Label uniquely. Each range labels its entities from zero; a
-    // second pass adds the counts of the preceding ranges.
-    std::vector<std::array<std::size_t, 2>> labelled_t(num_threads);
+    // second pass adds the counts of the preceding ranges. The first
+    // instance of each entity is grouped by the range that labelled it.
+    const int num_ranges
+        = common::num_sub_ranges(sort_order.size(), num_threads);
+    std::vector<std::vector<std::int32_t>> first_instance_t(num_ranges);
+    std::vector<std::array<std::size_t, 2>> labelled_t(num_ranges);
     const std::vector<std::int32_t> label_offsets
         = common::for_each_range_offsets(
             sort_order.size(), num_threads,
