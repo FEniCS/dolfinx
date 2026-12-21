@@ -590,7 +590,7 @@ void SuperLUDistSolver<T>::set_A(std::shared_ptr<const SuperLUDistMatrix<T>> A,
   // The process grid is built from the original matrix's communicator and is
   // reused, so the new matrix must live on a compatible communicator.
   int comm_cmp;
-  MPI_Comm_compare(A->index_map(0)->comm(), _superlu_matA->comm(), &comm_cmp);
+  MPI_Comm_compare(A->comm(), _superlu_matA->comm(), &comm_cmp);
   if (comm_cmp != MPI_IDENT and comm_cmp != MPI_CONGRUENT)
   {
     throw std::invalid_argument(
