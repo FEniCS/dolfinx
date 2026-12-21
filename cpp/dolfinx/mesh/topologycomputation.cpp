@@ -1066,8 +1066,10 @@ compute_from_transpose(const graph::AdjacencyList<std::int32_t>& c_d1_d0,
                        std::int32_t num_entities_d0, int num_threads)
 {
   const std::int32_t num_entities_d1 = c_d1_d0.num_nodes();
+  const std::size_t num_links = c_d1_d0.array().size();
+  const int num_groups = common::num_sub_ranges(num_links, num_threads);
   std::vector<std::int32_t> offsets(num_entities_d0 + 1, 0);
-  if (num_threads == 1 or num_entities_d0 == 0)
+  if (num_groups == 1)
   {
     for (std::int32_t e0 : c_d1_d0.array())
       ++offsets[e0];
@@ -1086,10 +1088,9 @@ compute_from_transpose(const graph::AdjacencyList<std::int32_t>& c_d1_d0,
   // (d0, d1) pairs are first scattered stably into coarse bands of 2^shift
   // consecutive d0 entities. Each thread then owns whole bands, and the
   // pairs of a band are in increasing d1 order.
-  const int shift = common::band_shift(num_entities_d0, num_threads);
+  const int shift = common::band_shift(num_entities_d0 - 1, num_threads);
   const std::size_t num_bands = ((num_entities_d0 - 1) >> shift) + 1;
 
-  const std::size_t num_links = c_d1_d0.array().size();
   std::unique_ptr<std::array<std::int32_t, 2>[]> pairs
       = std::make_unique_for_overwrite<std::array<std::int32_t, 2>[]>(
           num_links);
@@ -1117,7 +1118,6 @@ compute_from_transpose(const graph::AdjacencyList<std::int32_t>& c_d1_d0,
 
   // The links of a band start at its first pair, so each band is counted
   // and filled independently
-  const int num_groups = common::num_sub_ranges(num_links, num_threads);
   const std::vector<std::size_t> group_band
       = common::balanced_groups(band_start, num_groups);
   std::vector<std::int32_t> connections(num_links);
@@ -1126,26 +1126,24 @@ compute_from_transpose(const graph::AdjacencyList<std::int32_t>& c_d1_d0,
       [&group_band, &band_start, &pairs, &offsets, &connections, shift,
        num_entities_d0](std::int64_t g0, std::int64_t g1)
       {
-        std::vector<std::int32_t> pos(std::size_t(1) << shift);
         for (std::size_t b = group_band[g0]; b < group_band[g1]; ++b)
         {
+          // As in the serial case, within the band's entities
           const std::span<const std::array<std::int32_t, 2>> band(
               pairs.get() + band_start[b], pairs.get() + band_start[b + 1]);
           const std::int64_t e_begin = std::int64_t(b) << shift;
           const std::int64_t e_end = std::min<std::int64_t>(
-              e_begin + std::ssize(pos), num_entities_d0);
-
-          std::ranges::fill(pos, 0);
-          for (auto [e0, e1] : band)
-            ++pos[e0 - e_begin];
+              e_begin + (std::int64_t(1) << shift), num_entities_d0);
+          for (const std::array<std::int32_t, 2>& p : band)
+            ++offsets[p[0]];
           std::int32_t offset = band_start[b];
           for (std::int64_t e = e_begin; e < e_end; ++e)
           {
+            offset += offsets[e];
             offsets[e] = offset;
-            offset += std::exchange(pos[e - e_begin], offset);
           }
-          for (auto [e0, e1] : band)
-            connections[pos[e0 - e_begin]++] = e1;
+          for (auto [e0, e1] : std::views::reverse(band))
+            connections[--offsets[e0]] = e1;
         }
       },
       1);
@@ -1203,7 +1201,10 @@ compute_from_map(const graph::AdjacencyList<std::int32_t>& c_d0_0,
       });
   std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
 
-  std::vector<std::array<std::int32_t, 2>> edges(num_edges);
+  std::unique_ptr<std::array<std::int32_t, 2>[]> edge_buffer
+      = std::make_unique_for_overwrite<std::array<std::int32_t, 2>[]>(
+          num_edges);
+  std::span<std::array<std::int32_t, 2>> edges(edge_buffer.get(), num_edges);
   common::for_each_range(
       num_edges, num_threads,
       [&edge_vertices, &add, &offsets, &edges](std::int32_t e0, std::int32_t e1)
