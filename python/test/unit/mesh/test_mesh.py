@@ -1039,20 +1039,36 @@ def test_mesh_single_process_distribution(partitioner):
             assert adj.links(i).size == 2
 
 
-def test_create_connectivity_num_threads() -> None:
+@pytest.mark.parametrize(
+    "cell_type, n", [(CellType.tetrahedron, 12), (CellType.hexahedron, 21), (CellType.prism, 17)]
+)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_create_connectivity_num_threads(cell_type: CellType, n: int, reverse: bool) -> None:
     """Connectivity must not depend on the number of threads."""
-    pairs = ((0, 3), (1, 3), (2, 1), (1, 2))
+    # At least 8192 cells, so that the loops over entities are split
+    # into several sub-ranges. Edge-to-facet is computed differently if
+    # facet-to-edge exists, so the pairs are created in both orders.
+    pairs = [(0, 3), (1, 3), (2, 3), (0, 1), (0, 2), (2, 1), (1, 2), (3, 3)]
+    order = pairs[::-1] if reverse else pairs
 
     def connectivity(num_threads: int) -> list[graph.AdjacencyList]:
         # Partitioners may not be deterministic, so use one rank per mesh
-        topology = create_unit_cube(MPI.COMM_SELF, 3, 3, 3).topology
-        for d0, d1 in pairs:
+        topology = create_unit_cube(MPI.COMM_SELF, n, n, n, cell_type).topology
+        for d0, d1 in order:
             topology.create_connectivity(d0, d1, num_threads=num_threads)
-        return [topology.connectivity(d0, d1) for d0, d1 in pairs]
+        types = topology.entity_types
+        return [
+            topology.connectivity((d0, i0), (d1, i1))
+            for d0, d1 in pairs
+            for i0 in range(len(types[d0]))
+            for i1 in range(len(types[d1]))
+        ]
 
-    for c, c_ref in zip(connectivity(3), connectivity(1), strict=True):
-        np.testing.assert_array_equal(c.array, c_ref.array)
-        np.testing.assert_array_equal(c.offsets, c_ref.offsets)
+    c_ref = connectivity(1)
+    for num_threads in (2, 3, 7, 64):
+        for c, c1 in zip(connectivity(num_threads), c_ref, strict=True):
+            np.testing.assert_array_equal(c.array, c1.array)
+            np.testing.assert_array_equal(c.offsets, c1.offsets)
 
     topology = create_unit_cube(MPI.COMM_WORLD, 2, 2, 2).topology
     with pytest.raises(ValueError, match="num_threads must be >= 1"):

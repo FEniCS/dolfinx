@@ -364,9 +364,7 @@ namespace impl
 /// cells per celltype.
 /// @param[in] local_dual_graph Previously built graph and unmatched facets
 /// for a single cell type with unchanged owned cell order, if available.
-/// @param[in] num_threads Number of threads to use when building the
-/// local dual graph and, if `reorder_fn` is empty, computing the
-/// reverse Cuthill-McKee reordering. Must be >= 1.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
 /// @return Boundary vertices (for all cell types).
 std::vector<std::int64_t>
 reorder_cells(const graph::Reorder& reorder_fn,
@@ -1360,9 +1358,7 @@ std::vector<double> compute_cell_centroids(
 /// graph if `partitioner` holds a graph::partition_fn or a
 /// graph::hybrid_partition_fn; has no effect if it holds a
 /// graph::geom_partition_fn, which never needs the dual graph.
-/// @param[in] num_threads Number of threads to use when building the
-/// mesh dual graph and the cell centroids. Must be >= 1. Used only if
-/// `partitioner` holds a function.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
 /// @param[in] commg Communicator that `x` is distributed on. Used only
 /// if `partitioner` holds a graph::geom_partition_fn or a
 /// graph::hybrid_partition_fn.
@@ -1476,16 +1472,12 @@ partition_cells(MPI_Comm comm, MPI_Comm commt,
                    &num_threads, size,
                    &local_dual_graph]() -> graph::AdjacencyList<std::int64_t>
             {
+              auto [distributed, local] = build_dual_graph_with_local(
+                  commt, celltypes, topology_view, max_facet_to_cell_links,
+                  num_threads);
               if (size == 1 and celltypes.size() == 1)
-              {
-                auto [distributed, local] = build_dual_graph_with_local(
-                    commt, celltypes, topology_view, max_facet_to_cell_links,
-                    num_threads);
                 local_dual_graph.emplace(std::move(local));
-                return std::move(distributed);
-              }
-              return build_dual_graph(commt, celltypes, topology_view,
-                                      max_facet_to_cell_links, num_threads);
+              return std::move(distributed);
             };
 
             // `dest` is already correct for graph::geom_partition_fn (set
@@ -1572,9 +1564,8 @@ partition_cells(MPI_Comm comm, MPI_Comm commt,
     if (local_dual_graph)
     {
       const std::int64_t num_cells = local_dual_graph->graph.num_nodes();
-      if (!ghost_owners.front().empty()
-          or !std::ranges::equal(original_idx1.front(),
-                                 std::views::iota(std::int64_t(0), num_cells)))
+      if (!std::ranges::equal(original_idx1.front(),
+                              std::views::iota(std::int64_t(0), num_cells)))
       {
         local_dual_graph.reset();
       }
