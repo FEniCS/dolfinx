@@ -545,14 +545,8 @@ public:
   void multT(Vector<value_type>& x, Vector<value_type>& y) const;
 
   /// @brief Get MPI communicator that matrix is defined on.
-  /// When reverse scatter is disabled, use the row index map communicator.
-  MPI_Comm comm() const
-  {
-    if (_comm.comm() == MPI_COMM_NULL)
-      return _index_maps[0]->comm();
-
-    return _comm.comm();
-  }
+  /// When reverse scatter is disabled, this returns MPI_COMM_NULL.
+  MPI_Comm comm() const { return _comm.comm(); }
 
   /// @brief Index map for the row or column space.
   ///
