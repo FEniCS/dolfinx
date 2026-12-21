@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Generic, TypeVar
+from operator import index
+from typing import TYPE_CHECKING, Generic, SupportsIndex, TypeVar
 
 from mpi4py import MPI as _MPI
 
@@ -263,6 +264,15 @@ class SparsityPattern:
         return self._cpp_object.graph
 
 
+def _data_block_sizes(bs: SupportsIndex | Sequence[SupportsIndex]) -> tuple[int, int]:
+    """Return the row and column sizes of a data block."""
+    if isinstance(bs, Sequence):
+        row_bs, col_bs = bs
+        return index(row_bs), index(col_bs)
+    size = index(bs)
+    return size, size
+
+
 class MatrixCSR(Generic[Scalar]):
     """Distributed compressed sparse row matrix."""
 
@@ -362,47 +372,53 @@ class MatrixCSR(Generic[Scalar]):
         x: npt.NDArray[Scalar],
         rows: npt.NDArray[np.int32],
         cols: npt.NDArray[np.int32],
-        bs: int = 1,
+        bs: SupportsIndex | Sequence[SupportsIndex] = 1,
     ) -> None:
         """Add a block of values in the matrix.
 
         Args:
             x: Row-major values, of size
-                ``rows.size * bs * cols.size * bs``.
-            rows: Process-local row block indices, including ghost rows.
-            cols: Process-local column block indices.
-            bs: Data block size.
+                ``(rows.size * row_bs) * (cols.size * col_bs)``.
+            rows: Process-local row indices in units of ``row_bs``,
+                including ghost rows.
+            cols: Process-local column indices in units of ``col_bs``.
+            bs: Data block sizes ``(row_bs, col_bs)``, or one integer
+                for square data blocks. These sizes may differ from
+                the matrix block sizes.
 
         Raises:
-            ValueError: If ``bs`` is not positive or ``x`` has the wrong
-                size.
+            ValueError: If a block size is not positive, a sequence
+                does not contain two sizes, or ``x`` has the wrong size.
+            TypeError: If a block size is not an integer.
             IndexError: If an entry is not in the sparsity pattern or,
                 in debug builds only, a row block is outside the local
                 matrix or a column index is negative.
 
         Note:
             Release builds do not check ``rows`` and ``cols`` bounds;
-            out-of-range indices are undefined behavior. If ``bs > 1``
-            and the matrix block size is 1 (including
+            out-of-range indices are undefined behavior. If ``col_bs > 1``
+            and the matrix is scalar-blocked (including
             ``BlockMode.expanded``), Release builds check only the
             first column of each data block against the sparsity
             pattern. Inserting a block that is only partly in the
             pattern is then undefined behavior.
         """
-        self._cpp_object.add(x, rows, cols, bs)  # type: ignore[arg-type]
+        row_bs, col_bs = _data_block_sizes(bs)
+        self._cpp_object.add(x, rows, cols, row_bs, col_bs)  # type: ignore[arg-type]
 
     def set(
         self,
         x: npt.NDArray[Scalar],
         rows: npt.NDArray[np.int32],
         cols: npt.NDArray[np.int32],
-        bs: int = 1,
+        bs: SupportsIndex | Sequence[SupportsIndex] = 1,
     ) -> None:
         """Set a block of values in the matrix.
 
         Arguments, exceptions and notes are as for :meth:`add`.
         """
-        self._cpp_object.set(x, rows, cols, bs)  # type: ignore[arg-type]
+        row_bs, col_bs = _data_block_sizes(bs)
+        self._cpp_object.set(x, rows, cols, row_bs, col_bs)  # type: ignore[arg-type]
 
     def set_value(self, x: Scalar) -> None:
         """Set all non-zero entries to a value.
