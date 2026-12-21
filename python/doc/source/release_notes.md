@@ -315,14 +315,17 @@ Mesh reading and construction uses threaded topology and permutation routines
 and more efficient sorting for large meshes. Both `XDMFFile.read_mesh` and
 `dolfinx.io.vtkhdf.read_mesh` now accept `num_threads`. Set it to the number of
 threads per MPI rank to use when building the imported mesh. The same option is
-available for `Mesh.h`, `cell_normals`, `compute_midpoints`, and
-`entities_to_geometry`. [#4302](https://github.com/FEniCS/dolfinx/pull/4302),
+available for `Mesh.h`, `cell_normals`, `compute_midpoints`,
+`entities_to_geometry`, `functionspace`, `create_dofmaps`, and
+`FunctionSpace.collapse` and `Function.collapse`.
+[#4302](https://github.com/FEniCS/dolfinx/pull/4302),
 [#4319](https://github.com/FEniCS/dolfinx/pull/4319),
 [#4396](https://github.com/FEniCS/dolfinx/pull/4396),
 [#4527](https://github.com/FEniCS/dolfinx/pull/4527),
 [#4380](https://github.com/FEniCS/dolfinx/pull/4380),
 [#4746](https://github.com/FEniCS/dolfinx/pull/4746),
-[#4758](https://github.com/FEniCS/dolfinx/pull/4758).
+[#4758](https://github.com/FEniCS/dolfinx/pull/4758),
+[#4812](https://github.com/FEniCS/dolfinx/pull/4812).
 
 **Breaking changes**
 
