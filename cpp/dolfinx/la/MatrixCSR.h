@@ -506,15 +506,7 @@ public:
 
   /// @brief Get MPI communicator that matrix is defined on.
   /// When reverse scatter is disabled, this returns MPI_COMM_NULL.
-  /// @brief Get MPI communicator that matrix is defined on.
-  /// Before setup_scatter_rev() is called, returns the row index
-  /// map communicator.
-  MPI_Comm comm() const
-  {
-    if (_comm.comm() == MPI_COMM_NULL)
-      return _index_maps[0]->comm();
-    return _comm.comm();
-  }
+  MPI_Comm comm() const { return _comm.comm(); }
 
   /// @brief Index map for the row or column space.
   ///
