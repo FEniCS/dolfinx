@@ -385,11 +385,12 @@ get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
     // Each thread takes a range of entities and appends to its own
     // buffers; concatenating those in range order gives the same
     // result as one serial pass.
-    std::vector<std::vector<std::int64_t>> e2l_t(num_threads);
+    const int num_ranges = common::num_sub_ranges(entity_count, num_threads);
+    std::vector<std::vector<std::int64_t>> e2l_t(num_ranges);
     std::vector<std::vector<std::vector<std::int64_t>>> send_entities_t(
-        num_threads, std::vector<std::vector<std::int64_t>>(all_ranks.size()));
+        num_ranges, std::vector<std::vector<std::int64_t>>(all_ranks.size()));
     std::vector<std::vector<std::vector<std::int32_t>>> send_index_t(
-        num_threads, std::vector<std::vector<std::int32_t>>(all_ranks.size()));
+        num_ranges, std::vector<std::vector<std::int32_t>>(all_ranks.size()));
     common::for_each_range(
         entity_count, num_threads,
         [&first_instance, &entity_list, num_vertices_per_e, &vertex_ranks,
@@ -404,23 +405,18 @@ get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
 
     entity_to_local_idx = common::concatenate(std::move(e2l_t));
 
-    // Pack rank-major, then in thread (entity) order
-    for (std::size_t r = 0; r < all_ranks.size(); ++r)
-      for (int i = 0; i < num_threads; ++i)
-        send_sizes[r] += send_entities_t[i][r].size();
-    std::size_t num_send
-        = std::reduce(send_sizes.begin(), send_sizes.end(), std::size_t(0));
-    send_buffer.reserve(num_send);
-    send_index.reserve(num_send / num_vertices_per_e);
+    // Pack rank-major, then in range (entity) order
     for (std::size_t r = 0; r < all_ranks.size(); ++r)
     {
-      for (int i = 0; i < num_threads; ++i)
+      const std::size_t size0 = send_buffer.size();
+      for (int i = 0; i < num_ranges; ++i)
       {
         send_buffer.insert(send_buffer.end(), send_entities_t[i][r].begin(),
                            send_entities_t[i][r].end());
         send_index.insert(send_index.end(), send_index_t[i][r].begin(),
                           send_index_t[i][r].end());
       }
+      send_sizes[r] = send_buffer.size() - size0;
     }
 
     // Rows are [vglobal..., id] and unique by vglobal, so sort by the
@@ -897,10 +893,6 @@ compute_entities_by_key_matching(
       }
     }
 
-    // First instance of each entity, grouped by the range that labelled
-    // it
-    std::vector<std::vector<std::int32_t>> first_instance_t(num_threads);
-
     common::Timer timer_number(
         "Compute entities by key matching: number entities");
 
@@ -909,8 +901,12 @@ compute_entities_by_key_matching(
         = dolfinx::sort_by_perm(entity_list_sorted, num_threads);
 
     // Label uniquely. Each range labels its entities from zero; a
-    // second pass adds the counts of the preceding ranges.
-    std::vector<std::array<std::size_t, 2>> labelled_t(num_threads);
+    // second pass adds the counts of the preceding ranges. The first
+    // instance of each entity is grouped by the range that labelled it.
+    const int num_ranges
+        = common::num_sub_ranges(sort_order.size(), num_threads);
+    std::vector<std::vector<std::int32_t>> first_instance_t(num_ranges);
+    std::vector<std::array<std::size_t, 2>> labelled_t(num_ranges);
     const std::vector<std::int32_t> label_offsets
         = common::for_each_range_offsets(
             sort_order.size(), num_threads,
@@ -923,20 +919,21 @@ compute_entities_by_key_matching(
             });
 
     // Range 0 is already numbered from zero, so needs no shift
-    common::for_each_range(label_offsets.size() - 1, num_threads,
-                           [&sort_order, &label_offsets, &labelled_t,
-                            entity_index](std::size_t i0, std::size_t i1)
-                           {
-                             for (std::size_t i = i0; i < i1; ++i)
-                             {
-                               const std::int32_t offset = label_offsets[i];
-                               if (offset == 0)
-                                 continue;
-                               for (std::size_t p = labelled_t[i][0];
-                                    p < labelled_t[i][1]; ++p)
-                                 entity_index[sort_order[p]] += offset;
-                             }
-                           });
+    common::for_each_range(
+        label_offsets.size() - 1, num_threads,
+        [&sort_order, &label_offsets, &labelled_t, entity_index](std::size_t i0,
+                                                                 std::size_t i1)
+        {
+          for (std::size_t i = i0; i < i1; ++i)
+          {
+            const std::int32_t offset = label_offsets[i];
+            if (offset == 0)
+              continue;
+            for (std::size_t p = labelled_t[i][0]; p < labelled_t[i][1]; ++p)
+              entity_index[sort_order[p]] += offset;
+          }
+        },
+        1);
 
     first_instance = common::concatenate(std::move(first_instance_t));
     if (defer_orientation)
@@ -1069,8 +1066,10 @@ compute_from_transpose(const graph::AdjacencyList<std::int32_t>& c_d1_d0,
                        std::int32_t num_entities_d0, int num_threads)
 {
   const std::int32_t num_entities_d1 = c_d1_d0.num_nodes();
+  const std::size_t num_links = c_d1_d0.array().size();
+  const int num_groups = common::num_sub_ranges(num_links, num_threads);
   std::vector<std::int32_t> offsets(num_entities_d0 + 1, 0);
-  if (num_threads == 1 or num_entities_d0 == 0)
+  if (num_groups == 1)
   {
     for (std::int32_t e0 : c_d1_d0.array())
       ++offsets[e0];
@@ -1089,10 +1088,9 @@ compute_from_transpose(const graph::AdjacencyList<std::int32_t>& c_d1_d0,
   // (d0, d1) pairs are first scattered stably into coarse bands of 2^shift
   // consecutive d0 entities. Each thread then owns whole bands, and the
   // pairs of a band are in increasing d1 order.
-  const int shift = common::band_shift(num_entities_d0, num_threads);
+  const int shift = common::band_shift(num_entities_d0 - 1, num_threads);
   const std::size_t num_bands = ((num_entities_d0 - 1) >> shift) + 1;
 
-  const std::size_t num_links = c_d1_d0.array().size();
   std::unique_ptr<std::array<std::int32_t, 2>[]> pairs
       = std::make_unique_for_overwrite<std::array<std::int32_t, 2>[]>(
           num_links);
@@ -1120,7 +1118,6 @@ compute_from_transpose(const graph::AdjacencyList<std::int32_t>& c_d1_d0,
 
   // The links of a band start at its first pair, so each band is counted
   // and filled independently
-  const int num_groups = common::num_sub_ranges(num_bands, num_threads);
   const std::vector<std::size_t> group_band
       = common::balanced_groups(band_start, num_groups);
   std::vector<std::int32_t> connections(num_links);
@@ -1129,28 +1126,27 @@ compute_from_transpose(const graph::AdjacencyList<std::int32_t>& c_d1_d0,
       [&group_band, &band_start, &pairs, &offsets, &connections, shift,
        num_entities_d0](std::int64_t g0, std::int64_t g1)
       {
-        std::vector<std::int32_t> pos(std::size_t(1) << shift);
         for (std::size_t b = group_band[g0]; b < group_band[g1]; ++b)
         {
+          // As in the serial case, within the band's entities
           const std::span<const std::array<std::int32_t, 2>> band(
               pairs.get() + band_start[b], pairs.get() + band_start[b + 1]);
           const std::int64_t e_begin = std::int64_t(b) << shift;
           const std::int64_t e_end = std::min<std::int64_t>(
-              e_begin + std::ssize(pos), num_entities_d0);
-
-          std::ranges::fill(pos, 0);
-          for (auto [e0, e1] : band)
-            ++pos[e0 - e_begin];
+              e_begin + (std::int64_t(1) << shift), num_entities_d0);
+          for (const std::array<std::int32_t, 2>& p : band)
+            ++offsets[p[0]];
           std::int32_t offset = band_start[b];
           for (std::int64_t e = e_begin; e < e_end; ++e)
           {
+            offset += offsets[e];
             offsets[e] = offset;
-            offset += std::exchange(pos[e - e_begin], offset);
           }
-          for (auto [e0, e1] : band)
-            connections[pos[e0 - e_begin]++] = e1;
+          for (auto [e0, e1] : std::views::reverse(band))
+            connections[--offsets[e0]] = e1;
         }
-      });
+      },
+      1);
   offsets.back() = num_links;
 
   return graph::AdjacencyList(std::move(connections), std::move(offsets));
@@ -1205,7 +1201,10 @@ compute_from_map(const graph::AdjacencyList<std::int32_t>& c_d0_0,
       });
   std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
 
-  std::vector<std::array<std::int32_t, 2>> edges(num_edges);
+  std::unique_ptr<std::array<std::int32_t, 2>[]> edge_buffer
+      = std::make_unique_for_overwrite<std::array<std::int32_t, 2>[]>(
+          num_edges);
+  std::span<std::array<std::int32_t, 2>> edges(edge_buffer.get(), num_edges);
   common::for_each_range(
       num_edges, num_threads,
       [&edge_vertices, &add, &offsets, &edges](std::int32_t e0, std::int32_t e1)
