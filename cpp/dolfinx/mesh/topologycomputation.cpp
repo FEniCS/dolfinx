@@ -923,20 +923,21 @@ compute_entities_by_key_matching(
             });
 
     // Range 0 is already numbered from zero, so needs no shift
-    common::for_each_range(label_offsets.size() - 1, num_threads,
-                           [&sort_order, &label_offsets, &labelled_t,
-                            entity_index](std::size_t i0, std::size_t i1)
-                           {
-                             for (std::size_t i = i0; i < i1; ++i)
-                             {
-                               const std::int32_t offset = label_offsets[i];
-                               if (offset == 0)
-                                 continue;
-                               for (std::size_t p = labelled_t[i][0];
-                                    p < labelled_t[i][1]; ++p)
-                                 entity_index[sort_order[p]] += offset;
-                             }
-                           });
+    common::for_each_range(
+        label_offsets.size() - 1, num_threads,
+        [&sort_order, &label_offsets, &labelled_t, entity_index](std::size_t i0,
+                                                                 std::size_t i1)
+        {
+          for (std::size_t i = i0; i < i1; ++i)
+          {
+            const std::int32_t offset = label_offsets[i];
+            if (offset == 0)
+              continue;
+            for (std::size_t p = labelled_t[i][0]; p < labelled_t[i][1]; ++p)
+              entity_index[sort_order[p]] += offset;
+          }
+        },
+        1);
 
     first_instance = common::concatenate(std::move(first_instance_t));
     if (defer_orientation)
