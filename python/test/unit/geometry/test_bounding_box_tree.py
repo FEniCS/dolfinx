@@ -323,7 +323,7 @@ def _entities_containing(mesh, dim, candidates, p):
     if len(candidates) == 0:
         return candidates
     d2 = squared_distance(mesh, dim, candidates, np.tile(p, (len(candidates), 1)))
-    return candidates[d2 < np.sqrt(np.finfo(p.dtype).eps)]
+    return candidates[d2 < np.finfo(p.dtype).eps]
 
 
 @pytest.mark.parametrize("dim", [0, 1, 2])
