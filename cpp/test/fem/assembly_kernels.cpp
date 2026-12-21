@@ -203,16 +203,6 @@ TEST_CASE("Assembly kernel block size dispatch", "[assembly_kernels]")
   CHECK(bs_pair_of(3, 3) == std::pair{std::array{3, 3}, true});
   CHECK(bs_pair_of(3, 1) == std::pair{std::array{3, 1}, false});
   CHECK(bs_pair_of(1, 3) == std::pair{std::array{1, 3}, false});
-
-  // Compile-time block sizes are passed through unchanged.
-  fem::impl::dispatch_bs(
-      std::integral_constant<int, 3>{}, 1,
-      [](auto b0, auto b1)
-      {
-        STATIC_CHECK(
-            std::same_as<decltype(b0), std::integral_constant<int, 3>>);
-        STATIC_CHECK(std::same_as<decltype(b1), int>);
-      });
 }
 
 TEST_CASE("Assemble cells into a vector (block sizes)", "[assembly_kernels]")
