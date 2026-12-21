@@ -316,8 +316,8 @@ and more efficient sorting for large meshes. Both `XDMFFile.read_mesh` and
 `dolfinx.io.vtkhdf.read_mesh` now accept `num_threads`. Set it to the number of
 threads per MPI rank to use when building the imported mesh. The same option is
 available for `Mesh.h`, `cell_normals`, `compute_midpoints`,
-`entities_to_geometry`, `functionspace`, `create_dofmaps`, and
-`FunctionSpace.collapse` and `Function.collapse`.
+`entities_to_geometry`, `functionspace`, `create_dofmaps`,
+`FunctionSpace.collapse`, and `Function.collapse`.
 [#4302](https://github.com/FEniCS/dolfinx/pull/4302),
 [#4319](https://github.com/FEniCS/dolfinx/pull/4319),
 [#4396](https://github.com/FEniCS/dolfinx/pull/4396),
