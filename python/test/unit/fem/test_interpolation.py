@@ -21,9 +21,11 @@ from dolfinx.fem import (
     Expression,
     Function,
     assemble_scalar,
+    coordinate_element,
     create_interpolation_data,
     form,
     functionspace,
+    interpolate_geometry,
 )
 from dolfinx.geometry import bb_tree, compute_collisions_points
 from dolfinx.mesh import (
@@ -1199,9 +1201,33 @@ def test_nonmatching_mesh_single_cell_overlap_interpolation(xtype) -> None:
     assert np.isclose(l2_error, 0.0, rtol=np.finfo(xtype).eps, atol=np.finfo(xtype).eps)
 
 
-def test_submesh_interpolation():
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        np.float32,
+        np.float64,
+        pytest.param(
+            np.complex64,
+            marks=pytest.mark.xfail(
+                sys.platform.startswith("win32"),
+                raises=NotImplementedError,
+                reason="missing _Complex",
+            ),
+        ),
+        pytest.param(
+            np.complex128,
+            marks=pytest.mark.xfail(
+                sys.platform.startswith("win32"),
+                raises=NotImplementedError,
+                reason="missing _Complex",
+            ),
+        ),
+    ],
+)
+def test_submesh_interpolation(dtype):
     """Test interpolation of a function between a sub-mesh and its parent mesh."""
-    mesh = create_unit_square(MPI.COMM_WORLD, 6, 7)
+    xdtype = dtype(0).real.dtype
+    mesh = create_unit_square(MPI.COMM_WORLD, 6, 7, dtype=xdtype)
 
     def left_locator(x):
         return x[0] <= 0.5 + 1e-14
@@ -1213,11 +1239,11 @@ def test_submesh_interpolation():
     cells = locate_entities(mesh, tdim, left_locator)
     submesh, entity_map, _, _ = create_submesh(mesh, tdim, cells)
 
-    u0 = Function(functionspace(mesh, ("Lagrange", 2)))
+    u0 = Function(functionspace(mesh, ("Lagrange", 2)), dtype=dtype)
     u0.interpolate(ref_func)
 
     V1 = functionspace(submesh, ("DG", 3))
-    u1 = Function(V1)
+    u1 = Function(V1, dtype=dtype)
 
     smsh_cell_imap = submesh.topology.index_map(tdim)
     smsh_cells = np.arange(smsh_cell_imap.size_local + smsh_cell_imap.num_ghosts)
@@ -1227,32 +1253,71 @@ def test_submesh_interpolation():
     # 'sub'0mesh)
     u1.interpolate(u0, cells0=parent_cells, cells1=smsh_cells)
 
-    u1_exact = Function(V1)
+    u1_exact = Function(V1, dtype=dtype)
     u1_exact.interpolate(ref_func)
-    atol = 10 * np.finfo(default_scalar_type).resolution
+    atol = 5 * np.finfo(dtype).resolution
     np.testing.assert_allclose(u1_exact.x.array, u1.x.array, atol=atol)
 
     # Interpolate an Expression of Functions on both meshes, u1 (on the
     # sub-mesh) and grad(u0) (on the full mesh), into a Function on the
     # sub-mesh
     W1 = functionspace(submesh, ("DG", 3, (mesh.geometry.dim,)))
-    w1 = Function(W1)
-    expr = Expression(u1 * ufl.grad(u0), W1.element.interpolation_points, entity_maps=[entity_map])
+    w1 = Function(W1, dtype=dtype)
+    expr = Expression(
+        u1 * ufl.grad(u0), W1.element.interpolation_points, entity_maps=[entity_map], dtype=dtype
+    )
     w1.interpolate(expr)
-    w1_exact = Function(W1)
+    w1_exact = Function(W1, dtype=dtype)
     w1_exact.interpolate(lambda x: ref_func(x) * np.vstack((np.ones_like(x[0]), 2 * x[1])))
-    np.testing.assert_allclose(w1_exact.x.array, w1.x.array, atol=atol)
+    # Rounding errors in grad(u0) grow like eps*|u|/h
+    grad_atol = 500 * np.finfo(dtype).eps
+    np.testing.assert_allclose(w1_exact.x.array, w1.x.array, atol=grad_atol)
+
+    # Expression with coefficients only on the full mesh
+    g1 = Function(W1, dtype=dtype)
+    g1.interpolate(
+        Expression(
+            ufl.grad(u0), W1.element.interpolation_points, entity_maps=[entity_map], dtype=dtype
+        )
+    )
+    g1_exact = Function(W1, dtype=dtype)
+    g1_exact.interpolate(lambda x: np.vstack((np.ones_like(x[0]), 2 * x[1])))
+    np.testing.assert_allclose(g1_exact.x.array, g1.x.array, atol=grad_atol)
 
     # Map from sub to parent
     W = functionspace(mesh, ("DG", 4))
-    w = Function(W)
+    w = Function(W, dtype=dtype)
 
     # Interpolate Function defined on sub-mesh (u1_exact) to the part of
     # a Function on the full mesh (w)
     w.interpolate(u1_exact, cells0=np.arange(len(parent_cells)), cells1=parent_cells)
-    w_exact = Function(W)
+    w_exact = Function(W, dtype=dtype)
     w_exact.interpolate(ref_func, cells0=cells)
     np.testing.assert_allclose(w.x.array, w_exact.x.array, atol=atol)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_expression_interpolation_curved_mesh(dtype):
+    """Test interpolation from a curved mesh sharing the topology of u1."""
+    mesh = create_unit_square(MPI.COMM_WORLD, 4, 4, dtype=dtype)
+    curved = interpolate_geometry(mesh, coordinate_element(CellType.triangle, 2, dtype=dtype))
+    x = curved.geometry.x
+    x[:, 1] += 0.1 * x[:, 0] * (1 - x[:, 0])
+
+    # Physical y-coordinate of the curved mesh, so grad(u0) = (0, 1)
+    u0 = Function(functionspace(curved, ("Lagrange", 2)), dtype=dtype)
+    u0.interpolate(lambda x: x[1])
+
+    V = functionspace(mesh, ("DG", 1, (mesh.geometry.dim,)))
+    w = Function(V, dtype=dtype)
+    expr = Expression(ufl.grad(u0), V.element.interpolation_points, dtype=dtype)
+    cell_map = mesh.topology.index_map(mesh.topology.dim)
+    cells = np.arange(cell_map.size_local + cell_map.num_ghosts, dtype=np.int32)
+    w.interpolate(expr, cells0=cells, cells1=cells)
+    values = w.x.array.reshape(-1, mesh.geometry.dim)
+    atol = 100 * np.finfo(dtype).eps
+    np.testing.assert_allclose(values[:, 0], 0, atol=atol)
+    np.testing.assert_allclose(values[:, 1], 1, atol=atol)
 
 
 def xtest_submesh_expression_interpolation():
