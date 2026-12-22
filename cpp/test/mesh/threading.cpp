@@ -1,0 +1,229 @@
+// Copyright (C) 2026 Garth N. Wells
+//
+// This file is part of DOLFINx (https://www.fenicsproject.org)
+//
+// SPDX-License-Identifier:    LGPL-3.0-or-later
+//
+// Unit tests for threaded mesh creation. Mesh construction and entity
+// computation are split across threads by range, with each range
+// writing its own output and the ranges joined in order, so a threaded
+// run must reproduce a serial one exactly -- not merely agree on
+// entity counts.
+//
+// Note: run on more than one rank for full cover. The dual graph only
+// reaches the result through the partitioner, and entity sharing only
+// exists between ranks, so a single-rank run exercises the threading in
+// graphbuild.cpp and topologycomputation.cpp without being able to
+// observe it.
+
+#include "cube.h"
+#include <array>
+#include <catch2/catch_test_macros.hpp>
+#include <cstddef>
+#include <cstdint>
+#include <dolfinx/common/IndexMap.h>
+#include <dolfinx/common/MPI.h>
+#include <dolfinx/fem/CoordinateElement.h>
+#include <dolfinx/graph/AdjacencyList.h>
+#include <dolfinx/graph/ordering.h>
+#include <dolfinx/graph/partition.h>
+#include <dolfinx/graph/partitioners.h>
+#include <dolfinx/mesh/Geometry.h>
+#include <dolfinx/mesh/Mesh.h>
+#include <dolfinx/mesh/Topology.h>
+#include <dolfinx/mesh/cell_types.h>
+#include <dolfinx/mesh/graphbuild.h>
+#include <dolfinx/mesh/utils.h>
+#include <memory>
+#include <mpi.h>
+#include <numeric>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+using namespace dolfinx;
+
+namespace
+{
+
+/// @brief Everything about a mesh's topology that threading must not
+/// perturb: for each dimension, the index map (local/ghost counts,
+/// ghost global indices and their owners), entity-vertex
+/// and cell-entity connectivity, plus permutations and inter-process facets.
+struct Fingerprint
+{
+  std::vector<std::int64_t> ints;
+  std::vector<std::uint32_t> perms;
+
+  bool operator==(const Fingerprint&) const = default;
+};
+
+/// @brief Build the cube mesh with `num_threads` threads and fingerprint
+/// its topology and geometry dofmap.
+Fingerprint build(MPI_Comm comm, std::span<const std::int64_t> cells,
+                  std::span<const double> x, std::array<std::size_t, 2> xshape,
+                  int num_threads,
+                  const graph::partition_fn& partitioner
+                  = graph::partition_graph,
+                  mesh::GhostMode ghost_mode = mesh::GhostMode::shared_facet)
+{
+  fem::CoordinateElement<double> element(mesh::CellType::tetrahedron, 1);
+  mesh::Mesh<double> mesh = mesh::create_mesh(
+      comm, comm, std::vector<std::span<const std::int64_t>>{cells},
+      std::vector<fem::CoordinateElement<double>>{element}, comm, x, xshape,
+      graph::Partitioner{.fn = partitioner}, ghost_mode, 2, num_threads);
+
+  const int tdim = mesh.topology()->dim();
+  for (int d = 1; d < tdim; ++d)
+    mesh.topology_mutable()->create_entities(d, num_threads);
+  mesh.topology_mutable()->create_cell_permutations(num_threads);
+
+  Fingerprint f;
+  for (int d = 0; d <= tdim; ++d)
+  {
+    auto im = mesh.topology()->index_map(d);
+    REQUIRE(im);
+    f.ints.insert(f.ints.end(), {im->size_local(), im->num_ghosts()});
+    f.ints.insert(f.ints.end(), im->ghosts().begin(), im->ghosts().end());
+    f.ints.insert(f.ints.end(), im->owners().begin(), im->owners().end());
+
+    if (auto c = mesh.topology()->connectivity(d, 0))
+    {
+      f.ints.insert(f.ints.end(), c->array().begin(), c->array().end());
+      f.ints.insert(f.ints.end(), c->offsets().begin(), c->offsets().end());
+    }
+    if (d > 0 and d < tdim)
+    {
+      auto c = mesh.topology()->connectivity(tdim, d);
+      REQUIRE(c);
+      f.ints.insert(f.ints.end(), c->array().begin(), c->array().end());
+      f.ints.insert(f.ints.end(), c->offsets().begin(), c->offsets().end());
+    }
+  }
+
+  const std::vector<std::int32_t>& ipf = mesh.topology()->interprocess_facets();
+  f.ints.insert(f.ints.end(), ipf.begin(), ipf.end());
+
+  const mesh::Geometry<double>& geometry = mesh.geometry();
+  std::shared_ptr<const common::IndexMap> gim = geometry.index_map();
+  f.ints.insert(f.ints.end(), {gim->size_local(), gim->num_ghosts()});
+  f.ints.insert(f.ints.end(), gim->ghosts().begin(), gim->ghosts().end());
+  f.ints.insert(f.ints.end(), gim->owners().begin(), gim->owners().end());
+  for (auto dofmap : geometry.dofmaps())
+  {
+    std::span<const std::int32_t> gdofs(dofmap.data_handle(), dofmap.size());
+    f.ints.insert(f.ints.end(), gdofs.begin(), gdofs.end());
+  }
+
+  f.perms = mesh.topology()->get_cell_permutation_info();
+  return f;
+}
+} // namespace
+
+TEST_CASE("Threaded mesh creation matches serial", "[mesh][threading]")
+{
+  MPI_Comm comm = MPI_COMM_WORLD;
+  constexpr std::int64_t n = 16;
+  auto [cells, x] = test::cube(comm, n);
+  std::array<std::size_t, 2> xshape = {x.size() / 3, 3};
+
+  for (mesh::GhostMode ghost_mode :
+       {mesh::GhostMode::none, mesh::GhostMode::shared_facet})
+  {
+    INFO("ghost_mode = " << static_cast<int>(ghost_mode));
+    // Partition once: repeated partitioner calls can produce different
+    // destinations for the same graph. Compare graphs before replaying.
+    std::optional<graph::AdjacencyList<std::int64_t>> serial_graph;
+    std::optional<graph::AdjacencyList<std::int32_t>> destinations;
+    const graph::partition_fn partitioner =
+        [&serial_graph, &destinations](
+            MPI_Comm c, int nparts, const graph::AdjacencyList<std::int64_t>& g,
+            std::optional<std::span<const std::int32_t>> node_weights,
+            std::optional<std::span<const std::int32_t>> edge_weights,
+            bool ghosting) -> graph::AdjacencyList<std::int32_t>
+    {
+      if (!serial_graph)
+      {
+        serial_graph = g;
+        destinations = graph::partition_graph(c, nparts, g, node_weights,
+                                              edge_weights, ghosting);
+      }
+      else
+        CHECK(g == *serial_graph);
+      return *destinations;
+    };
+
+    const Fingerprint serial
+        = build(comm, cells, x, xshape, 1, partitioner, ghost_mode);
+
+    // More threads than the hardware has is deliberate: the work split is
+    // by range, not by core, so the results must not depend on either
+    for (int num_threads : {2, 3, 4, 8, 16})
+    {
+      INFO("num_threads = " << num_threads);
+      CHECK(build(comm, cells, x, xshape, num_threads, partitioner, ghost_mode)
+            == serial);
+    }
+  }
+}
+
+TEST_CASE("Mesh creation rejects num_threads < 1", "[mesh][threading]")
+{
+  MPI_Comm comm = MPI_COMM_WORLD;
+  constexpr std::int64_t n = 2;
+  auto [cells, x] = test::cube(comm, n);
+  std::array<std::size_t, 2> xshape = {x.size() / 3, 3};
+  CHECK_THROWS_AS(build(comm, cells, x, xshape, 0), std::invalid_argument);
+}
+
+TEST_CASE("Cell reordering uses the graph of retained cells",
+          "[mesh][threading]")
+{
+  auto [cells, x] = test::cube(MPI_COMM_SELF, 2);
+  constexpr mesh::CellType cell_type = mesh::CellType::tetrahedron;
+  const std::array types{cell_type};
+  const std::vector elements{fem::CoordinateElement<double>(cell_type, 1)};
+  const std::vector<std::span<const std::int64_t>> input{cells};
+  const std::array<std::size_t, 2> xshape{x.size() / 3, 3};
+
+  for (int num_dropped : {0, 1})
+  {
+    INFO("Dropped cells: " << num_dropped);
+    const graph::partition_fn partitioner
+        = [num_dropped](MPI_Comm, int,
+                        const graph::AdjacencyList<std::int64_t>& g,
+                        std::optional<std::span<const std::int32_t>>,
+                        std::optional<std::span<const std::int32_t>>, bool)
+    {
+      std::vector<std::int32_t> offsets(g.num_nodes() + 1, 0);
+      std::iota(offsets.begin() + num_dropped, offsets.end(), 0);
+      std::vector<std::int32_t> destinations(offsets.back(), 0);
+      return graph::AdjacencyList(std::move(destinations), std::move(offsets));
+    };
+
+    const std::span<const std::int64_t> retained = std::span(cells).subspan(
+        num_dropped * mesh::num_cell_vertices(cell_type));
+    const auto [graph, facets, facet_width, attached_cells]
+        = mesh::build_local_dual_graph(types, {retained}, 2, 1);
+    const std::vector<std::int32_t> remap = graph::reorder_rcm(graph);
+    const graph::reorder_graph_fn reorder
+        = [&graph, &remap](const graph::AdjacencyList<std::int32_t>& actual)
+    {
+      CHECK(actual == graph);
+      return remap;
+    };
+
+    const mesh::Mesh<double> m
+        = mesh::create_mesh(MPI_COMM_SELF, MPI_COMM_SELF, input, elements,
+                            MPI_COMM_SELF, std::span<const double>(x), xshape,
+                            graph::Partitioner{.fn = partitioner},
+                            mesh::GhostMode::none, 2, 3, reorder);
+    std::vector<std::int64_t> original(remap.size());
+    for (std::size_t i = 0; i < remap.size(); ++i)
+      original[remap[i]] = i + num_dropped;
+    CHECK(m.topology()->original_cell_index.front() == original);
+  }
+}

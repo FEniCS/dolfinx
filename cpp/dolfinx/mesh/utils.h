@@ -1625,9 +1625,6 @@ Mesh<typename std::remove_reference_t<typename U::value_type>> create_mesh(
   // Create Topology
   std::vector<std::span<const std::int64_t>> cells1_v_span(cells1_v.begin(),
                                                            cells1_v.end());
-  std::vector<std::span<const std::int64_t>> original_idx1_span;
-  std::ranges::transform(original_idx1, std::back_inserter(original_idx1_span),
-                         [](auto& c) { return std::span(c); });
   std::vector<std::span<const int>> ghost_owners_span;
   std::ranges::transform(ghost_owners, std::back_inserter(ghost_owners_span),
                          [](auto& c) { return std::span(c); });
@@ -1636,8 +1633,8 @@ Mesh<typename std::remove_reference_t<typename U::value_type>> create_mesh(
   // topology vertices, which for 'P1 geometry' are exactly the geometry
   // node indices required below.
   auto [topology, vertex_index] = mesh::impl::create_topology(
-      comm, celltypes, cells1_v_span, original_idx1_span, ghost_owners_span,
-      boundary_v, num_threads);
+      comm, celltypes, cells1_v_span, std::move(original_idx1),
+      ghost_owners_span, boundary_v, num_threads);
 
   // Create connectivities required higher-order geometries for creating
   // a Geometry object
