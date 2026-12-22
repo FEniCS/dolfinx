@@ -505,16 +505,6 @@ public:
   void multT(Vector<value_type>& x, Vector<value_type>& y) const;
 
   /// @brief Get MPI communicator that matrix is defined on.
-  /// When reverse scatter is disabled, this returns MPI_COMM_NULL.
-  /// @brief Get the MPI communicator used for reverse scatter
-  /// (ghost rows to owning ranks).
-  ///
-  /// This communicator is a neighbourhood communicator created by
-  /// setup_scatter_rev() and returns MPI_COMM_NULL until that is
-  /// called. For general use, prefer index_map(0)->comm() which is
-  /// always valid.
-  MPI_Comm rev_comm() const { return _comm.comm(); }
-
   /// @brief Index map for the row or column space.
   ///
   /// The row index map contains ghost entries for rows which may be
