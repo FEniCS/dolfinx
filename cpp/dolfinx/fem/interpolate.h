@@ -1298,6 +1298,8 @@ void piola_mapped_evaluation(const FiniteElement<U>& element, bool symmetric,
 /// point `p` with a non-negative cell index. `basis` has shape
 /// `(space_dimension / block_size, physical_base_value_size)` and is
 /// only valid during the call.
+/// @pre Cell permutations must be precomputed if the `element` requires dof
+/// transformations.
 template <std::floating_point T>
 void evaluate_basis(const FiniteElement<T>& element, const mesh::Mesh<T>& mesh,
                     std::span<const T> x, std::array<std::size_t, 2> xshape,
