@@ -157,6 +157,10 @@ def create_matrix(a: Form, block_mode: la.BlockMode | None = None) -> la.MatrixC
 
     Returns:
         A sparse matrix that the form can be assembled into.
+
+    Raises:
+        ValueError: If an argument space is a subspace of a blocked
+            space. Collapse it, or use a matrix for the parent space.
     """
     sp = create_sparsity_pattern(a)
     sp.finalize()

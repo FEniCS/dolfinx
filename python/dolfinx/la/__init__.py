@@ -364,7 +364,31 @@ class MatrixCSR(Generic[Scalar]):
         cols: npt.NDArray[np.int32],
         bs: int = 1,
     ) -> None:
-        """Add a block of values in the matrix."""
+        """Add a block of values in the matrix.
+
+        Args:
+            x: Row-major values, of size
+                ``rows.size * bs * cols.size * bs``.
+            rows: Process-local row block indices, including ghost rows.
+            cols: Process-local column block indices.
+            bs: Data block size.
+
+        Raises:
+            ValueError: If ``bs`` is not positive or ``x`` has the wrong
+                size.
+            IndexError: If an entry is not in the sparsity pattern or,
+                in debug builds only, a row block is outside the local
+                matrix or a column index is negative.
+
+        Note:
+            Release builds do not check ``rows`` and ``cols`` bounds;
+            out-of-range indices are undefined behavior. If ``bs > 1``
+            and the matrix block size is 1 (including
+            ``BlockMode.expanded``), Release builds check only the
+            first column of each data block against the sparsity
+            pattern. Inserting a block that is only partly in the
+            pattern is then undefined behavior.
+        """
         self._cpp_object.add(x, rows, cols, bs)  # type: ignore[arg-type]
 
     def set(
@@ -374,7 +398,10 @@ class MatrixCSR(Generic[Scalar]):
         cols: npt.NDArray[np.int32],
         bs: int = 1,
     ) -> None:
-        """Set a block of values in the matrix."""
+        """Set a block of values in the matrix.
+
+        Arguments, exceptions and notes are as for :meth:`add`.
+        """
         self._cpp_object.set(x, rows, cols, bs)  # type: ignore[arg-type]
 
     def set_value(self, x: Scalar) -> None:
