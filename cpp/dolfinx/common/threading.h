@@ -8,10 +8,13 @@
 
 #include "local_range.h"
 #include <algorithm>
+#include <atomic>
+#include <cassert>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -19,6 +22,7 @@
 #include <span>
 #include <stdexcept>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -44,6 +48,21 @@ inline int num_sub_ranges(std::int64_t n, int num_threads,
 {
   return std::max<std::int64_t>(
       1, std::min<std::int64_t>(num_threads, n / min_size));
+}
+
+/// @brief Add `v` to `x` and return the old value of `x`.
+/// @param[in,out] x Value to add to.
+/// @param[in] v Value to add.
+/// @param[in] atomic Add atomically (relaxed order), for when other
+/// threads may add to `x` at the same time.
+/// @return The value of `x` before the addition.
+template <std::integral T>
+T fetch_add(T& x, std::type_identity_t<T> v, bool atomic)
+{
+  if (atomic)
+    return std::atomic_ref<T>(x).fetch_add(v, std::memory_order_relaxed);
+  else
+    return std::exchange(x, x + v);
 }
 
 /// @brief A function on sub-ranges, called as `f(i0, i1)` or, to also
@@ -231,6 +250,50 @@ std::vector<std::int32_t> counting_scatter(std::int64_t n, std::size_t num_keys,
                  { scatter(i0, i1, range_pos(t)); });
 
   return key_count;
+}
+
+/// @brief Width of the bands that group keys for a threaded counting
+/// sort.
+///
+/// Bands of consecutive keys keep the per-thread counts of
+/// common::counting_scatter small when there are many keys.
+///
+/// @param[in] max_key Largest key. Keys are in `[0, max_key]`.
+/// @param[in] num_threads Number of threads. Must be >= 1.
+/// @return Smallest `shift` for which key `k` being in band `k >>
+/// shift` gives at most `256 * num_threads` bands.
+inline int band_shift(std::uint64_t max_key, int num_threads)
+{
+  assert(num_threads >= 1);
+  const std::uint64_t max_bands = 256 * static_cast<std::uint64_t>(num_threads);
+  int shift = 0;
+  while ((max_key >> shift) >= max_bands)
+    ++shift;
+  return shift;
+}
+
+/// @brief Split consecutive bands of items into groups with similar
+/// numbers of items.
+/// @param[in] band_start Offset of the first item of each band, followed
+/// by the number of items. Must not be empty.
+/// @param[in] num_groups Number of groups. Must be >= 1.
+/// @return First band of each group, followed by the number of bands.
+/// Groups may be empty.
+inline std::vector<std::size_t>
+balanced_groups(std::span<const std::int32_t> band_start, int num_groups)
+{
+  assert(!band_start.empty());
+  assert(num_groups >= 1);
+  std::vector<std::size_t> group_band(num_groups + 1, band_start.size() - 1);
+  group_band.front() = 0;
+  const std::int64_t num_items = band_start.back();
+  for (int g = 1; g < num_groups; ++g)
+  {
+    const std::int64_t target = num_items * g / num_groups;
+    group_band[g] = std::ranges::distance(
+        band_start.begin(), std::ranges::lower_bound(band_start, target));
+  }
+  return group_band;
 }
 
 /// @brief Minimum and maximum of values, using multiple threads.
