@@ -236,18 +236,19 @@ DofMap DofMap::extract_sub_dofmap(std::span<const int> component) const
 std::pair<DofMap, std::vector<std::int32_t>> DofMap::collapse(
     MPI_Comm comm, const mesh::Topology& topology,
     std::function<std::vector<int>(const graph::AdjacencyList<std::int32_t>&)>&&
-        reorder_fn) const
+        reorder_fn,
+    int num_threads) const
 {
   logger().debug("DofMap::collapse");
   if (!reorder_fn)
   {
-    reorder_fn = [](const graph::AdjacencyList<std::int32_t>& g)
-    { return graph::reorder_rcm(g, 1); };
+    reorder_fn = [num_threads](const graph::AdjacencyList<std::int32_t>& g)
+    { return graph::reorder_rcm(g, num_threads); };
   }
   // Create new dofmap
   auto create_subdofmap
-      = [](MPI_Comm dofmap_comm, auto index_map_bs, auto& layout,
-           auto& topology, auto& reorder_fn, auto& dmap)
+      = [num_threads](MPI_Comm dofmap_comm, auto index_map_bs, auto& layout,
+                      auto& topology, auto& reorder_fn, auto& dmap)
   {
     if (index_map_bs == 1 and layout.block_size() > 1)
     {
@@ -256,8 +257,9 @@ std::pair<DofMap, std::vector<std::int32_t>> DofMap::collapse(
 
       // Create new element dof layout and reset parent
       ElementDofLayout collapsed_dof_layout = layout.copy();
-      auto [_index_map, bs, dofmaps] = build_dofmap_data(
-          dofmap_comm, topology, {collapsed_dof_layout}, reorder_fn);
+      auto [_index_map, bs, dofmaps]
+          = build_dofmap_data(dofmap_comm, topology, {collapsed_dof_layout},
+                              reorder_fn, num_threads);
       auto index_map
           = std::make_shared<common::IndexMap>(std::move(_index_map));
       return DofMap(layout, index_map, bs, std::move(dofmaps.front()), bs);

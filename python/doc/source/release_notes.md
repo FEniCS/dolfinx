@@ -42,12 +42,15 @@ coordinate type.
 
 ### Threaded reverse Cuthill-McKee reordering
 
-**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+**Authors**: [Garth N. Wells](https://github.com/garth-wells) and [Jørgen S.
+Dokken](https://github.com/jorgensd)
 
 The default reverse Cuthill-McKee cell reordering in mesh construction
 uses the mesh construction threads. The reordering does not depend on
-the number of threads.
-[#4758](https://github.com/FEniCS/dolfinx/pull/4758).
+the number of threads. `functionspace`, `create_dofmaps`,
+`FunctionSpace.collapse` and `Function.collapse` accept `num_threads`.
+[#4758](https://github.com/FEniCS/dolfinx/pull/4758),
+[#4812](https://github.com/FEniCS/dolfinx/pull/4812).
 
 **Breaking changes**
 
