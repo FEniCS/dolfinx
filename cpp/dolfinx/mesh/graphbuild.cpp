@@ -8,11 +8,11 @@
 #include "cell_types.h"
 #include <algorithm>
 #include <array>
-#include <boost/sort/sort.hpp>
 #include <cassert>
 #include <cstdint>
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/common/Timer.h>
+#include <dolfinx/common/local_range.h>
 #include <dolfinx/common/log.h>
 #include <dolfinx/common/sort.h>
 #include <dolfinx/common/threading.h>
@@ -20,12 +20,14 @@
 #include <functional>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <mpi.h>
 #include <numeric>
 #include <optional>
 #include <ranges>
 #include <span>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -559,6 +561,95 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
   return graph::AdjacencyList(std::move(data), std::move(offsets));
 }
 //-----------------------------------------------------------------------------
+
+/// @brief Match the facets at positions `[p0, p1)` of `perm`, adding a
+/// dual graph edge for each pair of cells that share a facet, and
+/// recording facets that may yet be matched by another process.
+///
+/// Only runs of equal facets that start in `[p0, p1)` are matched (see
+/// dolfinx::for_each_run), so appending the output of consecutive
+/// ranges reproduces one call over the whole of `perm`.
+///
+/// @param[in] perm Rows of `facets` and `facet_cells`, sorted by vertex
+/// key.
+/// @param[in] p0 First position in `perm` to match.
+/// @param[in] p1 One past the last position in `perm` to match.
+/// @param[in] facets Facet vertices, column-major.
+/// @param[in] facet_cells Attached cell index for each facet instance.
+/// @param[in] max_facet_to_cell_links Number of attached cells at
+/// which a facet counts as matched, as for ::build_local_dual_graph.
+/// @param[in] cell_range_starts First cell of each cell sub-range
+/// (common::for_each_range) after the first, to group the edges by.
+/// @return Tuple of (vertices of each unmatched facet, flattened; cell
+/// attached to each unmatched facet; dual graph edges, one direction
+/// only, for each cell sub-range the edges with a cell in it).
+std::tuple<std::vector<std::int64_t>, std::vector<std::int32_t>,
+           std::vector<std::vector<std::array<std::int32_t, 2>>>>
+match_facets(std::span<const std::int32_t> perm, std::size_t p0, std::size_t p1,
+             std::span<const std::span<std::int64_t>> facets,
+             std::span<const std::int32_t> facet_cells,
+             std::optional<std::int32_t> max_facet_to_cell_links,
+             std::span<const std::int32_t> cell_range_starts)
+{
+  // Cell sub-range of a cell
+  auto cell_range = [cell_range_starts](std::int32_t c) -> int
+  {
+    return std::ranges::distance(
+        cell_range_starts.begin(),
+        std::ranges::upper_bound(cell_range_starts, c));
+  };
+
+  std::vector<std::int64_t> unmatched_facets;
+  std::vector<std::int32_t> local_cells;
+  std::vector<std::vector<std::array<std::int32_t, 2>>> edges(
+      cell_range_starts.size() + 1);
+  for (std::vector<std::array<std::int32_t, 2>>& e : edges)
+    e.reserve((p1 - p0) / (2 * edges.size())); // One per two facets
+
+  dolfinx::for_each_run(
+      perm, p0, p1, [facets](std::int32_t a, std::int32_t b)
+      { return dolfinx::rows_equal(facets, a, b); },
+      [perm, facets, facet_cells, max_facet_to_cell_links, &cell_range,
+       &unmatched_facets, &local_cells,
+       &edges](std::size_t first, std::size_t last)
+      {
+        // All facets in [first, last) are the same facet
+        const std::size_t cell_count = last - first;
+        if (!max_facet_to_cell_links
+            or cell_count < static_cast<std::size_t>(*max_facet_to_cell_links))
+        {
+          // Store unmatched facets and the attached cell
+          for (std::size_t i = first; i < last; ++i)
+          {
+            std::int32_t idx = perm[i];
+            for (std::span<const std::int64_t> col : facets)
+              unmatched_facets.push_back(col[idx]);
+            local_cells.push_back(facet_cells[idx]);
+          }
+        }
+
+        // Add dual graph edges (one direction only, the other is added
+        // later). All combinations within [first, last) are added, to
+        // the cell sub-ranges of both cells.
+        for (std::size_t a = first; a < last; ++a)
+        {
+          std::int32_t cell_a = facet_cells[perm[a]];
+          int ra = cell_range(cell_a);
+          for (std::size_t b = a + 1; b < last; ++b)
+          {
+            std::int32_t cell_b = facet_cells[perm[b]];
+            int rb = cell_range(cell_b);
+            edges[ra].push_back({cell_a, cell_b});
+            if (rb != ra)
+              edges[rb].push_back({cell_a, cell_b});
+          }
+        }
+      });
+
+  return {std::move(unmatched_facets), std::move(local_cells),
+          std::move(edges)};
+}
+//-----------------------------------------------------------------------------
 } // namespace
 //-----------------------------------------------------------------------------
 std::tuple<graph::AdjacencyList<std::int32_t>, std::vector<std::int64_t>, int,
@@ -638,21 +729,8 @@ mesh::build_local_dual_graph(
   timer0.stop();
   timer0.flush();
 
-  // 2) Build a list of (all) facets, defined by sorted vertices, with
-  //    the connected cell index after the vertices. For v_ij the j-th
-  //    vertex of the i-th facet. The last index is the cell index (non
-  //    unique). Stored column-major (SoA): `facets` is one span per
-  //    column, backed by a single contiguous allocation
-  //    (`facets_storage`), so sorting the leading max_vertices_per_facet
-  //    columns (via the column-major sort_by_perm overload below) needs
-  //    no per-column extraction copy, unlike the row-major layout this
-  //    replaced.
-  // facets[0] = [v_11, v_21, ..., v_n1]
-  // facets[1] = [v_12, v_22, ..., v_n2]
-  //                ⋮      ⋮  ⋱     ⋮
-  // facets[k] = [-1,   -1,  ..., -1]    (padding, mixed-topology only)
-  // facets[max_vertices_per_facet] = [0, 1, ..., n]   (attached cell)
-
+  // 2) Build facet keys (sorted vertex indices with padding for mixed
+  // topology) in columns for sorting. Store attached cells separately.
   common::Timer timer1("Compute local part of mesh dual graph: 1");
 
   auto build_facets_fn
@@ -660,7 +738,8 @@ mesh::build_local_dual_graph(
            std::size_t cell_offset, std::size_t facet_offset,
            const graph::AdjacencyList<int>& cell_facets,
            std::span<const std::int64_t> cells,
-           std::span<const std::span<std::int64_t>> facets)
+           std::span<const std::span<std::int64_t>> facets,
+           std::span<std::int32_t> facet_cells)
   {
     constexpr std::int32_t padding_value = -1;
     std::vector<std::int64_t> row(num_vertices_per_facet_max);
@@ -717,18 +796,22 @@ mesh::build_local_dual_graph(
         std::size_t idx = facet_offset + c * cell_facets.num_nodes() + f;
         for (int k = 0; k < num_vertices_per_facet_max; ++k)
           facets[k][idx] = row[k];
-        facets[num_vertices_per_facet_max][idx] = c + cell_offset;
+        facet_cells[idx] = c + cell_offset;
       }
     }
   };
 
-  const int shape1 = max_vertices_per_facet + 1;
-  std::vector<std::int64_t> facets_storage(facet_count * shape1);
-  std::vector<std::span<std::int64_t>> facets(shape1);
-  for (int col = 0; col < shape1; ++col)
+  // Every entry is set by build_facets_fn.
+  auto facets_storage = std::make_unique_for_overwrite<std::int64_t[]>(
+      facet_count * max_vertices_per_facet);
+  auto cell_storage
+      = std::make_unique_for_overwrite<std::int32_t[]>(facet_count);
+  std::span<std::int32_t> facet_cells(cell_storage.get(), facet_count);
+  std::vector<std::span<std::int64_t>> facets(max_vertices_per_facet);
+  for (int col = 0; col < max_vertices_per_facet; ++col)
   {
     facets[col] = std::span<std::int64_t>(
-        facets_storage.data() + col * facet_count, facet_count);
+        facets_storage.get() + col * facet_count, facet_count);
   }
 
   std::size_t facet_offset = 0;
@@ -742,16 +825,16 @@ mesh::build_local_dual_graph(
     std::size_t num_cells_j = _cells.size() / num_cell_vertices;
     common::for_each_range(
         num_cells_j, num_threads,
-        [&build_facets_fn, &cell_facets, &facets, &cell_offsets,
-         max_vertices_per_facet, num_cell_vertices, j, facet_offset,
-         _cells](std::int64_t c0, std::int64_t c1)
+        [&build_facets_fn, max_vertices_per_facet, num_cell_vertices, j,
+         &cell_offsets, facet_offset, &cell_facets, _cells, &facets,
+         facet_cells](std::size_t c0, std::size_t c1)
         {
           build_facets_fn(
               max_vertices_per_facet, num_cell_vertices, cell_offsets[j] + c0,
               facet_offset + c0 * cell_facets.num_nodes(), cell_facets,
               _cells.subspan(c0 * num_cell_vertices,
                              (c1 - c0) * num_cell_vertices),
-              std::span<const std::span<std::int64_t>>(facets));
+              facets, facet_cells);
         });
 
     facet_offset += num_cells_j * cell_facets.num_nodes();
@@ -763,37 +846,7 @@ mesh::build_local_dual_graph(
   // 3) Sort facets by vertex key
   common::Timer timer3("Compute local part of mesh dual graph: 3");
 
-  std::vector<std::int32_t> perm;
-  if (num_threads > 1)
-  {
-    perm.resize(facet_count, 0);
-    std::iota(perm.begin(), perm.end(), 0);
-    boost::sort::block_indirect_sort(
-        perm.begin(), perm.end(),
-        // Compare only the vertex columns (`max_vertices_per_facet` of
-        // the `shape1` columns) -- the trailing column is the attached
-        // cell index, which the matching step below never compares on.
-        [facets = std::cref(facets), max_vertices_per_facet](auto f0, auto f1)
-        {
-          for (int col = 0; col < max_vertices_per_facet; ++col)
-          {
-            std::int64_t v0 = facets.get()[col][f0];
-            std::int64_t v1 = facets.get()[col][f1];
-            if (v0 != v1)
-              return v0 < v1;
-          }
-          return false;
-        },
-        num_threads);
-  }
-  else
-  {
-    // Exclude the trailing cell-index column from the sort key, as
-    // above.
-    std::vector<std::span<const std::int64_t>> sort_cols(
-        facets.begin(), std::next(facets.begin(), max_vertices_per_facet));
-    perm = dolfinx::sort_by_perm(std::span(sort_cols));
-  }
+  std::vector<std::int32_t> perm = dolfinx::sort_by_perm(facets, num_threads);
 
   timer3.stop();
   timer3.flush();
@@ -804,69 +857,42 @@ mesh::build_local_dual_graph(
   //    process.
   common::Timer timer4("Compute local part of mesh dual graph: 4");
 
-  // Column-major accessors: vertex column `col` of facet `idx`, and the
-  // attached cell index (the last column) of facet `idx`.
-  auto facet_vertex
-      = [&facets](std::size_t idx, int col) { return facets[col][idx]; };
-  auto facet_cell = [&facets, max_vertices_per_facet](std::size_t idx)
-  { return static_cast<std::int32_t>(facets[max_vertices_per_facet][idx]); };
-  auto facets_equal = [&facet_vertex, max_vertices_per_facet](std::size_t idx0,
-                                                              std::size_t idx1)
-  {
-    for (int col = 0; col < max_vertices_per_facet; ++col)
-      if (facet_vertex(idx0, col) != facet_vertex(idx1, col))
-        return false;
-    return true;
-  };
-
-  std::vector<std::int64_t> unmatched_facets;
-  std::vector<std::int32_t> local_cells;
-  std::vector<std::array<std::int32_t, 2>> edges;
-  {
-    for (auto it = perm.begin(); it != perm.end();)
-    {
-      std::size_t facet_index = *it;
-
-      // Find iterator to next facet different from f0 -> all facets in
-      // [it, it_next_facet) describe the same facet
-      auto matching_facets = std::ranges::subrange(
-          it, std::find_if_not(it, perm.end(),
-                               [facet_index, &facets_equal](auto idx)
-                               { return facets_equal(facet_index, idx); }));
-
-      std::int32_t cell_count = matching_facets.size();
-      assert(cell_count >= 1);
-      if (!max_facet_to_cell_links or cell_count < *max_facet_to_cell_links)
+  // Each thread matches the runs of equal facets that start in its own
+  // range of `perm` and appends to its own buffers; concatenating
+  // those in range order gives the same result as one serial pass.
+  // Edges are grouped by the cell sub-ranges of step 5.
+  const std::int32_t num_cells = cell_offsets.back();
+  const int num_cell_ranges = common::num_sub_ranges(num_cells, num_threads);
+  std::vector<std::int32_t> cell_range_starts(num_cell_ranges - 1);
+  for (int r = 1; r < num_cell_ranges; ++r)
+    cell_range_starts[r - 1]
+        = common::local_range(r, num_cells, num_cell_ranges)[0];
+  const int num_facet_ranges = common::num_sub_ranges(perm.size(), num_threads);
+  std::vector<std::vector<std::int64_t>> unmatched_facets_t(num_facet_ranges);
+  std::vector<std::vector<std::int32_t>> local_cells_t(num_facet_ranges);
+  std::vector<std::vector<std::vector<std::array<std::int32_t, 2>>>> edges_t(
+      num_facet_ranges);
+  common::for_each_range(
+      perm.size(), num_threads,
+      [&perm, &facets, facet_cells, max_facet_to_cell_links, &cell_range_starts,
+       &unmatched_facets_t, &local_cells_t,
+       &edges_t](int i, std::size_t p0, std::size_t p1)
       {
-        // Store unmatched facets and the attached cell
-        for (std::int32_t i = 0; i < cell_count; i++)
-        {
-          std::size_t idx = *std::next(it, i);
-          for (int col = 0; col < max_vertices_per_facet; ++col)
-            unmatched_facets.push_back(facet_vertex(idx, col));
-          local_cells.push_back(facet_cell(idx));
-        }
-      }
+        std::tie(unmatched_facets_t[i], local_cells_t[i], edges_t[i])
+            = match_facets(perm, p0, p1, facets, facet_cells,
+                           max_facet_to_cell_links, cell_range_starts);
+      });
 
-      // Add dual graph edges (one direction only, other direction is
-      // added later). In the range [it, it_next_facet), all
-      // combinations are added.
-      for (auto facet_a_it = it; facet_a_it != matching_facets.end();
-           ++facet_a_it)
-      {
-        std::int32_t cell_a = facet_cell(*facet_a_it);
-        for (auto facet_b_it = std::next(facet_a_it);
-             facet_b_it != matching_facets.end(); ++facet_b_it)
-        {
-          std::int32_t cell_b = facet_cell(*facet_b_it);
-          edges.push_back({cell_a, cell_b});
-        }
-      }
+  facets_storage.reset();
+  cell_storage.reset();
+  perm = std::vector<std::int32_t>();
 
-      // Update iterator
-      it = matching_facets.end();
-    }
-  }
+  // Concatenate the unmatched facets. Edges are consumed per range
+  // below, not joined.
+  std::vector<std::int64_t> unmatched_facets
+      = common::concatenate(std::move(unmatched_facets_t));
+  std::vector<std::int32_t> local_cells
+      = common::concatenate(std::move(local_cells_t));
 
   timer4.stop();
   timer4.flush();
@@ -878,23 +904,55 @@ mesh::build_local_dual_graph(
 
   common::Timer timer5("Compute local part of mesh dual graph: 5");
 
-  std::vector<std::int32_t> num_links(cell_offsets.back(), 0);
-  for (auto [a, b] : edges)
+  // Each cell sub-range reads its edges in facet sub-range order, so
+  // each row keeps the order of a serial pass.
+  auto for_each_edge = [&edges_t](int r, auto&& f)
   {
-    ++num_links[a];
-    ++num_links[b];
-  }
+    for (const std::vector<std::vector<std::array<std::int32_t, 2>>>& edges_k :
+         edges_t)
+    {
+      for (auto [a, b] : edges_k[r])
+        f(a, b);
+    }
+  };
 
-  std::vector<std::int32_t> offsets(num_links.size() + 1, 0);
-  std::partial_sum(num_links.cbegin(), num_links.cend(),
+  std::vector<std::int32_t> offsets(num_cells + 1, 0);
+  common::for_each_range(
+      num_cells, num_cell_ranges,
+      [&for_each_edge, &offsets](int r, std::int64_t n0, std::int64_t n1)
+      {
+        // Unsigned difference is out of range for cells below n0 too
+        const std::uint32_t n = n1 - n0;
+        std::span<std::int32_t> count(offsets.data() + n0 + 1, n);
+        for_each_edge(r,
+                      [count, n0, n](std::int32_t a, std::int32_t b)
+                      {
+                        if (std::uint32_t i = a - n0; i < n)
+                          ++count[i];
+                        if (std::uint32_t i = b - n0; i < n)
+                          ++count[i];
+                      });
+      });
+  std::partial_sum(std::next(offsets.begin()), offsets.end(),
                    std::next(offsets.begin()));
+
   std::vector<std::int32_t> data(offsets.back());
-  std::ranges::for_each(edges,
-                        [&data, pos = offsets](auto e) mutable
-                        {
-                          data[pos[e[0]]++] = e[1];
-                          data[pos[e[1]]++] = e[0];
-                        });
+  common::for_each_range(
+      num_cells, num_cell_ranges,
+      [&for_each_edge, &offsets, &data](int r, std::int64_t n0, std::int64_t n1)
+      {
+        const std::uint32_t n = n1 - n0;
+        std::vector<std::int32_t> pos(std::next(offsets.begin(), n0),
+                                      std::next(offsets.begin(), n1));
+        for_each_edge(r,
+                      [&data, &pos, n0, n](std::int32_t a, std::int32_t b)
+                      {
+                        if (std::uint32_t i = a - n0; i < n)
+                          data[pos[i]++] = b;
+                        if (std::uint32_t i = b - n0; i < n)
+                          data[pos[i]++] = a;
+                      });
+      });
 
   timer5.stop();
   timer5.flush();
@@ -909,6 +967,17 @@ mesh::build_dual_graph(MPI_Comm comm, std::span<const CellType> celltypes,
                        const std::vector<std::span<const std::int64_t>>& cells,
                        std::optional<std::int32_t> max_facet_to_cell_links,
                        int num_threads)
+{
+  return impl::build_dual_graph_with_local(comm, celltypes, cells,
+                                           max_facet_to_cell_links, num_threads)
+      .first;
+}
+//-----------------------------------------------------------------------------
+std::pair<graph::AdjacencyList<std::int64_t>, mesh::impl::LocalDualGraph>
+mesh::impl::build_dual_graph_with_local(
+    MPI_Comm comm, std::span<const CellType> celltypes,
+    const std::vector<std::span<const std::int64_t>>& cells,
+    std::optional<std::int32_t> max_facet_to_cell_links, int num_threads)
 {
   logger().info("Building mesh dual graph");
 
@@ -925,6 +994,7 @@ mesh::build_dual_graph(MPI_Comm comm, std::span<const CellType> celltypes,
                 local_graph.offsets().back(),
                 graph.offsets().back() - local_graph.offsets().back());
 
-  return graph;
+  return {std::move(graph),
+          LocalDualGraph{std::move(local_graph), std::move(facets), shape1}};
 }
 //-----------------------------------------------------------------------------
