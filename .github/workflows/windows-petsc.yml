@@ -189,3 +189,45 @@ jobs:
         run: |
           echo '{ "cffi_extra_compile_args": ["/Od"] }' > dolfinx_jit_options.json
           mpiexec -localonly -n 2 python -m pytest -q -m petsc4py unit/
+
+  cffi-diagnostic:
+    name: Windows CFFI PETSc loader diagnostic
+    runs-on: windows-2022
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash -elo igncr {0}
+    steps:
+      - name: Set up conda
+        uses: conda-incubator/setup-miniconda@v4
+        with:
+          channels: conda-forge
+          miniforge-version: latest
+          python-version: "3.12"
+
+      - name: Install PETSc Python dependencies
+        run: >-
+          conda install -y
+          impi-devel=2021.19.0 impi_rt=2021.19.0
+          'petsc=3.26.2=real_*' petsc4py=3.26.2 cffi numba
+
+      - name: Check CFFI library loading
+        run: |
+          python - <<'PY'
+          import ctypes
+          import os
+          import cffi
+          from petsc4py import PETSc
+
+          print('PETSc extension:', PETSc.__file__)
+          print('PATH:', os.environ['PATH'])
+          for name in ('libpetsc.dll', PETSc.__file__):
+              print('Loading:', name)
+              lib = cffi.FFI().dlopen(name)
+              print('CFFI library:', lib)
+              print('CFFI MatSetValuesLocal:', lib.MatSetValuesLocal)
+              ctypes_lib = ctypes.cdll.LoadLibrary(name)
+              print('ctypes MatSetValuesLocal:', ctypes_lib.MatSetValuesLocal)
+          PY
