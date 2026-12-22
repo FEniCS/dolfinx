@@ -12,6 +12,7 @@
 #include <optional>
 #include <span>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace dolfinx::mesh
@@ -103,5 +104,34 @@ build_dual_graph(MPI_Comm comm, std::span<const CellType> celltypes,
                  const std::vector<std::span<const std::int64_t>>& cells,
                  std::optional<std::int32_t> max_facet_to_cell_links,
                  int num_threads = 1);
+
+namespace impl
+{
+/// Local graph and unmatched facets, as in build_local_dual_graph().
+struct LocalDualGraph
+{
+  /// Cell adjacency in local numbering.
+  graph::AdjacencyList<std::int32_t> graph;
+
+  /// Sorted vertex indices for each unmatched facet, flattened row-major.
+  std::vector<std::int64_t> facets;
+
+  /// Number of columns in the unmatched facet data.
+  int facet_width;
+};
+
+/// @brief Build the distributed dual graph and retain its local part.
+/// @param[in] comm MPI communicator.
+/// @param[in] celltypes Cell types, in the order of `cells`.
+/// @param[in] cells Flattened cell-to-vertex arrays.
+/// @param[in] max_facet_to_cell_links Facet matching bound.
+/// @param[in] num_threads Maximum number of threads.
+/// @return Distributed graph and its local graph and unmatched facets.
+std::pair<graph::AdjacencyList<std::int64_t>, LocalDualGraph>
+build_dual_graph_with_local(
+    MPI_Comm comm, std::span<const CellType> celltypes,
+    const std::vector<std::span<const std::int64_t>>& cells,
+    std::optional<std::int32_t> max_facet_to_cell_links, int num_threads);
+} // namespace impl
 
 } // namespace dolfinx::mesh

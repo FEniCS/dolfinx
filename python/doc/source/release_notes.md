@@ -40,6 +40,20 @@ coordinate type.
 
 [#4771](https://github.com/FEniCS/dolfinx/pull/4771).
 
+### Threaded reverse Cuthill-McKee reordering
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+The default reverse Cuthill-McKee cell reordering in mesh construction
+uses the mesh construction threads. The reordering does not depend on
+the number of threads.
+[#4758](https://github.com/FEniCS/dolfinx/pull/4758).
+
+**Breaking changes**
+
+- In C++, `graph::reorder_rcm` takes a required `num_threads` argument.
+  In Python, `graph.reorder_rcm` accepts an optional `num_threads`.
+
 ### Intel macOS wheels
 
 DOLFINx has stopped building wheels for Intel Macs (`macosx_x86_64`).
@@ -60,6 +74,39 @@ In Python, `MatrixCSR.add(x, rows, cols, bs)` is now
 `MatrixCSR.add(rows, bs0, cols, bs1, x)`, and likewise for `MatrixCSR.set`.
 Row and column data block sizes may differ.
 See [#4801](https://github.com/FEniCS/dolfinx/issues/4801).
+
+### PETSc C-function bindings moved to `dolfinx.la.petsc`
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+`numba_utils`, `ctypes_utils` and `cffi_utils`, which expose PETSc's
+`MatSetValuesLocal` and `MatSetValuesBlockedLocal` to compiled kernels,
+have moved from `dolfinx.fem.petsc` to `dolfinx.la.petsc`. They are
+loaded on first access, so importing `dolfinx.fem.petsc` or
+`dolfinx.la.petsc` no longer loads the PETSc library through ctypes and
+CFFI or imports Numba.
+
+**Breaking changes**
+
+- The `dolfinx.fem.petsc` names are deprecated. They emit a
+  `DeprecationWarning` and return the classes from `dolfinx.la.petsc`.
+- Importing `dolfinx.fem.petsc` no longer registers CFFI's
+  `float _Complex` and `double _Complex` types with Numba; this now
+  happens when one of the three classes is first accessed. With cffi
+  older than 1.17, Numba kernels that pass complex data through CFFI
+  and do not use these classes must register the types themselves:
+
+  ```python
+  import cffi
+  import numba
+  import numba.core.typing.cffi_utils as cffi_support
+
+  ffi = cffi.FFI()
+  cffi_support.register_type(ffi.typeof("float _Complex"), numba.types.complex64)
+  cffi_support.register_type(ffi.typeof("double _Complex"), numba.types.complex128)
+  ```
+
+[#4750](https://github.com/FEniCS/dolfinx/pull/4750).
 
 ## v0.12.0
 
