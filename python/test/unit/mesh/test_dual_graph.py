@@ -33,11 +33,13 @@ def test_dgrsph_1d() -> None:
         assert len(w.links(i)) == 2
 
 
-def branching_tetrahedra(num_groups):
-    """Groups of three tetrahedra sharing one facet."""
-    v = 6 * np.arange(num_groups, dtype=np.int64)
-    tets = [np.stack([v, v + 1, v + 2, v + j], axis=1) for j in (3, 4, 5)]
-    return [np.stack(tets, axis=1).reshape(-1, 4)]
+def branching_intervals(n):
+    """Two rings of n intervals joined by n rungs, three intervals per vertex."""
+    i = np.arange(n, dtype=np.int64)
+    j = (i + 1) % n
+    rings = [np.stack([i, j], axis=1), np.stack([n + i, n + j], axis=1)]
+    rungs = np.stack([i, n + i], axis=1)
+    return [np.concatenate([*rings, rungs])]
 
 
 def tetrahedra_and_prisms(num_groups):
@@ -56,7 +58,7 @@ def tetrahedra_and_prisms(num_groups):
 @pytest.mark.parametrize(
     "cell_types, create_cells",
     [
-        ([mesh.CellType.tetrahedron], branching_tetrahedra),
+        ([mesh.CellType.interval], branching_intervals),
         ([mesh.CellType.tetrahedron, mesh.CellType.prism], tetrahedra_and_prisms),
     ],
 )
@@ -75,7 +77,7 @@ def test_dual_graph_threads(cell_types, create_cells, max_facet_to_cell_links):
     cells = [vertices[c].ravel() for c in cells]
 
     g1 = mesh.build_dual_graph(MPI.COMM_WORLD, cell_types, cells, max_facet_to_cell_links, 1)
-    for num_threads in (2, 4):
+    for num_threads in (2, 3, 4):
         g = mesh.build_dual_graph(
             MPI.COMM_WORLD, cell_types, cells, max_facet_to_cell_links, num_threads
         )
