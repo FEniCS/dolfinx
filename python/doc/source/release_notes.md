@@ -40,6 +40,20 @@ coordinate type.
 
 [#4771](https://github.com/FEniCS/dolfinx/pull/4771).
 
+### Threaded reverse Cuthill-McKee reordering
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+The default reverse Cuthill-McKee cell reordering in mesh construction
+uses the mesh construction threads. The reordering does not depend on
+the number of threads.
+[#4758](https://github.com/FEniCS/dolfinx/pull/4758).
+
+**Breaking changes**
+
+- In C++, `graph::reorder_rcm` takes a required `num_threads` argument.
+  In Python, `graph.reorder_rcm` accepts an optional `num_threads`.
+
 ### Intel macOS wheels
 
 DOLFINx has stopped building wheels for Intel Macs (`macosx_x86_64`).
