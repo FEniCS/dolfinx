@@ -2,12 +2,97 @@
 
 ## v0.13.0 (draft)
 
+### Faster and more robust GJK distance computations
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+The GJK distance algorithm uses a new simplex solver that improves
+accuracy for high-aspect-ratio cells, such as those in boundary-layer
+meshes, and removes the Boost.Multiprecision dependency
+([#3836](https://github.com/FEniCS/dolfinx/issues/3836)). The algorithm
+uses the input precision throughout. For very small or large
+coordinates, cast all point arrays to `float64` before calling if
+intermediate products could underflow or overflow in `float32`.
+
+**Breaking changes**
+
+- In Python, `compute_distance_gjk` returns a vector and a Boolean.
+  `compute_distances_gjk` returns an array of vectors and a Boolean
+  array. Each flag reports convergence within `max_iterations`, which
+  defaults to 15 simplex updates. If a query reaches the limit without
+  converging, it returns its last vector. The norm is an upper bound
+  on the distance up to floating-point rounding.
+- The C++ functions also return pairs. Omit the former explicit
+  scalar template arguments so the compiler can deduce the range types.
+- `determine_point_ownership` tests each candidate cell using a
+  distance cutoff of `100 * eps` times the largest absolute mesh
+  coordinate across all ranks. Previously it used the fixed distance
+  cutoff `sqrt(10 * eps)`. A cell must first pass the bounding-box
+  search with the supplied `padding`. With `find_closest_cell=False`,
+  points with no candidate within the cutoff are left unowned.
+- `compute_colliding_cells` replaces the fixed distance cutoff of
+  `1e-6` with `100 * eps` times the largest absolute coordinate of the
+  query point and the candidate cell's nodes. The cutoff can increase
+  or decrease depending on the coordinate magnitudes and dtype.
+
+In both collision cutoffs, `eps` is the machine epsilon of the mesh
+coordinate type.
+
+[#4771](https://github.com/FEniCS/dolfinx/pull/4771).
+
+### Threaded reverse Cuthill-McKee reordering
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+The default reverse Cuthill-McKee cell reordering in mesh construction
+uses the mesh construction threads. The reordering does not depend on
+the number of threads.
+[#4758](https://github.com/FEniCS/dolfinx/pull/4758).
+
+**Breaking changes**
+
+- In C++, `graph::reorder_rcm` takes a required `num_threads` argument.
+  In Python, `graph.reorder_rcm` accepts an optional `num_threads`.
+
 ### Intel macOS wheels
 
 DOLFINx has stopped building wheels for Intel Macs (`macosx_x86_64`).
 On Intel Macs, follow the [source installation
 instructions](https://github.com/FEniCS/dolfinx#from-source).
 See [#4757](https://github.com/FEniCS/dolfinx/issues/4757).
+
+### PETSc C-function bindings moved to `dolfinx.la.petsc`
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+`numba_utils`, `ctypes_utils` and `cffi_utils`, which expose PETSc's
+`MatSetValuesLocal` and `MatSetValuesBlockedLocal` to compiled kernels,
+have moved from `dolfinx.fem.petsc` to `dolfinx.la.petsc`. They are
+loaded on first access, so importing `dolfinx.fem.petsc` or
+`dolfinx.la.petsc` no longer loads the PETSc library through ctypes and
+CFFI or imports Numba.
+
+**Breaking changes**
+
+- The `dolfinx.fem.petsc` names are deprecated. They emit a
+  `DeprecationWarning` and return the classes from `dolfinx.la.petsc`.
+- Importing `dolfinx.fem.petsc` no longer registers CFFI's
+  `float _Complex` and `double _Complex` types with Numba; this now
+  happens when one of the three classes is first accessed. With cffi
+  older than 1.17, Numba kernels that pass complex data through CFFI
+  and do not use these classes must register the types themselves:
+
+  ```python
+  import cffi
+  import numba
+  import numba.core.typing.cffi_utils as cffi_support
+
+  ffi = cffi.FFI()
+  cffi_support.register_type(ffi.typeof("float _Complex"), numba.types.complex64)
+  cffi_support.register_type(ffi.typeof("double _Complex"), numba.types.complex128)
+  ```
+
+[#4750](https://github.com/FEniCS/dolfinx/pull/4750).
 
 ## v0.12.0
 

@@ -29,6 +29,8 @@
 #include <mpi.h>
 #include <numeric>
 #include <span>
+#include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -369,18 +371,18 @@ void test_matrix()
 
   using T = float;
   la::MatrixCSR<T> A(p);
-  A.add(std::vector<decltype(A)::value_type>{1}, std::vector{0},
-        std::vector{0});
+  A.add(std::vector<decltype(A)::value_type>{1}, std::vector{0}, std::vector{0},
+        1, 1);
   A.add(std::vector<decltype(A)::value_type>{2.3}, std::vector{4},
-        std::vector{5});
+        std::vector{5}, 1, 1);
 
 #ifndef NDEBUG
   CHECK_THROWS_WITH(A.add(std::vector<T>{1},
                           std::vector<std::int32_t>{A.num_all_rows()},
-                          std::vector<std::int32_t>{0}),
+                          std::vector<std::int32_t>{0}, 1, 1),
                     "Local row out of range");
   CHECK_THROWS_WITH(A.add(std::vector<T>{1}, std::vector<std::int32_t>{-1},
-                          std::vector<std::int32_t>{0}),
+                          std::vector<std::int32_t>{0}, 1, 1),
                     "Local row out of range");
 
   // Non-blocked insertion into a blocked matrix checks the block row,
@@ -394,13 +396,13 @@ void test_matrix()
     la::MatrixCSR<T> B(p1);
     CHECK_THROWS_WITH(B.add(std::vector<T>{1},
                             std::vector<std::int32_t>{2 * B.num_all_rows()},
-                            std::vector<std::int32_t>{0}),
+                            std::vector<std::int32_t>{0}, 1, 1),
                       "Local row out of range");
     CHECK_THROWS_WITH(B.add(std::vector<T>{1}, std::vector<std::int32_t>{-1},
-                            std::vector<std::int32_t>{0}),
+                            std::vector<std::int32_t>{0}, 1, 1),
                       "Local row out of range");
     CHECK_THROWS_WITH(B.add(std::vector<T>{1}, std::vector<std::int32_t>{0},
-                            std::vector<std::int32_t>{-1}),
+                            std::vector<std::int32_t>{-1}, 1, 1),
                       "Entry not in sparsity");
   }
 
@@ -417,18 +419,18 @@ void test_matrix()
     const std::vector<T> x{1, 2, 3, 4};
 
     // Last block row is incomplete: 5 rows is not a multiple of 2
-    CHECK_THROWS_WITH((B.add<2, 2>(x, std::vector<std::int32_t>{2},
-                                   std::vector<std::int32_t>{0})),
+    CHECK_THROWS_WITH((B.add(x, std::vector<std::int32_t>{2},
+                             std::vector<std::int32_t>{0}, 2, 2)),
                       "Local row out of range");
 
     // Column 1 is missing, column 2 follows column 0
-    CHECK_THROWS_WITH((B.add<2, 2>(x, std::vector<std::int32_t>{0},
-                                   std::vector<std::int32_t>{0})),
+    CHECK_THROWS_WITH((B.add(x, std::vector<std::int32_t>{0},
+                             std::vector<std::int32_t>{0}, 2, 2)),
                       "Entry not in sparsity");
 
     // Column 3 is missing, column 2 ends the row
-    CHECK_THROWS_WITH((B.add<2, 2>(x, std::vector<std::int32_t>{0},
-                                   std::vector<std::int32_t>{1})),
+    CHECK_THROWS_WITH((B.add(x, std::vector<std::int32_t>{0},
+                             std::vector<std::int32_t>{1}, 2, 2)),
                       "Entry not in sparsity");
   }
 #endif
@@ -688,6 +690,61 @@ TEST_CASE("Linear Algebra CSR Matrix", "[la_matrix]")
   CHECK_NOTHROW(test_sparsity_pattern_empty_columns());
   CHECK_NOTHROW(test_sparsity_pattern_duplicate_blocks());
   CHECK_NOTHROW(test_stacked_sparsity_pattern_blocks());
+}
+
+TEST_CASE("Insert mismatched CSR data blocks", "[la_matrix]")
+{
+  auto map = std::make_shared<common::IndexMap>(MPI_COMM_WORLD, 2);
+  la::SparsityPattern pattern(MPI_COMM_WORLD, {map, map}, {2, 3});
+  pattern.insert(0, 0);
+  pattern.insert(0, 1);
+  pattern.finalize();
+  la::MatrixCSR<double> A(pattern);
+
+  using One = std::integral_constant<int, 1>;
+  using Two = std::integral_constant<int, 2>;
+  using Three = std::integral_constant<int, 3>;
+  constexpr std::array<std::int32_t, 1> rows{1}, col0{0}, col1{1};
+  constexpr std::array<double, 3> values{1, 2, 3};
+  A.mat_add_values(One{}, Three{})(rows, col0, values);
+  constexpr std::array<double, 12> expected{0, 0, 0, 1, 2, 3, 0, 0, 0, 0, 0, 0};
+  CHECK(std::ranges::equal(A.values(), expected));
+
+  // Data block 1 starts at scalar column 2 and spans both matrix blocks.
+  constexpr std::array<double, 2> crossing{4, 5};
+  constexpr std::array<double, 12> added{0, 0, 0, 1, 2, 7, 0, 0, 0, 5, 0, 0};
+  A.mat_add_values(1, 2)(rows, col1, crossing);
+  CHECK(std::ranges::equal(A.values(), added));
+
+  constexpr std::array<double, 12> assigned{0, 0, 0, 1, 2, 4, 0, 0, 0, 5, 0, 0};
+  A.mat_set_values(One{}, Two{})(rows, col1, crossing);
+  CHECK(std::ranges::equal(A.values(), assigned));
+
+  constexpr std::array<double, 2> increments{3, 0};
+  A.add(increments, rows, col1, One{}, 2);
+  CHECK(std::ranges::equal(A.values(), added));
+  A.set(crossing, rows, col1, 1, Two{});
+  CHECK(std::ranges::equal(A.values(), assigned));
+
+  std::ranges::fill(A.values(), 0.0);
+  constexpr std::array<std::int32_t, 1> row_blocks{0};
+  constexpr std::array<double, 4> square{1, 2, 3, 4};
+  constexpr std::array<double, 12> square_expected{1, 2, 0, 3, 4, 0,
+                                                   0, 0, 0, 0, 0, 0};
+  A.mat_add_values(2)(row_blocks, col0, square);
+  CHECK(std::ranges::equal(A.values(), square_expected));
+
+  A.mat_set_values(2)(row_blocks, col0, square);
+  CHECK(std::ranges::equal(A.values(), square_expected));
+  A.mat_set_values(Two{})(row_blocks, col0, square);
+  CHECK(std::ranges::equal(A.values(), square_expected));
+
+  CHECK_THROWS_AS(A.mat_add_values(1, 0), std::invalid_argument);
+#ifndef NDEBUG
+  // Direct insertion checks block sizes in Debug builds only
+  CHECK_THROWS_AS(A.add(increments, rows, col1, 0, 2), std::invalid_argument);
+  CHECK_THROWS_AS(A.set(crossing, rows, col1, 1, 0), std::invalid_argument);
+#endif
 }
 
 TEST_CASE("Set diagonal on shared rows", "[la_matrix_set_diagonal_shared]")
