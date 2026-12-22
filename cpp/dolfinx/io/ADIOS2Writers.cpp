@@ -24,7 +24,7 @@ ADIOS2Writer::ADIOS2Writer(MPI_Comm comm, const std::filesystem::path& filename,
 {
   _io->SetEngine(std::move(engine));
   _engine = std::make_unique<adios2::Engine>(
-      _io->Open(filename, adios2::Mode::Write));
+      _io->Open(filename.string(), adios2::Mode::Write));
 }
 //-----------------------------------------------------------------------------
 ADIOS2Writer::~ADIOS2Writer() { close(); }
