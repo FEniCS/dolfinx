@@ -48,7 +48,7 @@ enum class CellType : std::int8_t;
 /// Each row of the returned data (2) contains `[v0, ... v_(n-1), x, ..,
 /// x]`, where `v_i` is a vertex global index, `x` is a negative value
 /// (all padding values will be equal). The vertex global indices are
-/// sorted for each facet.
+/// sorted for each facet, and the rows are in lexicographical order.
 ///
 /// @note The cells of each cell type are numbered locally
 /// consecutively, i.e. if there are `n` cells of type `0` and `m` cells
