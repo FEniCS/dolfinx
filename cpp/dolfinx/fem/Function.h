@@ -334,6 +334,7 @@ public:
   void eval(std::span<const geometry_type> x, std::array<std::size_t, 2> xshape,
             mesh::CellRange auto&& cells, std::span<value_type> u,
             std::array<std::size_t, 2> ushape, double tol, int maxit) const
+    requires std::ranges::forward_range<decltype(cells)>
   {
     if (cells.empty())
       return;

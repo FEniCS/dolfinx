@@ -1310,6 +1310,7 @@ void evaluate_basis(const FiniteElement<T>& element, const mesh::Mesh<T>& mesh,
                     std::span<const T> x, std::array<std::size_t, 2> xshape,
                     mesh::CellRange auto&& cells, double tol, int maxit,
                     auto&& fn)
+  requires std::ranges::forward_range<decltype(cells)>
 {
   const std::size_t gdim = mesh.geometry().dim();
   const std::size_t tdim = mesh.topology()->dim();
@@ -1368,7 +1369,8 @@ void evaluate_basis(const FiniteElement<T>& element, const mesh::Mesh<T>& mesh,
   std::vector<T> pull_back_scratch(
       cmap.is_affine() ? 0 : cmap.pull_back_working_size(gdim));
 
-  for (auto cell_it = cells.begin(); cell_it != cells.end(); ++cell_it)
+  std::size_t p = 0;
+  for (auto cell_it = cells.begin(); cell_it != cells.end(); ++cell_it, ++p)
   {
     if (*cell_it < 0)
       continue;
@@ -1382,7 +1384,6 @@ void evaluate_basis(const FiniteElement<T>& element, const mesh::Mesh<T>& mesh,
         coord_dofs(i, j) = x_g[pos + j];
     }
 
-    std::size_t p = std::ranges::distance(cells.begin(), cell_it);
     for (std::size_t j = 0; j < gdim; ++j)
       xp(0, j) = x[p * xshape[1] + j];
 
@@ -1433,13 +1434,13 @@ void evaluate_basis(const FiniteElement<T>& element, const mesh::Mesh<T>& mesh,
   std::vector<T> basis_b(space_dimension * value_size);
   mdspan_t<T, 2> basis(basis_b.data(), space_dimension, value_size);
   const std::size_t num_basis_values = space_dimension * reference_value_size;
-  for (auto cell_it = cells.begin(); cell_it != cells.end(); ++cell_it)
+  p = 0;
+  for (auto cell_it = cells.begin(); cell_it != cells.end(); ++cell_it, ++p)
   {
     if (*cell_it < 0)
       continue;
 
     // Transform the reference basis for the cell's orientation
-    std::size_t p = std::ranges::distance(cells.begin(), cell_it);
     if (apply_dof_transformation)
     {
       apply_dof_transformation(
@@ -1495,6 +1496,7 @@ void evaluate_basis_functions(const FunctionSpace<T>& V, std::span<const T> x,
                               mesh::CellRange auto&& cells, std::span<T> basis,
                               std::array<std::size_t, 3> bshape, double tol,
                               int maxit)
+  requires std::ranges::forward_range<decltype(cells)>
 {
   assert(V.element());
   assert(V.mesh());
@@ -1531,7 +1533,7 @@ void evaluate_basis_functions(const FunctionSpace<T>& V, std::span<const T> x,
                                 "points and the element.");
   }
 
-  const std::size_t num_cells = mesh.geometry().dofmap().extent(0);
+  const std::size_t num_cells = mesh.geometry().dofmaps().front().extent(0);
   if (std::ranges::any_of(cells, [num_cells](auto c)
                           { return c >= 0 and std::size_t(c) >= num_cells; }))
   {
