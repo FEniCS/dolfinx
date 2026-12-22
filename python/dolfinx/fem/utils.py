@@ -140,41 +140,40 @@ def evaluate_basis_functions(
     tol: float = 1e-6,
     maxit: int = 15,
 ) -> npt.NDArray[np.floating]:
-    """Evaluate the basis functions of a function space at points.
+    """Evaluate basis functions at physical points in the supplied cells.
 
-    Each point is pulled back to the reference cell of the cell that
-    contains it (by a Newton method if the geometry is non-affine), the
-    reference basis is tabulated, transformed for the cell's
-    orientation and pushed forward. This is the evaluation underlying
-    :meth:`Function.eval <dolfinx.fem.Function.eval>`.
-
-    For a blocked (e.g. vector-valued Lagrange) space, the basis of one
-    block is evaluated.
+    Basis values are pushed forward to the physical cell. Entry
+    ``[p, j, :]`` of the returned array holds the value at point ``p`` of
+    the basis function for dof ``V.dofmap.cell_dofs(cells[p])[j]``. For a
+    blocked space, the function evaluates the basis of one block.
 
     Note:
-        If the element needs dof transformations and the cell
-        permutations of the mesh have not yet been computed, they are
-        created here, which is collective.
+        ``V`` must not be a mixed or quadrature space. For a mixed space,
+        evaluate each subspace.
 
     Args:
-        V: Function space whose basis is evaluated.
-        x: Physical point coordinates with shape ``(num_points, 3)``.
-            Only the first ``V.mesh.geometry.dim`` coordinates of each
-            point are used.
-        cells: Index of the cell containing each point, with shape
-            ``(num_points,)``. Points with a negative cell index are
-            skipped and their basis values are zero.
-        tol: Tolerance for convergence of the Newton method for
-            non-affine pull-backs.
-        maxit: Maximum number of Newton iterations for non-affine
+        V: Function space on a mesh with a single cell type.
+        x: Physical coordinates with shape ``(num_points, 3)``, or
+            ``(3,)`` for one point. Evaluation uses the first
+            ``V.mesh.geometry.dim`` entries of each point.
+        cells: Local cell indices, one per point. Owned and ghost cell
+            indices are accepted. A single index is valid for one point.
+            A negative index gives zero basis values for that point.
+        tol: Threshold for the norm of the Newton update in reference
+            coordinates, used for non-affine pull-backs.
+        maxit: Maximum Newton iterations per point for non-affine
             pull-backs.
 
     Returns:
-        Basis values with shape ``(num_points, num_basis_functions,
-        value_size)``, where ``num_basis_functions`` is the number of
-        basis functions of one block on a cell, in the order of the
-        cell's degrees-of-freedom, and ``value_size`` is the physical
-        value size of one block.
+        An array in the mesh geometry dtype with shape ``(num_points,
+        num_basis_functions, value_size)``. The last two axes index the
+        basis functions and physical value components of one block.
+
+    Raises:
+        ValueError: ``x`` or ``cells`` has the wrong shape, they hold
+            different numbers of points, or ``V`` is a mixed or
+            quadrature space.
+        RuntimeError: A non-affine pull-back failed to converge.
     """
     _x = np.asarray(x, dtype=V.mesh.geometry.x.dtype)
     if _x.ndim >= 3:
@@ -190,6 +189,8 @@ def evaluate_basis_functions(
     if _cells.ndim >= 2:
         raise ValueError("cells must be a 1D array of cell indices.")
     _cells = np.reshape(_cells, _cells.shape[0] if _cells.ndim == 1 else 1)
+    if V.element.needs_dof_transformations:
+        V.mesh.topology.create_cell_permutations()
     return _evaluate_basis_functions(V._cpp_object, _x, _cells, tol, maxit)
 
 

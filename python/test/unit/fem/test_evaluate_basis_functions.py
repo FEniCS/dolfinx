@@ -29,12 +29,7 @@ def _interior_points(msh: mesh.Mesh, rng: np.random.Generator) -> np.ndarray:
 
 
 def _pull_back_tol(dtype: np.dtype) -> float:
-    """Newton tolerance for non-affine pull-backs.
-
-    The Newton method stops when the update is below ``tol``. It
-    converges quadratically, so the remaining error is of the order of
-    ``tol**2``, i.e. the machine precision of ``dtype``.
-    """
+    """Use a dtype-dependent tolerance for the Newton update."""
     return float(np.sqrt(np.finfo(dtype).eps))
 
 
