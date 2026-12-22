@@ -1318,10 +1318,7 @@ void evaluate_basis(const FiniteElement<T>& element, const mesh::Mesh<T>& mesh,
 
   std::span<const std::uint32_t> cell_info;
   if (element.needs_dof_transformations())
-  {
-    mesh.topology_mutable()->create_cell_permutations();
     cell_info = std::span(mesh.topology()->get_cell_permutation_info());
-  }
 
   std::vector<T> coord_dofs_b(num_dofs_g * gdim);
   mdspan_t<T, 2> coord_dofs(coord_dofs_b.data(), num_dofs_g, gdim);
