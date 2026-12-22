@@ -1476,15 +1476,17 @@ void evaluate_basis(const FiniteElement<T>& element, const mesh::Mesh<T>& mesh,
 /// coordinates_per_point)`. Only the first `V.mesh()->geometry().dim()`
 /// coordinates of each point are used. For a mesh with geometric
 /// dimension 2, points can be stored as `(x, y)` or `(x, y, z)`.
-/// @param[in] cells `cells[p]` is the cell containing point `p`. Points
-/// with a negative cell index are skipped.
-/// @param[out] basis Basis values, `shape=(num_points, space_dimension /
-/// block_size, physical_base_value_size)`. Values of skipped points are
-/// zero.
-/// @param[in] tol Tolerance of the Newton method for non-affine
-/// pull-backs. Ignored for affine geometries.
-/// @param[in] maxit Maximum number of Newton iterations for non-affine
-/// pull-backs. Ignored for affine geometries.
+/// @param[in] cells One local cell index per point. Owned and ghost
+/// cell indices are accepted. A negative index skips the point.
+/// @param[out] basis Basis values with shape `(num_points,
+/// num_basis_functions, value_size)`. The basis count is
+/// `space_dimension / block_size`, and `value_size` is the number of
+/// physical value components of one block. The slice for a skipped point
+/// is filled with zeros.
+/// @param[in] tol Threshold for the norm of the Newton update in reference
+/// coordinates. Used for non-affine pull-backs.
+/// @param[in] maxit Maximum Newton iterations per point for non-affine
+/// pull-backs.
 template <std::floating_point T>
 void evaluate_basis_functions(
     const FunctionSpace<T>& V,
