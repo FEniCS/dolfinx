@@ -110,12 +110,13 @@
 #include "mixed_poisson.h"
 #include <basix/cell.h>
 #include <basix/finite-element.h>
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <cmath>
 #include <dolfinx.h>
 #include <dolfinx/fem/Constant.h>
 #include <dolfinx/fem/petsc.h>
 #include <dolfinx/la/petsc.h>
+#include <iostream>
 #include <map>
 #include <memory>
 #include <petscksp.h>

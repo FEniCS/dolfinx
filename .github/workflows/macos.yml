@@ -25,16 +25,20 @@ jobs:
 
   mac-os-build:
     name: macOS Homebrew install and test
+    # Not on pull requests, where the skipped job reports this required
+    # check as passed. Don't add 'needs': a job skipped by a failed
+    # dependency would pass too.
+    if: github.event_name != 'pull_request'
     runs-on: macos-26
     env:
       PETSC_ARCH: arch-darwin-c-opt
       PETSC_DIR: ${{ github.workspace }}/petsc
-      PETSC_VERSION: 3.26.1
-      SUPERLU_DIST_VERSION: 9.3.2
+      PETSC_VERSION: 3.26.2
+      SUPERLU_DIST_VERSION: 9.4.0
       PYTEST_ADDOPTS: "-W error"
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
 
       - name: Load environment variables
         run: |
@@ -42,7 +46,7 @@ jobs:
           echo "DYLD_LIBRARY_PATH=/usr/local/lib:${PETSC_DIR}/${PETSC_ARCH}/lib:${DYLD_LIBRARY_PATH}" >> $GITHUB_ENV
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@v7.1.0
         id: cp3
         with:
           python-version: "3.14"
@@ -59,7 +63,7 @@ jobs:
 
       - name: Restore cache PETSc and petsc4py
         id: cache-petsc-restore
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@v6.1.0
         with:
           path: |
             ${{ env.PETSC_DIR }}
@@ -95,7 +99,7 @@ jobs:
 
       - name: Save cache PETSc and petsc4py
         id: cache-petsc-save
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@v6.1.0
         with:
           path: |
             ${{ env.PETSC_DIR }}

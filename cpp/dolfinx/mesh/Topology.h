@@ -7,7 +7,7 @@
 #pragma once
 
 #include <array>
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/MPI.h>
@@ -74,8 +74,8 @@ public:
       std::shared_ptr<const common::IndexMap> vertex_map,
       std::vector<std::shared_ptr<const common::IndexMap>> cell_maps,
       std::vector<std::shared_ptr<graph::AdjacencyList<std::int32_t>>> cells,
-      const std::optional<std::vector<std::vector<std::int64_t>>>&
-          original_cell_index = std::nullopt,
+      std::optional<std::vector<std::vector<std::int64_t>>> original_cell_index
+      = std::nullopt,
       int num_threads = 1);
 
   /// Copy constructor
@@ -418,7 +418,7 @@ namespace impl
 std::pair<Topology, std::vector<std::int64_t>>
 create_topology(MPI_Comm comm, const std::vector<CellType>& cell_types,
                 std::vector<std::span<const std::int64_t>> cells,
-                std::vector<std::span<const std::int64_t>> original_cell_index,
+                std::vector<std::vector<std::int64_t>> original_cell_index,
                 std::vector<std::span<const int>> ghost_owners,
                 std::span<const std::int64_t> boundary_vertices,
                 int num_threads);

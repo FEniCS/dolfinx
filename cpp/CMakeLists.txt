@@ -13,7 +13,7 @@ endif()
 # Set project name and version number
 project(
   DOLFINX
-  VERSION "0.12.0.0"
+  VERSION "0.13.0.0"
   DESCRIPTION
     "The finite element problem solving environment of the FEniCS Project"
   HOMEPAGE_URL "https://fenicsproject.org"
@@ -140,11 +140,6 @@ dolfinx_option(
 # entry type, which cannot distinguish a default from an explicit ON after the
 # first configure.
 #
-# Existing BOOL cache entries are migrated: a previous explicit requirement is
-# retained, otherwise an enabled entry becomes AUTO. This preserves the old
-# optional default while allowing a subsequent -DDOLFINX_ENABLE_<X>=ON to make
-# the package required.
-#
 # Sets, for use at the find_package()/pkg_search_module() call site:
 #   _DOLFINX_USE_<X>      TRUE/FALSE
 #   _REQUIRE_<X>          TRUE/FALSE
@@ -152,26 +147,8 @@ dolfinx_option(
 function(dolfinx_enable_option name description)
   string(REPLACE "DOLFINX_ENABLE_" "_REQUIRE_" require_var "${name}")
   string(REPLACE "DOLFINX_ENABLE_" "_DOLFINX_USE_" use_var "${name}")
-  get_property(cache_type CACHE ${name} PROPERTY TYPE)
-
-  # Prior versions used a BOOL switch. A default ON meant AUTO, while an
-  # explicit ON was recorded in the internal requirement cache.
-  if(cache_type STREQUAL "BOOL")
-    if(${name})
-      if(DEFINED ${require_var} AND ${require_var})
-        set(mode ON)
-      else()
-        set(mode AUTO)
-      endif()
-    else()
-      set(mode OFF)
-    endif()
-    set(${name} ${mode} CACHE STRING "${description}" FORCE)
-  else()
-    set(${name} AUTO CACHE STRING "${description}")
-    string(TOUPPER "${${name}}" mode)
-  endif()
-
+  set(${name} AUTO CACHE STRING "${description}")
+  string(TOUPPER "${${name}}" mode)
   set_property(CACHE ${name} PROPERTY STRINGS AUTO ON OFF)
   if(mode STREQUAL "AUTO")
     set(${use_var} TRUE)
@@ -398,7 +375,7 @@ if(DOLFINX_BASIX_PYTHON)
   endif()
 endif()
 
-find_package(Basix 0.12 REQUIRED CONFIG)
+find_package(Basix 0.13 REQUIRED CONFIG)
 set_package_properties(
   basix
   PROPERTIES
@@ -542,7 +519,7 @@ endif()
 if(_DOLFINX_USE_SUPERLU_DIST)
   # PETSc may have installed SuperLU_DIST in its prefix.
   dolfinx_prepend_pkgconfig_path(PETSC_DIR)
-  find_package(SuperLU_DIST 9.3.2 ${_REQUIRE_SUPERLU_DIST_KEYWORD} MODULE)
+  find_package(SuperLU_DIST 9.4.0 ${_REQUIRE_SUPERLU_DIST_KEYWORD} MODULE)
 endif()
 
 # ------------------------------------------------------------------------------

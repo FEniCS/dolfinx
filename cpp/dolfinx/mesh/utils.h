@@ -14,7 +14,7 @@
 #include "types.h"
 #include <algorithm>
 #include <array>
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <boost/unordered/unordered_flat_map.hpp>
 #include <cassert>
 #include <cmath>
@@ -66,40 +66,87 @@ namespace impl
 /// Degree is equal to `list.size() / nodemap.size()`.
 /// @param[in] nodemap Map from old to new index, i.e. for an old index
 /// `i` the new index is `nodemap[i]`.
+/// @param[in] num_threads Number of threads. Must be >= 1.
 template <typename T>
-void reorder_list(std::span<T> list, std::span<const std::int32_t> nodemap)
+void reorder_list(std::span<T> list, std::span<const std::int32_t> nodemap,
+                  int num_threads = 1)
 {
   if (nodemap.empty())
     return;
 
   assert(list.size() % nodemap.size() == 0);
-  std::size_t degree = list.size() / nodemap.size();
-  const std::vector<T> orig(list.begin(), list.end());
-  for (std::size_t n = 0; n < nodemap.size(); ++n)
-  {
-    std::span links_old(orig.data() + n * degree, degree);
-    auto links_new = list.subspan(nodemap[n] * degree, degree);
-    std::ranges::copy(links_old, links_new.begin());
-  }
+  const std::size_t degree = list.size() / nodemap.size();
+  std::unique_ptr<T[]> orig = std::make_unique_for_overwrite<T[]>(list.size());
+  common::for_each_range(
+      list.size(), num_threads, [&list, &orig](std::size_t i0, std::size_t i1)
+      { std::ranges::copy(list.subspan(i0, i1 - i0), orig.get() + i0); });
+  common::for_each_range(
+      nodemap.size(), num_threads,
+      [&list, &orig, nodemap, degree](std::size_t n0, std::size_t n1)
+      {
+        for (std::size_t n = n0; n < n1; ++n)
+        {
+          std::copy_n(orig.get() + n * degree, degree,
+                      list.begin() + nodemap[n] * degree);
+        }
+      });
 }
 
-/// @brief Compute the coordinates of 'vertices' for entities of a given
-/// dimension that are attached to specified facets.
+/// @brief Compute the geometry node of each vertex in a mesh.
+/// @param[in] mesh Mesh to compute the vertex nodes for.
+/// @return Geometry node index for each vertex (owned and ghost).
+template <std::floating_point T>
+std::vector<std::int32_t> compute_vertex_to_node(const mesh::Mesh<T>& mesh)
+{
+  auto topology = mesh.topology();
+  assert(topology);
+  const int tdim = topology->dim();
+
+  auto vertex_map = topology->index_map(0);
+  assert(vertex_map);
+  std::vector<std::int32_t> vertex_to_node(vertex_map->size_local()
+                                           + vertex_map->num_ghosts());
+  const int num_cell_types = topology->entity_types(tdim).size();
+  for (int cell_type_idx = 0; cell_type_idx < num_cell_types; ++cell_type_idx)
+  {
+    auto x_dofmap = mesh.geometry().dofmaps().at(cell_type_idx);
+    auto c_to_v = topology->connectivity({tdim, cell_type_idx}, {0, 0});
+    assert(c_to_v);
+    for (int c = 0; c < c_to_v->num_nodes(); ++c)
+    {
+      auto x_dofs = md::submdspan(x_dofmap, c, md::full_extent);
+      auto vertices = c_to_v->links(c);
+      for (std::size_t i = 0; i < vertices.size(); ++i)
+        vertex_to_node[vertices[i]] = x_dofs[i];
+    }
+  }
+
+  return vertex_to_node;
+}
+
+/// @brief Compute the coordinates of the vertices of boundary facets,
+/// and the entities of a given type attached to the facets.
 ///
-/// @pre The provided facets must be on the boundary of the mesh.
+/// Facets of a type that has no entities of the given type are skipped.
+///
+/// @pre The facets must be on the boundary of the mesh.
 ///
 /// @param[in] mesh Mesh to compute the vertex coordinates for.
 /// @param[in] dim Topological dimension of the entities.
-/// @param[in] facets List of facets (must be on the mesh boundary).
-/// @return (0) Entities attached to the boundary facets (sorted), (1)
-/// vertex coordinates (shape is `(3, num_vertices)`) and (2) map from
-/// vertex in the full mesh to the position in the vertex coordinates
-/// array (set to -1 if vertex in full mesh is not in the coordinate
-/// array).
+/// @param[in] entity_type_idx Index of the entity type in
+/// `Topology::entity_types(dim)`.
+/// @param[in] facets Boundary facets of each facet type, in
+/// `Topology::entity_types(tdim - 1)` order.
+/// @return (0) Entities of type `(dim, entity_type_idx)` attached to the
+/// boundary facets (sorted), (1) vertex coordinates (shape is `(3,
+/// num_vertices)`) and (2) map from vertex in the full mesh to the
+/// position in the vertex coordinates array (set to -1 if vertex in
+/// full mesh is not in the coordinate array).
 template <std::floating_point T>
 std::tuple<std::vector<std::int32_t>, std::vector<T>, std::vector<std::int32_t>>
-compute_vertex_coords_boundary(const mesh::Mesh<T>& mesh, int dim,
-                               std::span<const std::int32_t> facets)
+compute_vertex_coords_boundary(
+    const mesh::Mesh<T>& mesh, int dim, int entity_type_idx,
+    const std::vector<std::vector<std::int32_t>>& facets)
 {
   auto topology = mesh.topology();
   assert(topology);
@@ -109,66 +156,58 @@ compute_vertex_coords_boundary(const mesh::Mesh<T>& mesh, int dim,
     throw std::invalid_argument(
         "Cannot use mesh::locate_entities_boundary (boundary) for cells.");
   }
+  const int num_facet_types = topology->entity_types(tdim - 1).size();
+  assert(std::ssize(facets) == num_facet_types);
 
   // Build set of vertices on boundary and set of boundary entities
   mesh.topology_mutable()->create_connectivity(tdim - 1, 0);
   mesh.topology_mutable()->create_connectivity(tdim - 1, dim);
   std::vector<std::int32_t> vertices, entities;
+  for (int i = 0; i < num_facet_types; ++i)
   {
-    auto f_to_v = topology->connectivity(tdim - 1, 0);
+    // Null when the entities are facets of another type
+    auto f_to_e = topology->connectivity({tdim - 1, i}, {dim, entity_type_idx});
+    if (!f_to_e)
+      continue;
+
+    auto f_to_v = topology->connectivity({tdim - 1, i}, {0, 0});
     assert(f_to_v);
-    auto f_to_e = topology->connectivity(tdim - 1, dim);
-    assert(f_to_e);
-    for (auto f : facets)
+    for (std::int32_t f : facets[i])
     {
       auto v = f_to_v->links(f);
       vertices.insert(vertices.end(), v.begin(), v.end());
       auto e = f_to_e->links(f);
       entities.insert(entities.end(), e.begin(), e.end());
     }
-
-    // Build vector of boundary vertices
-    {
-      std::ranges::sort(vertices);
-      auto [unique_end, range_end] = std::ranges::unique(vertices);
-      vertices.erase(unique_end, range_end);
-    }
-
-    {
-      std::ranges::sort(entities);
-      auto [unique_end, range_end] = std::ranges::unique(entities);
-      entities.erase(unique_end, range_end);
-    }
   }
 
-  // Get geometry data
-  auto x_dofmap = mesh.geometry().dofmaps().front();
-  std::span<const T> x_nodes = mesh.geometry().x();
+  // Sort and remove duplicates
+  {
+    std::ranges::sort(vertices);
+    auto [unique_end, range_end] = std::ranges::unique(vertices);
+    vertices.erase(unique_end, range_end);
+  }
 
-  // Get all vertex 'node' indices
+  {
+    std::ranges::sort(entities);
+    auto [unique_end, range_end] = std::ranges::unique(entities);
+    entities.erase(unique_end, range_end);
+  }
+
+  // Not used here, but callers may rely on it, e.g. to pass located
+  // vertices to fem::locate_dofs_topological
   mesh.topology_mutable()->create_connectivity(0, tdim);
-  mesh.topology_mutable()->create_connectivity(tdim, 0);
-  auto v_to_c = topology->connectivity(0, tdim);
-  assert(v_to_c);
-  auto c_to_v = topology->connectivity(tdim, 0);
-  assert(c_to_v);
-  std::vector<T> x_vertices(3 * vertices.size(), -1.0);
-  std::vector<std::int32_t> vertex_to_pos(v_to_c->num_nodes(), -1);
+
+  // Pack coordinates of the boundary vertices
+  const std::vector<std::int32_t> vertex_to_node = compute_vertex_to_node(mesh);
+  std::span<const T> x_nodes = mesh.geometry().x();
+  std::vector<T> x_vertices(3 * vertices.size());
+  std::vector<std::int32_t> vertex_to_pos(vertex_to_node.size(), -1);
   for (std::size_t i = 0; i < vertices.size(); ++i)
   {
     const std::int32_t v = vertices[i];
-
-    // Get first cell and find position
-    const std::int32_t c = v_to_c->links(v).front();
-    auto cell_vertices = c_to_v->links(c);
-    auto it = std::ranges::find(cell_vertices, v);
-    assert(it != cell_vertices.end());
-    const std::size_t local_pos
-        = std::ranges::distance(cell_vertices.begin(), it);
-
-    auto dofs = md::submdspan(x_dofmap, c, md::full_extent);
     for (std::size_t j = 0; j < 3; ++j)
-      x_vertices[j * vertices.size() + i] = x_nodes[3 * dofs[local_pos] + j];
+      x_vertices[j * vertices.size() + i] = x_nodes[3 * vertex_to_node[v] + j];
     vertex_to_pos[v] = i;
   }
 
@@ -246,18 +285,21 @@ namespace impl
 /// `cells[i]` ('P1 geometry'), in which case it is reordered once only.
 /// @param[in,out] original_idx Contains the permutation applied to the
 /// cells per celltype.
-/// @param[in] num_threads Number of threads to use when building the
-/// local dual graph. Must be >= 1.
+/// @param[in] local_dual_graph Previously built graph and unmatched facets
+/// for a single cell type with unchanged owned cell order, if available.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
 /// @return Boundary vertices (for all cell types).
-std::vector<std::int64_t> reorder_cells(
-    const graph::Reorder& reorder_fn, std::span<const double> cell_centroids,
-    int gdim, std::optional<std::int32_t> max_facet_to_cell_links,
-    const std::vector<CellType>& celltypes,
-    const std::vector<fem::ElementDofLayout>& doflayouts,
-    const std::vector<std::vector<int>>& ghost_owners,
-    std::vector<std::vector<std::int64_t>>& cells,
-    std::vector<std::span<std::int64_t>>& cells_v,
-    std::vector<std::vector<std::int64_t>>& original_idx, int num_threads);
+std::vector<std::int64_t>
+reorder_cells(const graph::Reorder& reorder_fn,
+              std::span<const double> cell_centroids, int gdim,
+              std::optional<std::int32_t> max_facet_to_cell_links,
+              const std::vector<CellType>& celltypes,
+              const std::vector<fem::ElementDofLayout>& doflayouts,
+              const std::vector<std::vector<int>>& ghost_owners,
+              std::vector<std::vector<std::int64_t>>& cells,
+              std::vector<std::span<std::int64_t>>& cells_v,
+              std::vector<std::vector<std::int64_t>>& original_idx,
+              std::optional<LocalDualGraph> local_dual_graph, int num_threads);
 } // namespace impl
 
 /// @brief Extract topology from cell data, i.e. extract cell vertices.
@@ -535,32 +577,7 @@ template <std::floating_point T>
 std::pair<std::vector<T>, std::array<std::size_t, 2>>
 compute_vertex_coords(const mesh::Mesh<T>& mesh)
 {
-  auto topology = mesh.topology();
-  assert(topology);
-  const int tdim = topology->dim();
-
-  // Create entities and connectivities
-
-  // Get all vertex 'node' indices
-  const std::int32_t num_vertices = topology->index_map(0)->size_local()
-                                    + topology->index_map(0)->num_ghosts();
-
-  std::vector<std::int32_t> vertex_to_node(num_vertices);
-  for (int cell_type_idx = 0,
-           num_cell_types = topology->entity_types(tdim).size();
-       cell_type_idx < num_cell_types; ++cell_type_idx)
-  {
-    auto x_dofmap = mesh.geometry().dofmaps().at(cell_type_idx);
-    auto c_to_v = topology->connectivity({tdim, cell_type_idx}, {0, 0});
-    assert(c_to_v);
-    for (int c = 0; c < c_to_v->num_nodes(); ++c)
-    {
-      auto x_dofs = md::submdspan(x_dofmap, c, md::full_extent);
-      auto vertices = c_to_v->links(c);
-      for (std::size_t i = 0; i < vertices.size(); ++i)
-        vertex_to_node[vertices[i]] = x_dofs[i];
-    }
-  }
+  const std::vector<std::int32_t> vertex_to_node = compute_vertex_to_node(mesh);
 
   // Pack coordinates of vertices
   std::span<const T> x_nodes = mesh.geometry().x();
@@ -709,12 +726,15 @@ std::vector<std::int32_t> locate_entities(const Mesh<T>& mesh, int dim,
 /// considered. Must be less than the topological dimension of the mesh.
 /// @param[in] marker Marking function, returns `true` for a point that
 /// is 'marked', and `false` otherwise.
+/// @param[in] entity_type_idx The index of the entity type in
+/// Topology::entity_types(dim).
 /// @returns Sorted list of marked entity indices (indices local to the
 /// process); may include ghost entities attached to an owned boundary
 /// facet.
 template <std::floating_point T, MarkerFn<T> U>
 std::vector<std::int32_t> locate_entities_boundary(const Mesh<T>& mesh, int dim,
-                                                   U marker)
+                                                   U marker,
+                                                   int entity_type_idx)
 {
   // TODO Rewrite this function, it should be possible to simplify considerably
   auto topology = mesh.topology();
@@ -725,11 +745,20 @@ std::vector<std::int32_t> locate_entities_boundary(const Mesh<T>& mesh, int dim,
     throw std::invalid_argument(
         "Cannot use mesh::locate_entities_boundary (boundary) for cells.");
   }
+  if (entity_type_idx < 0
+      or static_cast<std::size_t>(entity_type_idx)
+             >= topology->entity_types(dim).size())
+  {
+    throw std::out_of_range(
+        "entity_type_idx out of range for Topology::entity_types(dim).");
+  }
 
-  // Compute list of boundary facets
+  // Compute list of boundary facets of each facet type
   mesh.topology_mutable()->create_entities(tdim - 1);
   mesh.topology_mutable()->create_connectivity(tdim - 1, tdim);
-  std::vector<std::int32_t> boundary_facets = exterior_facet_indices(*topology);
+  std::vector<std::vector<std::int32_t>> boundary_facets;
+  for (std::size_t i = 0; i < topology->entity_types(tdim - 1).size(); ++i)
+    boundary_facets.push_back(exterior_facet_indices(*topology, i));
   mesh.topology_mutable()->create_entities(dim);
 
   using cmdspan3x_t
@@ -737,14 +766,15 @@ std::vector<std::int32_t> locate_entities_boundary(const Mesh<T>& mesh, int dim,
 
   // Run marker function on the vertex coordinates
   auto [facet_entities, xdata, vertex_to_pos]
-      = impl::compute_vertex_coords_boundary(mesh, dim, boundary_facets);
+      = impl::compute_vertex_coords_boundary(mesh, dim, entity_type_idx,
+                                             boundary_facets);
   cmdspan3x_t x(xdata.data(), 3, xdata.size() / 3);
   std::vector<std::int8_t> marked = marker(x);
   if (marked.size() != x.extent(1))
     throw std::invalid_argument("Length of array of markers is wrong.");
 
   // Loop over entities and check vertex markers
-  auto e_to_v = topology->connectivity(dim, 0);
+  auto e_to_v = topology->connectivity({dim, entity_type_idx}, {0, 0});
   assert(e_to_v);
   std::vector<std::int32_t> entities;
   for (auto e : facet_entities)
@@ -767,6 +797,38 @@ std::vector<std::int32_t> locate_entities_boundary(const Mesh<T>& mesh, int dim,
   }
 
   return entities;
+}
+
+/// @brief Compute indices of all mesh entities that are attached to an
+/// owned boundary facet and evaluate to true for the provided geometric
+/// marking function.
+///
+/// See the overload with `entity_type_idx`. This overload is for
+/// dimensions with one entity type only.
+///
+/// @note Collective.
+///
+/// @param[in] mesh Mesh to mark entities on.
+/// @param[in] dim Topological dimension of the entities to be
+/// considered. Must be less than the topological dimension of the mesh.
+/// @param[in] marker Marking function, returns `true` for a point that
+/// is 'marked', and `false` otherwise.
+/// @returns Sorted list of marked entity indices (indices local to the
+/// process); may include ghost entities attached to an owned boundary
+/// facet.
+template <std::floating_point T, MarkerFn<T> U>
+std::vector<std::int32_t> locate_entities_boundary(const Mesh<T>& mesh, int dim,
+                                                   U marker)
+{
+  // Cells (dim == tdim) are rejected by the called overload
+  auto topology = mesh.topology();
+  assert(topology);
+  if (dim != topology->dim() and topology->entity_types(dim).size() > 1)
+  {
+    throw std::runtime_error(
+        "Multiple entity types of this dimension. Specify entity type index");
+  }
+  return locate_entities_boundary(mesh, dim, std::move(marker), 0);
 }
 
 /// @brief Compute the geometry degrees of freedom associated with
@@ -1167,9 +1229,7 @@ compute_cell_centroids(MPI_Comm comm,
 /// graph if `partitioner` holds a graph::partition_fn or a
 /// graph::hybrid_partition_fn; has no effect if it holds a
 /// graph::geom_partition_fn, which never needs the dual graph.
-/// @param[in] num_threads Number of threads to use when building the
-/// mesh dual graph. Must be >= 1. Used only if `partitioner` holds a
-/// graph::partition_fn or a graph::hybrid_partition_fn.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
 /// @param[in] commg Communicator that `x` is distributed on. Used only
 /// if `partitioner` holds a graph::geom_partition_fn or a
 /// graph::hybrid_partition_fn.
@@ -1182,10 +1242,12 @@ compute_cell_centroids(MPI_Comm comm,
 ///    just vertices) and, if ghosted, any ghost cells appended.
 /// 2. The original global index of each cell in (1).
 /// 3. The owning rank of the ghost cells (the trailing entries) in (1).
+/// 4. Local dual graph and unmatched facets, when reusable after
+///    redistribution.
 template <std::floating_point T>
 std::tuple<std::vector<std::vector<std::int64_t>>,
            std::vector<std::vector<std::int64_t>>,
-           std::vector<std::vector<int>>>
+           std::vector<std::vector<int>>, std::optional<LocalDualGraph>>
 partition_cells(MPI_Comm comm, MPI_Comm commt,
                 const std::vector<std::span<const std::int64_t>>& cells,
                 const std::vector<CellType>& celltypes,
@@ -1200,6 +1262,7 @@ partition_cells(MPI_Comm comm, MPI_Comm commt,
   std::vector<std::vector<std::int64_t>> cells1(num_cell_types);
   std::vector<std::vector<std::int64_t>> original_idx1(num_cell_types);
   std::vector<std::vector<int>> ghost_owners(num_cell_types);
+  std::optional<LocalDualGraph> local_dual_graph;
   if (graph::has_partitioner(partitioner.fn))
   {
     logger().info("Using partitioner with cell data ({} cell types)",
@@ -1268,7 +1331,7 @@ partition_cells(MPI_Comm comm, MPI_Comm commt,
       try_locally(
           [&dest, &comm, &commt, &celltypes, &topology_view,
            &max_facet_to_cell_links, &num_threads, &partitioner, &centroid,
-           &ghosting]
+           &ghosting, &local_dual_graph]
           {
             int size = dolfinx::MPI::size(comm);
             // Shared by the graph::partition_fn and
@@ -1276,10 +1339,15 @@ partition_cells(MPI_Comm comm, MPI_Comm commt,
             // other way to obtain the mesh dual graph.
             auto dual_graph
                 = [&commt, &celltypes, &topology_view, &max_facet_to_cell_links,
-                   &num_threads]() -> graph::AdjacencyList<std::int64_t>
+                   &num_threads, size,
+                   &local_dual_graph]() -> graph::AdjacencyList<std::int64_t>
             {
-              return build_dual_graph(commt, celltypes, topology_view,
-                                      max_facet_to_cell_links, num_threads);
+              auto [distributed, local] = build_dual_graph_with_local(
+                  commt, celltypes, topology_view, max_facet_to_cell_links,
+                  num_threads);
+              if (size == 1 and celltypes.size() == 1)
+                local_dual_graph.emplace(std::move(local));
+              return std::move(distributed);
             };
 
             // `dest` is already correct for graph::geom_partition_fn (set
@@ -1330,27 +1398,47 @@ partition_cells(MPI_Comm comm, MPI_Comm commt,
       std::size_t num_cell_nodes = doflayouts[i].num_dofs();
       std::size_t num_cells = cells[i].size() / num_cell_nodes;
 
-      // Extract destination AdjacencyList for this cell type
-      std::vector<std::int32_t> offsets_i(
-          std::next(dest.offsets().begin(), cell_offset),
-          std::next(dest.offsets().begin(), cell_offset + num_cells + 1));
-      std::vector<std::int32_t> data_i(
-          std::next(dest.array().begin(), offsets_i.front()),
-          std::next(dest.array().begin(), offsets_i.back()));
-      const std::int32_t offset_0 = offsets_i.front();
-      std::ranges::transform(offsets_i, offsets_i.begin(),
-                             [offset_0](std::int32_t j)
-                             { return j - offset_0; });
-      graph::AdjacencyList<std::int32_t> dest_i(data_i, offsets_i);
+      // Extract destination AdjacencyList for this cell type. With one
+      // cell type, `dest` is it.
+      graph::AdjacencyList<std::int32_t> dest_i(0);
+      if (num_cell_types == 1)
+        dest_i = std::move(dest);
+      else
+      {
+        std::vector<std::int32_t> offsets_i(
+            std::next(dest.offsets().begin(), cell_offset),
+            std::next(dest.offsets().begin(), cell_offset + num_cells + 1));
+        std::vector<std::int32_t> data_i(
+            std::next(dest.array().begin(), offsets_i.front()),
+            std::next(dest.array().begin(), offsets_i.back()));
+        const std::int32_t offset_0 = offsets_i.front();
+        std::ranges::transform(offsets_i, offsets_i.begin(),
+                               [offset_0](std::int32_t j)
+                               { return j - offset_0; });
+        dest_i = graph::AdjacencyList<std::int32_t>(std::move(data_i),
+                                                    std::move(offsets_i));
+      }
       cell_offset += num_cells;
 
       // Distribute cells (topology, includes higher-order 'nodes') to
       // destination rank
       std::vector<int> src_ranks;
       std::tie(cells1[i], src_ranks, original_idx1[i], ghost_owners[i])
-          = graph::build::distribute(comm, cells[i],
-                                     {num_cells, num_cell_nodes}, dest_i);
+          = graph::build::distribute(
+              comm, cells[i], {num_cells, num_cell_nodes}, dest_i, num_threads);
       logger().debug("Got {} cells from distribution", cells1[i].size());
+    }
+
+    // A partitioner can drop or duplicate cells. Reuse the graph only
+    // when redistribution left the original cell sequence intact.
+    if (local_dual_graph)
+    {
+      const std::int64_t num_cells = local_dual_graph->graph.num_nodes();
+      if (!std::ranges::equal(original_idx1.front(),
+                              std::views::iota(std::int64_t(0), num_cells)))
+      {
+        local_dual_graph.reset();
+      }
     }
   }
   else // No partitioning: keep cells on their current rank
@@ -1384,7 +1472,8 @@ partition_cells(MPI_Comm comm, MPI_Comm commt,
     }
   }
 
-  return {std::move(cells1), std::move(original_idx1), std::move(ghost_owners)};
+  return {std::move(cells1), std::move(original_idx1), std::move(ghost_owners),
+          std::move(local_dual_graph)};
 }
 } // namespace impl
 
@@ -1495,10 +1584,11 @@ Mesh<typename std::remove_reference_t<typename U::value_type>> create_mesh(
   // callable, keep them on their current rank and just assign each a
   // globally unique index)
   const bool ghosting = (ghost_mode != GhostMode::none);
-  auto [cells1, original_idx1, ghost_owners] = impl::partition_cells(
-      comm, commt, cells, celltypes, doflayouts, p1_geometry, partitioner,
-      ghosting, max_facet_to_cell_links, num_threads, commg,
-      std::span<const T>(x), xshape);
+  auto [cells1, original_idx1, ghost_owners, local_dual_graph]
+      = impl::partition_cells(comm, commt, cells, celltypes, doflayouts,
+                              p1_geometry, partitioner, ghosting,
+                              max_facet_to_cell_links, num_threads, commg,
+                              std::span<const T>(x), xshape);
 
   // Extract cell 'topology', i.e. extract the vertices for each cell
   // and discard any 'higher-order' nodes. `cells1_v_storage` is empty
@@ -1560,12 +1650,12 @@ Mesh<typename std::remove_reference_t<typename U::value_type>> create_mesh(
   impl::try_locally(
       [&boundary_v, &reorder_fn, &cell_centroids, &xshape,
        &max_facet_to_cell_links, &celltypes, &doflayouts, &ghost_owners,
-       &cells1, &cells1_v, &original_idx1, &num_threads]
+       &cells1, &cells1_v, &original_idx1, &local_dual_graph, &num_threads]
       {
-        boundary_v = impl::reorder_cells(reorder_fn, cell_centroids, xshape[1],
-                                         max_facet_to_cell_links, celltypes,
-                                         doflayouts, ghost_owners, cells1,
-                                         cells1_v, original_idx1, num_threads);
+        boundary_v = impl::reorder_cells(
+            reorder_fn, cell_centroids, xshape[1], max_facet_to_cell_links,
+            celltypes, doflayouts, ghost_owners, cells1, cells1_v,
+            original_idx1, std::move(local_dual_graph), num_threads);
       },
       error);
   impl::mpi_check(comm, "Cell reordering", error);
@@ -1575,9 +1665,6 @@ Mesh<typename std::remove_reference_t<typename U::value_type>> create_mesh(
   // Create Topology
   std::vector<std::span<const std::int64_t>> cells1_v_span(cells1_v.begin(),
                                                            cells1_v.end());
-  std::vector<std::span<const std::int64_t>> original_idx1_span;
-  std::ranges::transform(original_idx1, std::back_inserter(original_idx1_span),
-                         [](auto& c) { return std::span(c); });
   std::vector<std::span<const int>> ghost_owners_span;
   std::ranges::transform(ghost_owners, std::back_inserter(ghost_owners_span),
                          [](auto& c) { return std::span(c); });
@@ -1586,8 +1673,8 @@ Mesh<typename std::remove_reference_t<typename U::value_type>> create_mesh(
   // topology vertices, which for 'P1 geometry' are exactly the geometry
   // node indices required below.
   auto [topology, vertex_index] = mesh::impl::create_topology(
-      comm, celltypes, cells1_v_span, original_idx1_span, ghost_owners_span,
-      boundary_v, num_threads);
+      comm, celltypes, cells1_v_span, std::move(original_idx1),
+      ghost_owners_span, boundary_v, num_threads);
 
   // Create connectivities required higher-order geometries for creating
   // a Geometry object
@@ -1610,22 +1697,10 @@ Mesh<typename std::remove_reference_t<typename U::value_type>> create_mesh(
       topology.create_cell_permutations(num_threads);
   }
 
-  // Cell 'node' indices (global), as a single flat array. This is
-  // `cells1` for a single cell type, and concatenated otherwise.
+  // Cell 'node' indices (global), as a single flat array
   std::vector<std::int64_t> nodes2_storage;
-  std::span<const std::int64_t> nodes2;
-  if (num_cell_types == 1)
-    nodes2 = cells1.front();
-  else
-  {
-    std::size_t size = 0;
-    for (const std::vector<std::int64_t>& c : cells1)
-      size += c.size();
-    nodes2_storage.reserve(size);
-    for (const std::vector<std::int64_t>& c : cells1)
-      nodes2_storage.insert(nodes2_storage.end(), c.begin(), c.end());
-    nodes2 = nodes2_storage;
-  }
+  const std::span<const std::int64_t> nodes2
+      = common::view_or_concatenate(cells1, nodes2_storage);
 
   // Sorted list of unique (global) node indices. For 'P1 geometry' the
   // nodes are the vertices, which `create_topology` has already sorted
@@ -1646,8 +1721,8 @@ Mesh<typename std::remove_reference_t<typename U::value_type>> create_mesh(
       = dolfinx::MPI::distribute_data(comm, nodes1, commg, x, xshape[1]);
 
   // Create geometry object
-  Geometry geometry
-      = create_geometry(topology, elements, nodes1, nodes2, coords, xshape[1]);
+  Geometry geometry = create_geometry(topology, elements, nodes1, nodes2,
+                                      coords, xshape[1], nullptr, num_threads);
 
 #ifndef NDEBUG
   // Nodes in `x` that no cell references are dropped silently.
