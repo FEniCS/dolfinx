@@ -63,8 +63,13 @@ def build_sparsity_pattern(pattern: dolfinx.la.SparsityPattern, a: dolfinx.fem.f
     """Build a sparsity pattern from a bilinear form.
 
     Args:
-        pattern: The sparsity pattern to add to
+        pattern: The sparsity pattern to add to. The form's local dof
+            indices are inserted as block indices of its input index maps.
         a: Bilinear form to build a sparsity pattern for.
+
+    Raises:
+        ValueError: If an argument space is a subspace of a blocked
+            space whose index map is an input index map of ``pattern``.
 
     Note:
         The pattern is not finalised, i.e. the caller is responsible for

@@ -27,3 +27,6 @@ Concepts
 
 .. doxygenconcept:: dolfinx::common::LocalIndexRange
    :project: DOLFINx
+
+.. doxygenconcept:: dolfinx::common::sub_range_function
+   :project: DOLFINx
