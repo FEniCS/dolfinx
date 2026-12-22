@@ -49,7 +49,7 @@ namespace dolfinx::refinement
 /// Destinations are ranks in the communicator of `parent_mesh`, so the
 /// new mesh must be created on a communicator with the same rank order.
 /// The returned function is collective on the communicator it is called
-/// with. For MPI_COMM_NULL it returns the owner ranks only.
+/// with. For MPI_COMM_NULL or a single rank it returns the owner ranks only.
 ///
 /// @note The returned function may outlive `parent_mesh` and
 /// `parent_cell`.
@@ -109,11 +109,12 @@ create_identity_partitioner(const mesh::Mesh<T>& parent_mesh,
           "cells.");
     }
 
-    if (comm == MPI_COMM_NULL)
+    const int size = comm == MPI_COMM_NULL ? 1 : dolfinx::MPI::size(comm);
+    if (size == 1)
       return graph::regular_adjacency_list(destinations, 1);
 
     // Global offsets, which can exceed the 32-bit range
-    std::vector<std::int64_t> node_disp(dolfinx::MPI::size(comm) + 1, 0);
+    std::vector<std::int64_t> node_disp(size + 1, 0);
     MPI_Allgather(&num_cells, 1, dolfinx::MPI::mpi_t<std::int64_t>,
                   node_disp.data() + 1, 1, dolfinx::MPI::mpi_t<std::int64_t>,
                   comm);
@@ -155,6 +156,8 @@ struct IdentityPartitionerPlaceholder
 /// @param[in] ghost_mode Ghost mode of the refined mesh, passed to
 /// `partitioner` when it is a graph::partition_fn. Has no effect for
 /// the default partitioner.
+/// @param[in] num_threads Number of threads to use for the refinement
+/// and for creating the refined mesh. Must be >= 1.
 /// @return New mesh, and optional parent cell indices and parent facet
 /// indices. The parent data is in the order of the refined cells before
 /// distribution, not the order of the cells in the new mesh. The two
@@ -167,8 +170,11 @@ refine(const mesh::Mesh<T>& mesh,
        std::variant<IdentityPartitionerPlaceholder, graph::partition_fn>
            partitioner = IdentityPartitionerPlaceholder(),
        Option option = Option::parent_cell,
-       mesh::GhostMode ghost_mode = mesh::GhostMode::none)
+       mesh::GhostMode ghost_mode = mesh::GhostMode::none, int num_threads = 1)
 {
+  if (num_threads < 1)
+    throw std::invalid_argument("num_threads must be >= 1.");
+
   auto topology = mesh.topology();
   assert(topology);
   if (!mesh::is_simplex(topology->cell_type()))
@@ -177,7 +183,7 @@ refine(const mesh::Mesh<T>& mesh,
   auto [cell_adj, new_vertex_coords, xshape, parent_cell, parent_facet]
       = (topology->cell_type() == mesh::CellType::interval)
             ? interval::compute_refinement_data(mesh, edges, option)
-            : plaza::compute_refinement_data(mesh, edges, option);
+            : plaza::compute_refinement_data(mesh, edges, option, num_threads);
 
   if (std::holds_alternative<IdentityPartitionerPlaceholder>(partitioner))
   {
@@ -196,7 +202,7 @@ refine(const mesh::Mesh<T>& mesh,
       mesh.geometry().cmaps().front(), mesh.comm(), new_vertex_coords, xshape,
       graph::Partitioner{
           .fn = std::move(std::get<graph::partition_fn>(partitioner))},
-      ghost_mode, 2, 1);
+      ghost_mode, 2, num_threads);
 
   // Report the number of refined cells
   const int D = topology->dim();
