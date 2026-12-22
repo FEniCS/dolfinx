@@ -28,6 +28,16 @@
     "vcpkg-cmake-config"
   ],
   "features": {
+    "adios2": {
+      "description": "Enable ADIOS2 support.",
+      "dependencies": [
+        { "name": "adios2",
+          "features": [
+            "mpi"
+          ]
+        }
+      ]
+    },
     "basix-from-source": {
       "description": "Build Basix from a local checkout for CI cross-testing.",
       "dependencies": [
