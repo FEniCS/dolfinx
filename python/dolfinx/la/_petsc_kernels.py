@@ -9,9 +9,7 @@ The classes in this module expose PETSc functions, such as
 ``MatSetValuesLocal``, through Numba, ctypes and CFFI, for calling from
 just-in-time compiled code, e.g. custom assemblers.
 
-Private: the classes are public as attributes of
-:mod:`dolfinx.la.petsc`, which imports this module on first access
-because the class bodies load the PETSc library.
+Private; loaded lazily by :mod:`dolfinx.la.petsc`.
 """
 
 import ctypes as _ctypes
@@ -20,14 +18,7 @@ from petsc4py import PETSc
 
 import numpy as np
 
-import dolfinx
 from dolfinx.log import LogLevel, log
-
-if not dolfinx.has_petsc4py:
-    raise RuntimeError("DOLFINx has not been built with petsc4py support.")
-
-__all__ = ["cffi_utils", "ctypes_utils", "numba_utils"]
-
 
 # Symbols resolve through petsc4py's extension module, which links the
 # PETSc library

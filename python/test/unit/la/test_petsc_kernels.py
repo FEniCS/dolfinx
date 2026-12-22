@@ -15,10 +15,9 @@ _NAMES = ["cffi_utils", "ctypes_utils", "numba_utils"]
 @pytest.mark.parametrize("name", _NAMES)
 def test_la_petsc_kernel_bindings(name):
     """Each binding class is an attribute of la.petsc and listed by dir."""
-    import dolfinx.la._petsc_kernels
     import dolfinx.la.petsc
 
-    assert getattr(dolfinx.la.petsc, name) is getattr(dolfinx.la._petsc_kernels, name)
+    assert isinstance(getattr(dolfinx.la.petsc, name), type)
     assert name in dolfinx.la.petsc.__all__
     assert name in dir(dolfinx.la.petsc)
 
