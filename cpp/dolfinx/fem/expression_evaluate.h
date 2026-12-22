@@ -257,55 +257,24 @@ void tabulate_expression(std::span<T> values, const fem::Expression<T, U>& e,
       std::span<const T>(constants), mesh, entities, element);
 }
 
-/// @brief Interpolate an Expression into a Function over a subset of
-/// cells.
-///
-/// @param[out] u1 Function to interpolate into. The Expression must
-/// have been created using the reference coordinates returned by
-/// FiniteElement::interpolation_points for the element of `u1`.
-/// @param[in] cells1 Cell indices associated with the mesh of `u1` that
-/// will be interpolated onto.
-/// @param[in] e0 Expression to be interpolated from.
-/// @param[in] cells0 Cell indices associated with the mesh of `e0` that
-/// will be interpolated from, used if `e0` has Function coefficients.
-/// If no mesh can be associated with `e0` then the mesh of `u1` is
-/// used. If `cells1[i]` is the index of a cell in the mesh associated
-/// with `u1`, then `cells0[i]` is the index of the *same* cell but in
-/// the mesh associated with `e0`.
-///
-/// @note If `u1` is in a symmetric rank-2 tensor space, `e0` has the
-/// value size of the full `(d, d)` tensor. The input should be symmetric.
-/// Symmetry is not checked. The diagonal is taken from the diagonal of
-/// the input; the choice of off-diagonal components retained from
-/// non-symmetric data is unspecified.
-///
-/// @pre `cells0` and `cells1` have the same size.
-template <dolfinx::scalar T, std::floating_point U>
-void interpolate(Function<T, U>& u1, mesh::CellRange auto&& cells1,
-                 const Expression<T, U>& e0, mesh::CellRange auto&& cells0)
+namespace impl
 {
-  // Extract mesh
-  const mesh::Mesh<U>* mesh0 = nullptr;
-  for (auto& c : e0.coefficients())
-  {
-    assert(c);
-    assert(c->function_space());
-    assert(c->function_space()->mesh());
-    if (auto mesh = c->function_space()->mesh().get(); !mesh0)
-      mesh0 = mesh;
-    else if (mesh != mesh0)
-    {
-      throw std::invalid_argument(
-          "Expression coefficient Functions have different meshes.");
-    }
-  }
-
-  // If Expression has no Function coefficients take mesh from `u1`.
+/// @brief Interpolate an Expression evaluated on `mesh0` into a
+/// Function.
+///
+/// @param[out] u1 Function to interpolate into.
+/// @param[in] cells1 Cells of the mesh of `u1` to interpolate onto.
+/// @param[in] e0 Expression to be interpolated from.
+/// @param[in] mesh0 Mesh to evaluate `e0` on.
+/// @param[in] cells0 Cells of `mesh0`, `cells0[i]` matching `cells1[i]`.
+template <dolfinx::scalar T, std::floating_point U>
+void interpolate_expression(Function<T, U>& u1, mesh::CellRange auto&& cells1,
+                            const Expression<T, U>& e0,
+                            const mesh::Mesh<U>& mesh0,
+                            mesh::CellRange auto&& cells0)
+{
   auto V1 = u1.function_space();
   assert(V1);
-  assert(V1->mesh());
-  if (!mesh0)
-    mesh0 = V1->mesh().get();
 
   if (cells0.size() != cells1.size())
     throw std::invalid_argument("Cell lists have different lengths.");
@@ -352,7 +321,7 @@ void interpolate(Function<T, U>& u1, mesh::CellRange auto&& cells1,
 
   // Evaluate Expression at points
   std::vector<std::int32_t> _cells0(cells0.begin(), cells0.end());
-  tabulate_expression(std::span(fdata), e0, *mesh0,
+  tabulate_expression(std::span(fdata), e0, mesh0,
                       md::mdspan(_cells0.data(), _cells0.size()));
 
   // Reshape evaluated data to fit interpolate.
@@ -372,6 +341,58 @@ void interpolate(Function<T, U>& u1, mesh::CellRange auto&& cells1,
   fem::interpolate<T>(u1, std::span<const T>(fdata1.data(), fdata1.size()),
                       {value_size, num_cells * num_points}, cells1);
 }
+} // namespace impl
+
+/// @brief Interpolate an Expression into a Function over a subset of
+/// cells.
+///
+/// @param[out] u1 Function to interpolate into. The Expression must
+/// have been created using the reference coordinates returned by
+/// FiniteElement::interpolation_points for the element of `u1`.
+/// @param[in] cells1 Cell indices associated with the mesh of `u1` that
+/// will be interpolated onto.
+/// @param[in] e0 Expression to be interpolated from.
+/// @param[in] cells0 Cells to evaluate `e0` on, in the mesh of its
+/// Function coefficients if they share one, otherwise in the mesh of
+/// `u1`. `cells0[i]` is the same cell as `cells1[i]`.
+///
+/// @note If `u1` is in a symmetric rank-2 tensor space, `e0` has the
+/// value size of the full `(d, d)` tensor. The input should be symmetric.
+/// Symmetry is not checked. The diagonal is taken from the diagonal of
+/// the input; the choice of off-diagonal components retained from
+/// non-symmetric data is unspecified.
+///
+/// @pre `cells0` and `cells1` have the same size.
+template <dolfinx::scalar T, std::floating_point U>
+void interpolate(Function<T, U>& u1, mesh::CellRange auto&& cells1,
+                 const Expression<T, U>& e0, mesh::CellRange auto&& cells0)
+{
+  auto V1 = u1.function_space();
+  assert(V1);
+  assert(V1->mesh());
+
+  // Extract mesh. If the Expression has no Function coefficients, or
+  // coefficients on different meshes, take the mesh from `u1`. The
+  // entity maps of the Expression then reach the other meshes.
+  const mesh::Mesh<U>* mesh0 = nullptr;
+  for (auto& c : e0.coefficients())
+  {
+    assert(c);
+    assert(c->function_space());
+    assert(c->function_space()->mesh());
+    if (auto mesh = c->function_space()->mesh().get(); !mesh0)
+      mesh0 = mesh;
+    else if (mesh != mesh0)
+    {
+      mesh0 = V1->mesh().get();
+      break;
+    }
+  }
+  if (!mesh0)
+    mesh0 = V1->mesh().get();
+
+  impl::interpolate_expression<T, U>(u1, cells1, e0, *mesh0, cells0);
+}
 
 /// @brief Interpolate an Expression into a Function over a subset of
 /// cells.
@@ -380,25 +401,25 @@ void interpolate(Function<T, U>& u1, mesh::CellRange auto&& cells1,
 /// have been created using the reference coordinates returned by
 /// FiniteElement::interpolation_points for the element of `u1`.
 /// @param[in] e0 Expression to be interpolated from.
-/// @param[in] cells Cell indices to interpolate on. If `e0` has
-/// Function coefficients, the cells are interpreted relative to the
-/// mesh of `e0` as well as the mesh of `u1`.
+/// @param[in] cells Cells of the mesh of `u1` to evaluate `e0` and
+/// interpolate on.
 template <dolfinx::scalar T, std::floating_point U>
 void interpolate(Function<T, U>& u1, const Expression<T, U>& e0,
                  mesh::CellRange auto&& cells)
 {
-  interpolate<T, U>(u1, cells, e0, cells);
+  assert(u1.function_space());
+  assert(u1.function_space()->mesh());
+  impl::interpolate_expression<T, U>(u1, cells, e0,
+                                     *u1.function_space()->mesh(), cells);
 }
 
-/// @brief Interpolate an Expression into a Function on all cells.
+/// @brief Interpolate an Expression, evaluated on the mesh of `u1`,
+/// into a Function on all cells.
 ///
 /// @param[out] u1 Function to interpolate into. The Expression must
 /// have been created using the reference coordinates returned by
 /// FiniteElement::interpolation_points for the element of `u1`.
 /// @param[in] e0 Expression to be interpolated from.
-///
-/// @pre If a mesh is associated with the Function coefficients of `e0`,
-/// it must be the same as the mesh::Mesh associated with `u1`.
 template <dolfinx::scalar T, std::floating_point U>
 void interpolate(Function<T, U>& u1, const Expression<T, U>& e0)
 {
