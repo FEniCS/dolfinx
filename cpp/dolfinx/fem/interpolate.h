@@ -1531,6 +1531,13 @@ void evaluate_basis_functions(const FunctionSpace<T>& V, std::span<const T> x,
                                 "points and the element.");
   }
 
+  const std::size_t num_cells = mesh.geometry().dofmap().extent(0);
+  if (std::ranges::any_of(cells, [num_cells](auto c)
+                          { return c >= 0 and std::size_t(c) >= num_cells; }))
+  {
+    throw std::out_of_range("Cell index out of range.");
+  }
+
   std::ranges::fill(basis, 0);
   const std::size_t stride = bshape[1] * bshape[2];
   impl::evaluate_basis(element, mesh, x, xshape, cells, tol, maxit,

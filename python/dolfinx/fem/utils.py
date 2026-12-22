@@ -170,10 +170,11 @@ def evaluate_basis_functions(
         basis functions and physical value components of one block.
 
     Raises:
-        ValueError: ``x`` or ``cells`` has the wrong shape, they hold
-            different numbers of points, or ``V`` is a mixed or
+        ValueError: If ``x`` or ``cells`` has the wrong shape, if they
+            hold different numbers of points, or if ``V`` is a mixed or
             quadrature space.
-        RuntimeError: A non-affine pull-back failed to converge.
+        IndexError: If a cell index is out of range for the mesh.
+        RuntimeError: If a non-affine pull-back fails to converge.
     """
     _x = np.asarray(x, dtype=V.mesh.geometry.x.dtype)
     if _x.ndim >= 3:
