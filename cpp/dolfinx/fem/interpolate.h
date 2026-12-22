@@ -1280,6 +1280,8 @@ void piola_mapped_evaluation(const FiniteElement<U>& element, bool symmetric,
 /// a callable lets a caller (e.g. Function::eval) consume the basis of
 /// each point while it is in cache. Arguments are not checked.
 ///
+/// @pre Cell permutations must be precomputed if the `element` requires dof
+/// transformations.
 /// @param[in] element Element to evaluate. Its block size is ignored,
 /// i.e. the basis of one block is evaluated.
 /// @param[in] mesh Mesh that `element` is defined on.
@@ -1298,8 +1300,6 @@ void piola_mapped_evaluation(const FiniteElement<U>& element, bool symmetric,
 /// point `p` with a non-negative cell index. `basis` has shape
 /// `(space_dimension / block_size, physical_base_value_size)` and is
 /// only valid during the call.
-/// @pre Cell permutations must be precomputed if the `element` requires dof
-/// transformations.
 template <std::floating_point T>
 void evaluate_basis(const FiniteElement<T>& element, const mesh::Mesh<T>& mesh,
                     std::span<const T> x, std::array<std::size_t, 2> xshape,
