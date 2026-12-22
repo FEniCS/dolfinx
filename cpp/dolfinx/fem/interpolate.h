@@ -345,25 +345,19 @@ void interpolation_apply(U&& Pi, V&& data, std::span<T> coeffs, int bs)
   }
 }
 
-/// @brief Apply interpolation operator Pi to the values of several
-/// functions at once.
-///
-/// Column `j` of `A` holds the degree-of-freedom coefficients of the
-/// function whose (reference) values at the interpolation points are
-/// `values(:, j, :)`. Pi is read once for all functions.
-///
-/// @tparam interpolation_ident `true` if Pi is the identity, in which
-/// case it is not applied. A template parameter so that callers select
-/// the variant once, outside their cell loop.
-/// @param[in] Pi The interpolation matrix. Shape is `(num_dofs,
-/// num_points * value_size)` if `bs == 1`, otherwise `(num_dofs,
-/// num_points)`.
-/// @param[in] values Function values at the interpolation points,
-/// `shape=(num_points, num_functions, value_size)`.
-/// @param[in] bs The block size.
-/// @param[out] A Coefficients, row-major. Shape is `(num_points,
-/// value_size, num_functions)` if `interpolation_ident` is `true`,
-/// otherwise `(num_dofs * bs, num_functions)`.
+/// @brief Interpolate several functions from values on the reference cell.
+/// @tparam interpolation_ident Whether to use the identity interpolation
+/// layout.
+/// @param[in] Pi Interpolation matrix with one row per base-element dof.
+/// Columns index `component * num_points + point` when `bs == 1` and
+/// index points otherwise. Used only when `interpolation_ident` is false.
+/// @param[in] values Reference-cell values with shape
+/// `(num_points, num_functions, value_size)`.
+/// @param[in] bs Element block size.
+/// @param[out] A Row-major coefficients. For identity interpolation the
+/// axes are `(point, component, function)`. Otherwise the shape is
+/// `(Pi.extent(0) * bs, num_functions)` and row `bs * i + k` holds
+/// component `k` of base-element dof `i` for each function.
 template <bool interpolation_ident, dolfinx::scalar T, std::floating_point U>
 void interpolation_apply_columns(mdspan_t<const U, 2> Pi,
                                  mdspan_t<const U, 3> values, int bs,
