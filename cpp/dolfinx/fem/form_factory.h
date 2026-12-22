@@ -399,7 +399,12 @@ Form<T, U> create_form_factory(
         if (itype == IntegralType::exterior_facet)
         {
           // Integrate over all owned exterior facets
-          return mesh::exterior_facet_indices(topology);
+          if (topology.entity_types(topology.dim() - 1).size() > 1)
+          {
+            throw std::runtime_error("Default exterior facet integration "
+                                     "does not support multiple facet types.");
+          }
+          return mesh::exterior_facet_indices(topology, 0);
         }
         else
         {
