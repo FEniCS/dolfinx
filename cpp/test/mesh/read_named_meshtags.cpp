@@ -7,6 +7,8 @@
 //
 // Unit tests for reading meshtags by name
 
+#ifdef HAS_HDF5
+
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <dolfinx/common/IndexMap.h>
@@ -85,3 +87,5 @@ TEST_CASE("Read meshtag by name", "[read_meshtag_by_name]")
 {
   test_read_named_meshtags();
 }
+
+#endif

@@ -34,7 +34,8 @@ namespace dolfinx::graph
 /// weight.
 /// @param[in] ghosting Flag to enable ghosting of the output node
 /// distribution.
-/// @return Destination rank(s) for each input node.
+/// @return Destination rank(s) for each input node. The first rank is
+/// the owner of the node; any further ranks receive it as a ghost.
 using partition_fn = std::function<graph::AdjacencyList<std::int32_t>(
     MPI_Comm, int, const AdjacencyList<std::int64_t>&,
     std::optional<std::span<const std::int32_t>>,
@@ -98,7 +99,8 @@ using geom_partition_fn = std::function<std::vector<int>(
 /// weight.
 /// @param[in] ghosting Flag to enable ghosting of the output node
 /// distribution.
-/// @return Destination rank(s) for each input node.
+/// @return Destination rank(s) for each input node. The first rank is
+/// the owner of the node; any further ranks receive it as a ghost.
 using hybrid_partition_fn = std::function<graph::AdjacencyList<std::int32_t>(
     MPI_Comm, int, const AdjacencyList<std::int64_t>&, std::span<const double>,
     std::optional<std::span<const std::int32_t>>,

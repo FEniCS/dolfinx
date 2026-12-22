@@ -21,15 +21,16 @@ namespace dolfinx::common
 /// wrappers
 namespace petsc
 {
-/// @brief Print error message for a PETSc call that returned an error
-/// and throw a std::runtime_error.
+/// @brief Throw a std::runtime_error for a PETSc call that returned an
+/// error, with PETSc's description of the error code.
 /// @param[in] error_code PETSc error code
 /// @param[in] petsc_function Name of the PETSc function that returned
 /// `error_code`
 /// @param[in] loc Call site of the failed PETSc call (captured
 /// automatically; do not pass explicitly)
-void error(PetscErrorCode error_code, std::string_view petsc_function,
-           std::source_location loc = std::source_location::current());
+[[noreturn]] void
+error(PetscErrorCode error_code, std::string_view petsc_function,
+      std::source_location loc = std::source_location::current());
 
 /// @brief Throw a std::runtime_error via error() if `ierr` indicates a
 /// PETSc call failed.

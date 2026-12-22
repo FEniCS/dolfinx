@@ -14,7 +14,11 @@ import pytest
 import basix.ufl
 import dolfinx
 import ufl
-from dolfinx import default_real_type, fem
+from dolfinx import default_real_type, fem, has_hdf5
+
+if not has_hdf5:
+    pytest.skip("DOLFINx built without HDF5 support", allow_module_level=True)
+
 from dolfinx.io import XDMFFile
 from dolfinx.io.gmsh import cell_perm_array, ufl_mesh
 from dolfinx.io.utils import _serendipity_coordinate_element
@@ -31,6 +35,8 @@ from dolfinx.mesh import (
     locate_entities,
     to_type,
 )
+
+pytestmark = pytest.mark.hdf5
 
 # Supported XDMF file encoding
 if MPI.COMM_WORLD.size > 1:

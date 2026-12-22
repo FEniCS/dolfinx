@@ -213,7 +213,7 @@ template <bool LiftingMode, typename AB, MDSpan2Int32 XD, std::floating_point U,
 void assemble_entities_matrix(
     la::MatSet<T> auto mat_set, GeometryPack<XD, U> geometry,
     md::mdspan<const std::int32_t,
-               std::extents<std::size_t, md::dynamic_extent, 2>>
+               md::extents<std::size_t, md::dynamic_extent, 2>>
         entities,
     const FormArgumentEntities<T> auto& arg0,
     const FormArgumentEntities<T> auto& arg1, std::span<const std::int8_t> bc0,
@@ -401,7 +401,7 @@ template <bool LiftingMode, typename AB, MDSpan2Int32 XD, std::floating_point U,
 void assemble_interior_facets_matrix(
     la::MatSet<T> auto mat_set, GeometryPack<XD, U> geometry,
     md::mdspan<const std::int32_t,
-               std::extents<std::size_t, md::dynamic_extent, 2, 2>>
+               md::extents<std::size_t, md::dynamic_extent, 2, 2>>
         facets,
     const FormArgumentFacets<T> auto& arg0,
     const FormArgumentFacets<T> auto& arg1, std::span<const std::int8_t> bc0,

@@ -7,7 +7,7 @@
 #pragma once
 
 #include <array>
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/MPI.h>
@@ -100,7 +100,7 @@ public:
   Topology& operator=(Topology&& topology) = default;
 
   /// @brief Topological dimension of the mesh.
-  int dim() const noexcept;
+  int dim() const;
 
   /// @brief Entity types in the topology for a given dimension.
   /// @param[in] dim Topological dimension.

@@ -1,0 +1,12 @@
+diff --git a/src/mat/impls/aij/mpi/superlu_dist/superlu_dist.c b/src/mat/impls/aij/mpi/superlu_dist/superlu_dist.c
+--- a/src/mat/impls/aij/mpi/superlu_dist/superlu_dist.c
++++ b/src/mat/impls/aij/mpi/superlu_dist/superlu_dist.c
+@@ -677,7 +677,7 @@
+   lu->options.ParSymbFact = NO;
+   PetscCall(PetscOptionsBool("-mat_superlu_dist_parsymbfact", "Parallel symbolic factorization", "None", PETSC_FALSE, &flg, &set));
+   if (set && flg && size > 1) {
+-#if PetscDefined(HAVE_PARMETIS)
++#if defined(HAVE_PARMETIS)
+     lu->options.ParSymbFact = YES;
+     lu->options.ColPerm     = PARMETIS; /* in v2.2, PARMETIS is forced for ParSymbFact regardless of user ordering setting */
+ #else
