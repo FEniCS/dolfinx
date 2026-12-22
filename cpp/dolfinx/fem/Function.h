@@ -389,6 +389,9 @@ public:
     assert(dofmap);
     const int bs_dof = dofmap->bs();
 
+    if (element->needs_dof_transformations())
+      mesh->topology_mutable()->create_cell_permutations();
+
     std::ranges::fill(u, 0);
     std::span<const value_type> _v = _x->array();
 

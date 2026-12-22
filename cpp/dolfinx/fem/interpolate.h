@@ -150,6 +150,10 @@ template <typename T, std::size_t D>
 using mdspan_t = md::mdspan<T, md::dextents<std::size_t, D>>;
 
 /// @brief Exchange rows according to point ownership.
+///
+/// Reverses the communication of geometry::determine_point_ownership:
+/// `src_ranks` is PointOwnershipData::dest_owners and `dest_ranks` is
+/// PointOwnershipData::src_owner.
 /// @param[in] comm MPI communicator. The exchange is collective on `comm`.
 /// @param[in] src_ranks Destination rank for each row of `send_values`,
 /// sorted in ascending order.
@@ -1280,8 +1284,9 @@ void piola_mapped_evaluation(const FiniteElement<U>& element, bool symmetric,
 /// a callable lets a caller (e.g. Function::eval) consume the basis of
 /// each point while it is in cache. Arguments are not checked.
 ///
-/// @pre Cell permutations must be precomputed if the `element` requires dof
-/// transformations.
+/// @pre If `element` needs dof transformations, the cell permutations of
+/// `mesh` must have been computed (see
+/// mesh::Topology::create_cell_permutations).
 /// @param[in] element Element to evaluate. Its block size is ignored,
 /// i.e. the basis of one block is evaluated.
 /// @param[in] mesh Mesh that `element` is defined on.
@@ -1317,6 +1322,14 @@ void evaluate_basis(const FiniteElement<T>& element, const mesh::Mesh<T>& mesh,
   const std::size_t value_size = element.physical_base_value_size();
   const std::size_t space_dimension
       = element.space_dimension() / element.block_size();
+
+  // Throws for mixed and quadrature elements, which have no Basix element
+  using u_t = mdspan_t<T, 2>;
+  using U_t = mdspan_t<const T, 2>;
+  using J_t = mdspan_t<const T, 2>;
+  using K_t = mdspan_t<const T, 2>;
+  auto push_forward_fn
+      = element.basix_element().template map_fn<u_t, U_t, J_t, K_t>();
 
   std::span<const std::uint32_t> cell_info;
   if (element.needs_dof_transformations())
@@ -1412,12 +1425,6 @@ void evaluate_basis(const FiniteElement<T>& element, const mesh::Mesh<T>& mesh,
                                        space_dimension, reference_value_size);
   element.tabulate(reference_basis_b, Xb, {X.extent(0), X.extent(1)}, 0);
 
-  using u_t = mdspan_t<T, 2>;
-  using U_t = mdspan_t<const T, 2>;
-  using J_t = mdspan_t<const T, 2>;
-  using K_t = mdspan_t<const T, 2>;
-  auto push_forward_fn
-      = element.basix_element().template map_fn<u_t, U_t, J_t, K_t>();
   // The basis is tabulated for the scalar sub-element (one block), so the
   // scalar-element transformation is required
   auto apply_dof_transformation
@@ -1452,26 +1459,20 @@ void evaluate_basis(const FiniteElement<T>& element, const mesh::Mesh<T>& mesh,
 
 } // namespace impl
 
-/// @brief Evaluate the basis functions of a finite element at points
-/// in physical space.
+/// @brief Evaluate finite element basis functions at physical points in
+/// the supplied cells.
 ///
-/// Each point is pulled back to the reference cell of the cell that
-/// contains it (by a Newton method if the geometry is non-affine), the
-/// reference basis is tabulated, transformed for the cell's orientation
-/// and pushed forward.
+/// Basis values are pushed forward to the physical cell. `basis[p, j, :]`
+/// holds the value at point `p` of the basis function for dof
+/// `V.dofmap()->cell_dofs(cells[p])[j]`.
 ///
-/// This is the evaluation underlying Function::eval. It is public so
-/// that operators needing the basis itself, rather than a function
-/// expanded in it (e.g. interpolation matrices between non-matching
-/// meshes, or point-based constraints), need not reimplement it.
-///
-/// @note If the element of `V` needs dof transformations and the cell
-/// permutations of the mesh topology have not yet been computed, they
-/// are created here (Topology::create_cell_permutations), which is
-/// collective.
-///
-/// @param[in] V Function space whose basis is evaluated. For a blocked
-/// space the basis of one block is evaluated.
+/// @pre `V` is not a mixed or quadrature space. For a mixed space, evaluate
+/// each subspace.
+/// @pre If the element of `V` needs dof transformations, the cell
+/// permutations of its mesh must have been computed (see
+/// mesh::Topology::create_cell_permutations).
+/// @param[in] V Function space on a mesh with a single cell type. For a
+/// blocked space, the function evaluates the basis of one block.
 /// @param[in] x Physical point coordinates in row-major order. Only the
 /// first `V.mesh()->geometry().dim()` coordinates of each point are used.
 /// @param[in] xshape Shape of `x`, `(num_points, coordinates_per_point)`.
