@@ -149,26 +149,19 @@ namespace impl
 template <typename T, std::size_t D>
 using mdspan_t = md::mdspan<T, md::dextents<std::size_t, D>>;
 
-/// @brief Scatter data into non-contiguous memory.
-///
-/// Scatter blocked data `send_values` to its corresponding `src_rank`
-/// and insert the data into `recv_values`. The insert location in
-/// `recv_values` is determined by `dest_ranks`. If the j-th dest rank
-/// is -1, then `recv_values[j*block_size:(j+1)*block_size]) = 0`.
-///
-/// @param[in] comm The MPI communicator.
-/// @param[in] src_ranks Rank owning the values of each row in
-/// `send_values`.
-/// @param[in] dest_ranks List of ranks receiving data. Size of array is
-/// how many values we are receiving (not unrolled for block_size).
-/// @param[in] send_values Values to send back to owner. Shape is
+/// @brief Exchange rows according to point ownership.
+/// @param[in] comm MPI communicator. The exchange is collective on `comm`.
+/// @param[in] src_ranks Destination rank for each row of `send_values`,
+/// sorted in ascending order.
+/// @param[in] dest_ranks Source rank for each row of `recv_values`. A
+/// negative rank leaves that row zero.
+/// @param[in] send_values Rows to send, with shape
 /// `(src_ranks.size(), block_size)`.
-/// @param[in,out] recv_values Array to fill with values.  Shape
-/// `(dest_ranks.size(), block_size)`. Storage is row-major.
-/// @pre It is required that src_ranks are sorted.
-/// @note `dest_ranks` can contain repeated entries.
-/// @note `dest_ranks` might contain -1 (no process owns the point).
-/// @tparam T Scalar or integer value type, e.g. global indices.
+/// @param[out] recv_values Received rows, in row-major order with shape
+/// `(dest_ranks.size(), block_size)`. Rows from each source rank are stored
+/// in the order they were sent.
+/// @pre `block_size` is positive.
+/// @tparam T Scalar or integer value type, e.g. a global index.
 template <typename T>
   requires dolfinx::scalar<T> or std::integral<T>
 void scatter_values(MPI_Comm comm, std::span<const std::int32_t> src_ranks,
