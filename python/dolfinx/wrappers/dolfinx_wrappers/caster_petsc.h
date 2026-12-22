@@ -34,13 +34,24 @@
       return {};                                                               \
   }
 
-// Macro for casting between PETSc and petsc4py objects
+// Macro for casting between PETSc and petsc4py objects. PETSc handles are
+// passed by value; NB_TYPE_CASTER's reference conversions are ambiguous on
+// MSVC.
 #define PETSC_CASTER_MACRO(TYPE, P4PYTYPE, NAME)                               \
   template <>                                                                  \
   class type_caster<_p_##TYPE>                                                 \
   {                                                                            \
   public:                                                                      \
-    NB_TYPE_CASTER(TYPE, const_name(#NAME))                                    \
+    using Value = TYPE;                                                        \
+    static constexpr auto Name = const_name(#NAME);                            \
+    template <typename T_>                                                     \
+    using Cast = Value;                                                        \
+    template <typename T_>                                                     \
+    static constexpr bool can_cast()                                           \
+    {                                                                          \
+      return true;                                                             \
+    }                                                                          \
+    Value value;                                                               \
     bool from_python(handle src, std::uint8_t, cleanup_list*) noexcept         \
     {                                                                          \
       VERIFY_PETSC4PY_FROMPY(PyPetsc##P4PYTYPE##_Get);                         \
