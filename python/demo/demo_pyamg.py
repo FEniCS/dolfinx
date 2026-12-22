@@ -139,25 +139,25 @@ def nullspace_elasticty(Q: fem.FunctionSpace) -> npt.NDArray:
     Returns:
         Nullspace for the unconstrained problem.
     """
-    B = np.zeros((Q.dofmap.index_map.size_local * Q.dofmap.bs, 6))
+    num_nodes = Q.dofmap.index_map.size_local
+    bs = Q.dofmap.bs
+    B = np.zeros((num_nodes * bs, 6))
 
-    # Get dof indices for each subspace (x, y and z dofs)
-    dofs = [Q.sub(i).dofmap.list.flatten() for i in range(3)]
+    # View B as (num_nodes, 3, 6): the dofs of a node are contiguous, so
+    # Bn[:, i, k] is component i of mode k at every node
+    Bn = B.reshape(num_nodes, bs, 6)
+
+    # Coordinates of every node, in the same order as the nodes of Bn
+    x = Q.tabulate_dof_coordinates()[:num_nodes]
 
     # Set the three translational rigid body modes
     for i in range(3):
-        B[dofs[i], i] = 1.0
+        Bn[:, i, i] = 1.0
 
     # Set the three rotational rigid body modes
-    x = Q.tabulate_dof_coordinates()
-    dofs_block = Q.dofmap.list.flatten()
-    x0, x1, x2 = x[dofs_block, 0], x[dofs_block, 1], x[dofs_block, 2]
-    B[dofs[0], 3] = -x1
-    B[dofs[1], 3] = x0
-    B[dofs[0], 4] = x2
-    B[dofs[2], 4] = -x0
-    B[dofs[2], 5] = x1
-    B[dofs[1], 5] = -x2
+    Bn[:, 0, 3], Bn[:, 1, 3] = -x[:, 1], x[:, 0]
+    Bn[:, 0, 4], Bn[:, 2, 4] = x[:, 2], -x[:, 0]
+    Bn[:, 2, 5], Bn[:, 1, 5] = x[:, 1], -x[:, 2]
     return B
 
 

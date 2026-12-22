@@ -29,27 +29,22 @@ def build_elastic_nullspace(V, dtype):
     # Create list of vectors for null space
     ns = [la.vector(V.dofmap.index_map, V.dofmap.index_map_bs) for i in range(dim)]
 
-    basis = [x.array for x in ns]
-    dofs = [V.sub(i).dofmap.list.flatten() for i in range(gdim)]
+    # View each vector as a (num_nodes, gdim) array; dofs of a node are
+    # contiguous
+    basis = [x.array.reshape(-1, gdim) for x in ns]
+    x = V.tabulate_dof_coordinates()
 
     # Build translational null space basis
     for i in range(gdim):
-        basis[i][dofs[i]] = 1.0
+        basis[i][:, i] = 1.0
 
     # Build rotational null space basis
-    x = V.tabulate_dof_coordinates()
-    dofs_block = V.dofmap.list.flatten()
-    x0, x1, x2 = x[dofs_block, 0], x[dofs_block, 1], x[dofs_block, 2]
     if gdim == 2:
-        basis[2][dofs[0]] = -x1
-        basis[2][dofs[1]] = x0
+        basis[2][:, 0], basis[2][:, 1] = -x[:, 1], x[:, 0]
     elif gdim == 3:
-        basis[3][dofs[0]] = -x1
-        basis[3][dofs[1]] = x0
-        basis[4][dofs[0]] = x2
-        basis[4][dofs[2]] = -x0
-        basis[5][dofs[2]] = x1
-        basis[5][dofs[1]] = -x2
+        basis[3][:, 0], basis[3][:, 1] = -x[:, 1], x[:, 0]
+        basis[4][:, 0], basis[4][:, 2] = x[:, 2], -x[:, 0]
+        basis[5][:, 2], basis[5][:, 1] = x[:, 1], -x[:, 2]
 
     return ns
 
