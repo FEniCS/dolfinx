@@ -12,6 +12,7 @@ pytest.importorskip("petsc4py")
 _NAMES = ["cffi_utils", "ctypes_utils", "numba_utils"]
 
 
+@pytest.mark.petsc4py
 @pytest.mark.parametrize("name", _NAMES)
 def test_la_petsc_kernel_bindings(name):
     """Each binding class is an attribute of la.petsc and listed by dir."""
@@ -22,6 +23,7 @@ def test_la_petsc_kernel_bindings(name):
     assert name in dir(dolfinx.la.petsc)
 
 
+@pytest.mark.petsc4py
 def test_la_petsc_ctypes_bindings():
     """The ctypes bindings resolve without Numba."""
     from dolfinx.la.petsc import ctypes_utils
@@ -30,6 +32,7 @@ def test_la_petsc_ctypes_bindings():
     assert ctypes_utils.MatSetValuesBlockedLocal.argtypes is not None
 
 
+@pytest.mark.petsc4py
 def test_la_petsc_unknown_attribute():
     """Names that la.petsc does not define still raise."""
     import dolfinx.la.petsc

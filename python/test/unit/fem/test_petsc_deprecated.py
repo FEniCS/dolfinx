@@ -10,6 +10,7 @@ import pytest
 pytest.importorskip("petsc4py")
 
 
+@pytest.mark.petsc4py
 @pytest.mark.parametrize("name", ["cffi_utils", "ctypes_utils", "numba_utils"])
 def test_fem_petsc_kernel_bindings_deprecated(name):
     """The old dolfinx.fem.petsc names warn and forward to la.petsc."""
@@ -21,6 +22,7 @@ def test_fem_petsc_kernel_bindings_deprecated(name):
     assert alias is getattr(dolfinx.la.petsc, name)
 
 
+@pytest.mark.petsc4py
 def test_fem_petsc_unknown_attribute():
     """Names that were never in dolfinx.fem.petsc still raise."""
     import dolfinx.fem.petsc
