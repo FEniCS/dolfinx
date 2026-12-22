@@ -14,9 +14,9 @@ try:
     from petsc4py import PETSc
 
     from dolfinx.fem.petsc import assemble_matrix
-    from dolfinx.fem.petsc import cffi_utils as petsc_cffi
-    from dolfinx.fem.petsc import ctypes_utils as petsc_ctypes
-    from dolfinx.fem.petsc import numba_utils as petsc_numba
+    from dolfinx.la.petsc import cffi_utils as petsc_cffi
+    from dolfinx.la.petsc import ctypes_utils as petsc_ctypes
+    from dolfinx.la.petsc import numba_utils as petsc_numba
 except ImportError:
     # petsc4py not installed; PETSc-dependent tests are skipped
     pass
