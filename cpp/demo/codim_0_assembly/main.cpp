@@ -64,6 +64,7 @@
 #include <dolfinx/la/MatrixCSR.h>
 #include <dolfinx/la/SparsityPattern.h>
 #include <dolfinx/mesh/EntityMap.h>
+#include <iostream>
 #include <map>
 #include <memory>
 #include <ranges>

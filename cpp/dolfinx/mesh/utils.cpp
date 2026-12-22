@@ -10,6 +10,8 @@
 #include "cell_types.h"
 #include "graphbuild.h"
 #include <algorithm>
+#include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/log.h>
@@ -20,6 +22,7 @@
 #include <dolfinx/graph/partition.h>
 #include <format>
 #include <iterator>
+#include <memory>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -40,7 +43,8 @@ std::vector<std::int64_t> mesh::impl::reorder_cells(
     const std::vector<std::vector<int>>& ghost_owners,
     std::vector<std::vector<std::int64_t>>& cells,
     std::vector<std::span<std::int64_t>>& cells_v,
-    std::vector<std::vector<std::int64_t>>& original_idx, int num_threads)
+    std::vector<std::vector<std::int64_t>>& original_idx,
+    std::optional<LocalDualGraph> local_dual_graph, int num_threads)
 {
   // Build local dual graph for owned cells to (i) get list of vertices
   // on the process boundary and (ii) apply re-ordering to cells for
@@ -65,10 +69,22 @@ std::vector<std::int64_t> mesh::impl::reorder_cells(
 
     // Build local dual graph for cell type, from the owned (non-ghost)
     // cells only
-    auto [graph, unmatched_facets, max_v, _facet_attached_cells]
-        = build_local_dual_graph(std::vector{celltypes[i]},
-                                 std::vector{cells_v_owned},
-                                 max_facet_to_cell_links, num_threads);
+    auto [graph, unmatched_facets, max_v]
+        = [&local_dual_graph, &celltypes, i, cells_v_owned,
+           max_facet_to_cell_links, num_threads]()
+    {
+      if (local_dual_graph)
+      {
+        assert(celltypes.size() == 1);
+        return std::move(*local_dual_graph);
+      }
+      auto [local, unmatched, facet_width, attached_cells]
+          = build_local_dual_graph(std::span(celltypes).subspan(i, 1),
+                                   {cells_v_owned}, max_facet_to_cell_links,
+                                   num_threads);
+      return LocalDualGraph{std::move(local), std::move(unmatched),
+                            facet_width};
+    }();
 
     // Store unmatched_facets for current cell type
     facets.emplace_back(std::move(unmatched_facets), max_v);
@@ -94,6 +110,7 @@ std::vector<std::int64_t> mesh::impl::reorder_cells(
           }
         },
         reorder_fn);
+    graph = graph::AdjacencyList<std::int32_t>(0); // Free memory
 
     // Validate that the reordering function returned a permutation of
     // [0, num_owned_cells), since remap is used as one below (both as a
@@ -120,27 +137,21 @@ std::vector<std::int64_t> mesh::impl::reorder_cells(
 
     cell_offset += gdim * num_owned_cells;
 
-    // Update 'original' indices
-    const std::vector<std::int64_t>& orig_idx = original_idx[i];
-    std::vector<std::int64_t> _original_idx(orig_idx.size());
-    std::copy_n(orig_idx.rbegin(), ghost_owners[i].size(),
-                _original_idx.rbegin());
-    {
-      for (std::size_t j = 0; j < remap.size(); ++j)
-        _original_idx[remap[j]] = orig_idx[j];
-    }
-    original_idx[i] = _original_idx;
+    // Update 'original' indices of the owned cells
+    impl::reorder_list(std::span(original_idx[i].data(), remap.size()), remap,
+                       num_threads);
 
     // Reorder cells. `cells_v[i]` aliases `cells[i]` for 'P1
     // geometry', where the two reorderings are the same operation on
     // the same buffer.
     impl::reorder_list(
-        std::span(cells_v[i].data(), remap.size() * num_cell_vertices), remap);
+        std::span(cells_v[i].data(), remap.size() * num_cell_vertices), remap,
+        num_threads);
     if (cells_v[i].data() != cells[i].data())
     {
       impl::reorder_list(
           std::span(cells[i].data(), remap.size() * doflayouts[i].num_dofs()),
-          remap);
+          remap, num_threads);
     }
   }
 
@@ -192,10 +203,7 @@ std::vector<std::int64_t> mesh::impl::reorder_cells(
     }
 
     // Compute row permutation
-    std::vector<std::span<const std::int64_t>> facets0_view(facets0.begin(),
-                                                            facets0.end());
-    const std::vector<std::int32_t> perm = dolfinx::sort_by_perm(
-        std::span<std::span<const std::int64_t>>(facets0_view));
+    const std::vector<std::int32_t> perm = dolfinx::sort_by_perm(facets0);
 
     // For facets in facets0 that appear only once, store the facet
     // vertices
@@ -305,8 +313,24 @@ std::vector<std::int32_t> mesh::exterior_facet_indices(const Topology& topology,
                                                        int facet_type_idx)
 {
   const int tdim = topology.dim();
-  auto f_to_c = topology.connectivity(tdim - 1, tdim);
-  if (!f_to_c)
+  if (facet_type_idx < 0
+      or static_cast<std::size_t>(facet_type_idx)
+             >= topology.entity_types(tdim - 1).size())
+  {
+    throw std::out_of_range(
+        "facet_type_idx out of range for Topology::entity_types(tdim - 1).");
+  }
+
+  // Facet-to-cell connectivity for each cell type that has the facet
+  // type, so a facet's cells are the union of its links
+  std::vector<std::shared_ptr<const graph::AdjacencyList<std::int32_t>>> f_to_c;
+  const int num_cell_types = topology.entity_types(tdim).size();
+  for (int j = 0; j < num_cell_types; ++j)
+  {
+    if (auto c = topology.connectivity({tdim - 1, facet_type_idx}, {tdim, j}))
+      f_to_c.push_back(c);
+  }
+  if (f_to_c.empty())
   {
     throw std::runtime_error(
         "Facet to cell connectivity has not been computed.");
@@ -314,11 +338,13 @@ std::vector<std::int32_t> mesh::exterior_facet_indices(const Topology& topology,
 
   // Find all owned facets (not ghost) with only one attached cell
   auto facet_map = topology.index_maps(tdim - 1).at(facet_type_idx);
-
   std::vector<std::int32_t> facets;
   for (std::int32_t f = 0; f < facet_map->size_local(); ++f)
   {
-    if (f_to_c->num_links(f) == 1)
+    std::int32_t num_cells = 0;
+    for (const auto& c : f_to_c)
+      num_cells += c->num_links(f);
+    if (num_cells == 1)
       facets.push_back(f);
   }
 

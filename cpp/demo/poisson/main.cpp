@@ -78,6 +78,7 @@
 #include <dolfinx/fem/Constant.h>
 #include <dolfinx/fem/petsc.h>
 #include <dolfinx/la/petsc.h>
+#include <iostream>
 #include <petscksp.h>
 #include <petscmat.h>
 #include <petscsys.h>

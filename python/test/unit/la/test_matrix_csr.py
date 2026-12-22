@@ -13,7 +13,7 @@ import pytest
 
 import ufl
 from dolfinx import fem
-from dolfinx.common import index_map
+from dolfinx.common import has_debug, index_map
 from dolfinx.la import BlockMode, InsertMode, matrix_csr, set_diagonal, sparsity_pattern
 from dolfinx.mesh import GhostMode, create_unit_square
 
@@ -25,7 +25,7 @@ def create_test_sparsity(n, bs):
         for i in range(2):
             for j in range(2):
                 sp.insert(2 + i, 4 + j)
-    elif bs == 2:
+    else:
         sp.insert(1, 2)
     sp.finalize()
     return sp
@@ -338,6 +338,68 @@ def test_set_bc_diagonal_duplicate_rows(dtype):
         assert np.allclose(A.to_scipy(ghosted=True).diagonal(), reference)
 
 
+@pytest.mark.parametrize("block_mode", [BlockMode.compact, BlockMode.expanded])
+def test_insert_large_block(block_mode) -> None:
+    bs = 4
+    A = matrix_csr(create_test_sparsity(3, bs), block_mode)
+    rows = np.array([1], dtype=np.int32)
+    cols = np.array([2], dtype=np.int32)
+    x = np.arange(1, bs**2 + 1, dtype=np.float64)
+
+    A.set_value(1.0)
+    A.set(x, rows, cols, bs)
+    np.testing.assert_array_equal(A.data, x)
+    A.add(x, rows, cols, bs)
+    np.testing.assert_array_equal(A.data, 2 * x)
+
+
+@pytest.mark.parametrize("op", ["add", "set"])
+def test_insert_block_size_overflow(op) -> None:
+    A = matrix_csr(create_test_sparsity(6, 1))
+    indices = np.zeros(4, dtype=np.int32)
+    with pytest.raises(ValueError, match="x size must equal"):
+        getattr(A, op)(np.empty(0, dtype=np.float64), indices, indices, 2**30)
+
+
+@pytest.mark.parametrize("op", ["add", "set"])
+def test_insert_column_block_out_of_range(op) -> None:
+    comm = MPI.COMM_WORLD
+    sp = sparsity_pattern(comm, [index_map(comm, 3), index_map(comm, 5)], [1, 1])
+    sp.insert(np.arange(3, dtype=np.int32), np.arange(2, 5, dtype=np.int32))
+    sp.finalize()
+    A = matrix_csr(sp)
+
+    rows = np.array([0], dtype=np.int32)
+    # Multiplying this index by 3 would wrap to 2 in 32-bit arithmetic.
+    cols = np.array([1431655766], dtype=np.int32)
+    with pytest.raises(IndexError, match="Entry not in sparsity"):
+        getattr(A, op)(np.ones(9), rows, cols, 3)
+    assert not np.any(A.data)
+
+
+@pytest.mark.skipif(not has_debug, reason="Index checks are debug-only")
+@pytest.mark.parametrize("op", ["add", "set"])
+@pytest.mark.parametrize("row", [-1, 2, 1431655766])
+def test_insert_row_block_out_of_range(op, row) -> None:
+    A = matrix_csr(create_test_sparsity(6, 1))
+    # Row 2 ends past the last row; 1431655766 * 3 wraps to 2 in 32-bit.
+    rows = np.array([row], dtype=np.int32)
+    cols = np.array([0], dtype=np.int32)
+    with pytest.raises(IndexError, match="rows array"):
+        getattr(A, op)(np.ones(9), rows, cols, 3)
+    assert not np.any(A.data)
+
+
+@pytest.mark.skipif(not has_debug, reason="Index checks are debug-only")
+@pytest.mark.parametrize("op", ["add", "set"])
+def test_insert_negative_column(op) -> None:
+    A = matrix_csr(create_test_sparsity(6, 1))
+    rows = np.array([0], dtype=np.int32)
+    cols = np.array([-1], dtype=np.int32)
+    with pytest.raises(IndexError, match="cols array"):
+        getattr(A, op)(np.ones(1), rows, cols, 1)
+
+
 @pytest.mark.parametrize("dtype", [np.float32, np.float64, np.complex64, np.complex128])
 def test_bad_entry(dtype) -> None:
     sp = create_test_sparsity(6, 1)
@@ -353,7 +415,7 @@ def test_bad_entry(dtype) -> None:
 
     sp = create_test_sparsity(3, 2)
     mat2 = matrix_csr(sp, BlockMode.compact, dtype=dtype)
-    # set unblocked in bs=2 matrix (tests insert_nonblocked_csr)
+    # Add unblocked data to a bs=2 matrix (tests insert_mismatched_csr)
     with pytest.raises(IndexError):
         mat2.add(np.array([2.0, 3.0, 4.0, 5.0], dtype=dtype), np.array([0, 1]), np.array([0, 1]), 1)
 

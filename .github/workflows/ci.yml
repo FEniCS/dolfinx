@@ -2,6 +2,8 @@ name: CI (Spack-based)
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
   pull_request:
@@ -28,42 +30,27 @@ env:
 
 jobs:
   ci-build:
-    name: ci-build (${{ matrix.mpi }}${{ matrix.petsc && format(', petsc {0}/{1}', matrix.scalar, matrix.index) || ', no petsc' }}${{ !matrix.hdf5 && ', no hdf5' || '' }})
+    name: &ci-build-name ci-build (${{ matrix.mpi }}${{ matrix.petsc && format(', petsc {0}/{1}', matrix.scalar, matrix.index) || ', no petsc' }}${{ !matrix.hdf5 && ', no hdf5' || '' }})
     runs-on: ubuntu-26.04
     container: ubuntu:26.04
-    permissions:
+    permissions: &ci-build-permissions
       contents: read
       packages: write
     strategy:
       fail-fast: false
-      # PETSc scalar/index combinations are covered on OpenMPI; MPICH
-      # repeats the two most common ones, as it exercises the MPI layer
-      # rather than the scalar type. The PETSc-free build tests the
-      # optional-PETSc code paths and needs only one MPI. HDF5 is optional
-      # too: one PETSc leg and the PETSc-free leg build without it.
+      # Pull requests run these legs only: real and complex PETSc builds
+      # and the PETSc-free, HDF5-free build. The merge queue, pushes to
+      # 'main' and tags also run 'ci-build-extended', which reuses these
+      # steps.
       matrix:
         include:
-          - {mpi: openmpi, petsc: true, hdf5: true, scalar: float32, index: int32,
-             petsc_dep: "^petsc+mpi+hpddm+metis+mumps+ptscotch+scalapack+superlu-dist~hypre~suite-sparse~double~complex~int64 ^slepc+hpddm"}
-          - {mpi: openmpi, petsc: true, hdf5: true, scalar: float64, index: int32, superlu_dist: "+superlu-dist",
+          - {mpi: openmpi, petsc: true, hdf5: true, scalar: float64, index: int32,
              petsc_dep: "^petsc+mpi+hpddm+hypre+metis+mumps+ptscotch+scalapack+suite-sparse+superlu-dist+double~complex~int64 ^slepc+hpddm"}
-          - {mpi: openmpi, petsc: true, hdf5: true, scalar: complex64, index: int32,
-             petsc_dep: "^petsc+mpi+hpddm+metis+mumps+ptscotch+scalapack~hypre~suite-sparse~superlu-dist~double+complex~int64 ^slepc+hpddm"}
           - {mpi: openmpi, petsc: true, hdf5: true, scalar: complex128, index: int32,
              petsc_dep: "^petsc+mpi+hpddm+hypre+metis+mumps+ptscotch+scalapack+suite-sparse+superlu-dist+double+complex~int64 ^slepc+hpddm"}
-          - {mpi: openmpi, petsc: true, hdf5: true, scalar: float64, index: int64,
-             petsc_dep: "^petsc+mpi+hpddm+hypre+mumps+ptscotch+scalapack+suite-sparse+superlu-dist~metis+double~complex+int64 ^slepc+hpddm"}
-          - {mpi: openmpi, petsc: true, hdf5: true, scalar: complex128, index: int64,
-             petsc_dep: "^petsc+mpi+hpddm+hypre+mumps+ptscotch+scalapack+suite-sparse+superlu-dist~metis+double+complex+int64 ^slepc+hpddm"}
-          - {mpi: mpich, petsc: true, hdf5: true, scalar: float64, index: int32,
-             petsc_dep: "^petsc+mpi+hpddm+hypre+metis+mumps+ptscotch+scalapack+suite-sparse+superlu-dist+double~complex~int64 ^slepc+hpddm"}
-          - {mpi: mpich, petsc: true, hdf5: true, scalar: complex128, index: int32,
-             petsc_dep: "^petsc+mpi+hpddm+hypre+metis+mumps+ptscotch+scalapack+suite-sparse+superlu-dist+double+complex~int64 ^slepc+hpddm"}
-          - {mpi: openmpi, petsc: true, hdf5: false, scalar: float64, index: int32,
-             petsc_dep: "^petsc+mpi+hpddm+hypre+metis+mumps+ptscotch+scalapack+suite-sparse+superlu-dist+double~complex~int64 ^slepc+hpddm"}
-          - {mpi: openmpi, petsc: false, hdf5: false, superlu_dist: "+superlu-dist"}
+          - {mpi: openmpi, petsc: false, hdf5: false}
 
-    steps:
+    steps: &ci-build-steps
       - name: Branch and commit SHA
         run: |
           echo "Branch and commit SHA: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}, ${{ github.sha }}"
@@ -79,7 +66,9 @@ jobs:
         with:
           spack_ref: v1.2.2
           # spack-packages 'develop' at 2026-10-05. Bumping re-solves the
-          # graph and can invalidate cached binaries; warm the cache first.
+          # graph and can invalidate cached binaries; warm the cache first
+          # with a workflow_dispatch run on the branch, as pull requests
+          # skip 'ci-build-extended'.
           packages_ref: c0109598cd38b30d9af1d4fbbbbba23eb2efa828
 
       # Pinned, like spack itself and its packages repo above: an unpinned
@@ -360,3 +349,51 @@ jobs:
         run: |
           spack -e ci buildcache push --base-image ubuntu:26.04 --allow-missing --update-index local-buildcache \
             catch2 py-gmsh py-matplotlib py-networkx py-numba py-pyamg py-pytest py-pytest-xdist py-scipy py-pyvista
+
+  ci-build-extended:
+    name: *ci-build-name
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-26.04
+    container: ubuntu:26.04
+    permissions: *ci-build-permissions
+    strategy:
+      fail-fast: false
+      # PETSc scalar/index combinations are covered on OpenMPI; MPICH
+      # repeats the two most common ones, as it exercises the MPI layer
+      # rather than the scalar type. One PETSc leg builds without HDF5.
+      matrix:
+        include:
+          - {mpi: openmpi, petsc: true, hdf5: true, scalar: float32, index: int32,
+             petsc_dep: "^petsc+mpi+hpddm+metis+mumps+ptscotch+scalapack+superlu-dist~hypre~suite-sparse~double~complex~int64 ^slepc+hpddm"}
+          - {mpi: openmpi, petsc: true, hdf5: true, scalar: complex64, index: int32,
+             petsc_dep: "^petsc+mpi+hpddm+metis+mumps+ptscotch+scalapack~hypre~suite-sparse~superlu-dist~double+complex~int64 ^slepc+hpddm"}
+          - {mpi: openmpi, petsc: true, hdf5: true, scalar: float64, index: int64,
+             petsc_dep: "^petsc+mpi+hpddm+hypre+mumps+ptscotch+scalapack+suite-sparse+superlu-dist~metis+double~complex+int64 ^slepc+hpddm"}
+          - {mpi: openmpi, petsc: true, hdf5: true, scalar: complex128, index: int64,
+             petsc_dep: "^petsc+mpi+hpddm+hypre+mumps+ptscotch+scalapack+suite-sparse+superlu-dist~metis+double+complex+int64 ^slepc+hpddm"}
+          - {mpi: mpich, petsc: true, hdf5: true, scalar: float64, index: int32,
+             petsc_dep: "^petsc+mpi+hpddm+hypre+metis+mumps+ptscotch+scalapack+suite-sparse+superlu-dist+double~complex~int64 ^slepc+hpddm"}
+          - {mpi: mpich, petsc: true, hdf5: true, scalar: complex128, index: int32,
+             petsc_dep: "^petsc+mpi+hpddm+hypre+metis+mumps+ptscotch+scalapack+suite-sparse+superlu-dist+double+complex~int64 ^slepc+hpddm"}
+          - {mpi: openmpi, petsc: true, hdf5: false, scalar: float64, index: int32,
+             petsc_dep: "^petsc+mpi+hpddm+hypre+metis+mumps+ptscotch+scalapack+suite-sparse+superlu-dist+double~complex~int64 ^slepc+hpddm"}
+    steps: *ci-build-steps
+
+  # Single required check for the ruleset: the matrix legs differ
+  # between pull requests and the merge queue, and a leg that does not
+  # run reports no check.
+  ci-build-result:
+    name: Spack CI result
+    if: ${{ !cancelled() }}
+    needs: [ci-build, ci-build-extended]
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Check ci-build legs
+        env:
+          EVENT: ${{ github.event_name }}
+          CORE: ${{ needs.ci-build.result }}
+          EXTENDED: ${{ needs.ci-build-extended.result }}
+        run: |
+          echo "ci-build: $CORE, ci-build-extended: $EXTENDED"
+          test "$CORE" = success
+          test "$EXTENDED" = success || { test "$EVENT" = pull_request && test "$EXTENDED" = skipped; }
