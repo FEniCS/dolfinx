@@ -124,7 +124,7 @@ add_executable(
   ${CMAKE_CURRENT_BINARY_DIR}/poisson.c
 )
 target_link_libraries(unittests PRIVATE Catch2::Catch2 dolfinx::dolfinx)
-target_compile_features(unittests PRIVATE cxx_std_20 c_std_17)
+target_compile_features(unittests PRIVATE cxx_std_23 c_std_17)
 set_target_properties(unittests PROPERTIES CXX_EXTENSIONS OFF)
 
 # If a GPU language is enabled, compile DOLFINx headers and code with
@@ -174,8 +174,15 @@ if(_gpu_language)
         COMPILE_OPTIONS "-fclang-abi-compat=17"
     )
   endif()
+  # cuda_std_23 needs CMake >= 4.4 with nvcc
+  if(_gpu_language STREQUAL "CUDA" AND CMAKE_VERSION VERSION_LESS 4.4)
+    message(
+      FATAL_ERROR
+      "Compiling the GPU test with CUDA (cuda_std_23) requires CMake >= 4.4."
+    )
+  endif()
   string(TOLOWER "${_gpu_language}" _gpu_lang)
-  target_compile_features(unittests PRIVATE ${_gpu_lang}_std_20)
+  target_compile_features(unittests PRIVATE ${_gpu_lang}_std_23)
   set_target_properties(unittests PROPERTIES ${_gpu_language}_EXTENSIONS OFF)
 
   # Developer flags for the GPU compiler, so warnings in DOLFINx headers
