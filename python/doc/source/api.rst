@@ -25,7 +25,6 @@ Public user interface
    dolfinx.la.petsc
    dolfinx.la.superlu_dist
    dolfinx.mesh
-   dolfinx.petsc_utils
    dolfinx.plot
 
 

@@ -8,6 +8,10 @@
 The classes in this module expose PETSc functions, such as
 ``MatSetValuesLocal``, through Numba, ctypes and CFFI, for calling from
 just-in-time compiled code, e.g. custom assemblers.
+
+Private: the classes are public as attributes of
+:mod:`dolfinx.la.petsc`, which imports this module on first access
+because the class bodies load the PETSc library.
 """
 
 import ctypes as _ctypes

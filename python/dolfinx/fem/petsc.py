@@ -2499,18 +2499,16 @@ def assign(
     _assign(u, x)
 
 
-_MOVED_TO_PETSC_UTILS = ("cffi_utils", "ctypes_utils", "numba_utils")
+_MOVED_TO_LA_PETSC = ("cffi_utils", "ctypes_utils", "numba_utils")
 
 
 def __getattr__(name: str) -> typing.Any:
-    """Forward names moved to :mod:`dolfinx.petsc_utils` (deprecated)."""
-    if name in _MOVED_TO_PETSC_UTILS:
+    """Forward names moved to :mod:`dolfinx.la.petsc` (deprecated)."""
+    if name in _MOVED_TO_LA_PETSC:
         warnings.warn(
-            f"dolfinx.fem.petsc.{name} is deprecated. Use dolfinx.petsc_utils.{name} instead.",
+            f"dolfinx.fem.petsc.{name} is deprecated. Use dolfinx.la.petsc.{name} instead.",
             DeprecationWarning,
             stacklevel=2,
         )
-        import dolfinx.petsc_utils
-
-        return getattr(dolfinx.petsc_utils, name)
+        return getattr(dolfinx.la.petsc, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
