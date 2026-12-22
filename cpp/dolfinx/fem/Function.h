@@ -408,7 +408,9 @@ public:
     // Contract the basis at each point, pushed forward to the physical
     // cell, with the cell's expansion coefficients
     impl::evaluate_basis<geometry_type>(
-        *element, *mesh, x, xshape, cells, tol, maxit,
+        *element, *mesh,
+        impl::mdspan_t<const geometry_type, 2>(x.data(), xshape), cells, tol,
+        maxit,
         [&u, ushape, &coefficients, &_v, &dofmap, &element, bs_dof, bs_element,
          space_dimension, value_size,
          matrix_size](std::size_t p, std::int32_t c,

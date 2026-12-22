@@ -1290,11 +1290,10 @@ void piola_mapped_evaluation(const FiniteElement<U>& element, bool symmetric,
 /// @param[in] element Element to evaluate. Its block size is ignored,
 /// i.e. the basis of one block is evaluated.
 /// @param[in] mesh Mesh that `element` is defined on.
-/// @param[in] x Physical point coordinates in row-major order. Only the
-/// first `mesh.geometry().dim()` coordinates of each point are used.
-/// @param[in] xshape Shape of `x`, `(num_points, coordinates_per_point)`.
-/// The number of stored coordinates per point must be at least the
-/// geometric dimension of the mesh.
+/// @param[in] x Physical point coordinates, `shape=(num_points,
+/// coordinates_per_point)`. Only the first `mesh.geometry().dim()`
+/// coordinates of each point are used, so `coordinates_per_point` must
+/// be at least the geometric dimension of the mesh.
 /// @param[in] cells `cells[p]` is the cell containing point `p`. Points
 /// with a negative cell index are skipped.
 /// @param[in] tol Tolerance of the Newton method for non-affine
@@ -1307,9 +1306,8 @@ void piola_mapped_evaluation(const FiniteElement<U>& element, bool symmetric,
 /// only valid during the call.
 template <std::floating_point T>
 void evaluate_basis(const FiniteElement<T>& element, const mesh::Mesh<T>& mesh,
-                    std::span<const T> x, std::array<std::size_t, 2> xshape,
-                    mesh::CellRange auto&& cells, double tol, int maxit,
-                    auto&& fn)
+                    mdspan_t<const T, 2> x, mesh::CellRange auto&& cells,
+                    double tol, int maxit, auto&& fn)
   requires std::ranges::forward_range<decltype(cells)>
 {
   const std::size_t gdim = mesh.geometry().dim();
@@ -1358,13 +1356,13 @@ void evaluate_basis(const FiniteElement<T>& element, const mesh::Mesh<T>& mesh,
   auto dphi = md::submdspan(phi, std::pair(1, tdim + 1), 0, md::full_extent, 0);
 
   // Reference coordinates and geometry data at each point
-  std::vector<T> Xb(xshape[0] * tdim);
-  mdspan_t<T, 2> X(Xb.data(), xshape[0], tdim);
-  std::vector<T> J_b(xshape[0] * gdim * tdim);
-  mdspan_t<T, 3> J(J_b.data(), xshape[0], gdim, tdim);
-  std::vector<T> K_b(xshape[0] * tdim * gdim);
-  mdspan_t<T, 3> K(K_b.data(), xshape[0], tdim, gdim);
-  std::vector<T> detJ(xshape[0]);
+  std::vector<T> Xb(x.extent(0) * tdim);
+  mdspan_t<T, 2> X(Xb.data(), x.extent(0), tdim);
+  std::vector<T> J_b(x.extent(0) * gdim * tdim);
+  mdspan_t<T, 3> J(J_b.data(), x.extent(0), gdim, tdim);
+  std::vector<T> K_b(x.extent(0) * tdim * gdim);
+  mdspan_t<T, 3> K(K_b.data(), x.extent(0), tdim, gdim);
+  std::vector<T> detJ(x.extent(0));
   std::vector<T> det_scratch(2 * gdim * tdim);
   std::vector<T> pull_back_scratch(
       cmap.is_affine() ? 0 : cmap.pull_back_working_size(gdim));
@@ -1385,7 +1383,7 @@ void evaluate_basis(const FiniteElement<T>& element, const mesh::Mesh<T>& mesh,
     }
 
     for (std::size_t j = 0; j < gdim; ++j)
-      xp(0, j) = x[p * xshape[1] + j];
+      xp(0, j) = x(p, j);
 
     auto _J = md::submdspan(J, p, md::full_extent, md::full_extent);
     auto _K = md::submdspan(K, p, md::full_extent, md::full_extent);
@@ -1420,9 +1418,9 @@ void evaluate_basis(const FiniteElement<T>& element, const mesh::Mesh<T>& mesh,
   }
 
   // Tabulate reference basis at all points
-  std::vector<T> reference_basis_b(xshape[0] * space_dimension
+  std::vector<T> reference_basis_b(x.extent(0) * space_dimension
                                    * reference_value_size);
-  mdspan_t<const T, 4> reference_basis(reference_basis_b.data(), 1, xshape[0],
+  mdspan_t<const T, 4> reference_basis(reference_basis_b.data(), 1, x.extent(0),
                                        space_dimension, reference_value_size);
   element.tabulate(reference_basis_b, Xb, {X.extent(0), X.extent(1)}, 0);
 
@@ -1474,28 +1472,25 @@ void evaluate_basis(const FiniteElement<T>& element, const mesh::Mesh<T>& mesh,
 /// mesh::Topology::create_cell_permutations).
 /// @param[in] V Function space on a mesh with a single cell type. For a
 /// blocked space, the function evaluates the basis of one block.
-/// @param[in] x Physical point coordinates in row-major order. Only the
-/// first `V.mesh()->geometry().dim()` coordinates of each point are used.
-/// @param[in] xshape Shape of `x`, `(num_points, coordinates_per_point)`.
-/// `xshape[1]` is the number of stored coordinates per point and must be
-/// at least the geometric dimension of the mesh. For a mesh with geometric
+/// @param[in] x Physical point coordinates, `shape=(num_points,
+/// coordinates_per_point)`. Only the first `V.mesh()->geometry().dim()`
+/// coordinates of each point are used. For a mesh with geometric
 /// dimension 2, points can be stored as `(x, y)` or `(x, y, z)`.
 /// @param[in] cells `cells[p]` is the cell containing point `p`. Points
 /// with a negative cell index are skipped.
 /// @param[out] basis Basis values, `shape=(num_points, space_dimension /
-/// block_size, physical_base_value_size)`, row-major. Values of skipped
-/// points are zero.
-/// @param[in] bshape Shape of `basis`.
+/// block_size, physical_base_value_size)`. Values of skipped points are
+/// zero.
 /// @param[in] tol Tolerance of the Newton method for non-affine
 /// pull-backs. Ignored for affine geometries.
 /// @param[in] maxit Maximum number of Newton iterations for non-affine
 /// pull-backs. Ignored for affine geometries.
 template <std::floating_point T>
-void evaluate_basis_functions(const FunctionSpace<T>& V, std::span<const T> x,
-                              std::array<std::size_t, 2> xshape,
-                              mesh::CellRange auto&& cells, std::span<T> basis,
-                              std::array<std::size_t, 3> bshape, double tol,
-                              int maxit)
+void evaluate_basis_functions(
+    const FunctionSpace<T>& V,
+    md::mdspan<const T, md::dextents<std::size_t, 2>> x,
+    mesh::CellRange auto&& cells,
+    md::mdspan<T, md::dextents<std::size_t, 3>> basis, double tol, int maxit)
   requires std::ranges::forward_range<decltype(cells)>
 {
   assert(V.element());
@@ -1503,14 +1498,12 @@ void evaluate_basis_functions(const FunctionSpace<T>& V, std::span<const T> x,
   const FiniteElement<T>& element = *V.element();
   const mesh::Mesh<T>& mesh = *V.mesh();
 
-  if (x.size() != xshape[0] * xshape[1])
-    throw std::invalid_argument("Shape of x does not match its size.");
-  if (xshape[0] != cells.size())
+  if (x.extent(0) != cells.size())
   {
     throw std::invalid_argument(
         "Number of points and number of cells must be equal.");
   }
-  if (xshape[1] < static_cast<std::size_t>(mesh.geometry().dim()))
+  if (x.extent(1) < static_cast<std::size_t>(mesh.geometry().dim()))
   {
     throw std::invalid_argument(
         "Points must have at least the geometric dimension of the mesh.");
@@ -1525,9 +1518,8 @@ void evaluate_basis_functions(const FunctionSpace<T>& V, std::span<const T> x,
   const std::size_t num_basis
       = element.space_dimension() / element.block_size();
   const std::size_t value_size = element.physical_base_value_size();
-  if (bshape[0] != xshape[0] or bshape[1] != num_basis
-      or bshape[2] != value_size
-      or basis.size() != bshape[0] * bshape[1] * bshape[2])
+  if (basis.extent(0) != x.extent(0) or basis.extent(1) != num_basis
+      or basis.extent(2) != value_size)
   {
     throw std::invalid_argument("Shape of basis is not consistent with the "
                                 "points and the element.");
@@ -1540,15 +1532,15 @@ void evaluate_basis_functions(const FunctionSpace<T>& V, std::span<const T> x,
     throw std::out_of_range("Cell index out of range.");
   }
 
-  std::ranges::fill(basis, 0);
-  const std::size_t stride = bshape[1] * bshape[2];
-  impl::evaluate_basis(element, mesh, x, xshape, cells, tol, maxit,
-                       [&basis, stride](std::size_t p, std::int32_t,
-                                        impl::mdspan_t<const T, 2> basis_p)
-                       {
-                         std::copy_n(basis_p.data_handle(), stride,
-                                     std::next(basis.begin(), p * stride));
-                       });
+  std::fill_n(basis.data_handle(), basis.size(), T(0));
+  impl::evaluate_basis(
+      element, mesh, x, cells, tol, maxit,
+      [&basis](std::size_t p, std::int32_t, impl::mdspan_t<const T, 2> basis_p)
+      {
+        for (std::size_t i = 0; i < basis_p.extent(0); ++i)
+          for (std::size_t j = 0; j < basis_p.extent(1); ++j)
+            basis(p, i, j) = basis_p(i, j);
+      });
 }
 
 /// @brief Generate data needed to interpolate finite element

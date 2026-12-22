@@ -1426,8 +1426,12 @@ void declare_real_functions(nb::module_& m)
                static_cast<std::size_t>(element.physical_base_value_size())};
         std::vector<T> basis(bshape[0] * bshape[1] * bshape[2]);
         dolfinx::fem::evaluate_basis_functions<T>(
-            V, std::span(x.data(), x.size()), {x.shape(0), x.shape(1)},
-            std::span(cells.data(), cells.size()), basis, bshape, tol, maxit);
+            V,
+            md::mdspan<const T, md::dextents<std::size_t, 2>>(
+                x.data(), x.shape(0), x.shape(1)),
+            std::span(cells.data(), cells.size()),
+            md::mdspan<T, md::dextents<std::size_t, 3>>(basis.data(), bshape),
+            tol, maxit);
         return dolfinx_wrappers::as_nbarray(std::move(basis), bshape);
       },
       nb::arg("V"), nb::arg("x"), nb::arg("cells"), nb::arg("tol"),
