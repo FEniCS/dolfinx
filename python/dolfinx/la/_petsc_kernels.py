@@ -13,6 +13,7 @@ Private; loaded lazily by :mod:`dolfinx.la.petsc`.
 """
 
 import ctypes as _ctypes
+import os as _os
 
 from petsc4py import PETSc
 
@@ -20,9 +21,9 @@ import numpy as np
 
 from dolfinx.log import LogLevel, log
 
-# Symbols resolve through petsc4py's extension module, which links the
-# PETSc library
-_PETSC_LIB = PETSc.__file__
+# Unix resolves symbols through petsc4py's extension module and its
+# dependencies. Windows requires loading the PETSc DLL itself.
+_PETSC_LIB = "libpetsc.dll" if _os.name == "nt" else PETSc.__file__
 
 
 class numba_utils:
