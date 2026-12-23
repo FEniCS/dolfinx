@@ -369,6 +369,51 @@ def test_insert_large_block(block_mode) -> None:
 
 
 @pytest.mark.parametrize("op", ["add", "set"])
+@pytest.mark.parametrize(
+    "bs, error",
+    [
+        ((0, 3), ValueError),
+        ((3, -1), ValueError),
+        ((2, 3), ValueError),
+        ((2,), ValueError),
+        ((1, 2.5), TypeError),
+    ],
+)
+def test_insert_invalid_block_shape(op, bs, error) -> None:
+    A = matrix_csr(create_test_sparsity(6, 1))
+    indices = np.array([2], dtype=np.int32)
+    with pytest.raises(error):
+        getattr(A, op)(np.ones(2), indices, indices, bs)
+    assert not np.any(A.data)
+
+
+@pytest.mark.parametrize("block_mode", [BlockMode.compact, BlockMode.expanded])
+@pytest.mark.parametrize("bs", [(3, 5), (np.int32(5), np.int64(3))])
+def test_insert_rectangular_data_blocks(block_mode, bs) -> None:
+    comm = MPI.COMM_WORLD
+    im = index_map(comm, 6)
+    sp = sparsity_pattern(comm, [im, im], [2, 2])
+    blocks = np.arange(im.size_local, dtype=np.int32)
+    sp.insert(blocks, blocks)
+    sp.finalize()
+
+    A = matrix_csr(sp, block_mode, dtype=np.float64)
+    ref = matrix_csr(sp, block_mode, dtype=np.float64)
+    bs0, bs1 = bs
+    rows = np.array([1, 0], dtype=np.int32)
+    cols = np.array([1, 0], dtype=np.int32)
+    scalar_rows = (rows[:, None] * bs0 + np.arange(bs0, dtype=np.int32)).ravel()
+    scalar_cols = (cols[:, None] * bs1 + np.arange(bs1, dtype=np.int32)).ravel()
+    x = np.arange(1, scalar_rows.size * scalar_cols.size + 1, dtype=np.float64)
+
+    ref.set(x, scalar_rows, scalar_cols)
+    A.set(x, rows, cols, bs)
+    np.testing.assert_array_equal(A.data, ref.data)
+    A.add(x, rows, cols, list(bs))
+    np.testing.assert_array_equal(A.data, 2 * ref.data)
+
+
+@pytest.mark.parametrize("op", ["add", "set"])
 def test_insert_block_size_overflow(op) -> None:
     A = matrix_csr(create_test_sparsity(6, 1))
     indices = np.zeros(4, dtype=np.int32)

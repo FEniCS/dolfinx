@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Generic, TypeVar
+from operator import index
+from typing import TYPE_CHECKING, Generic, SupportsIndex, TypeVar
 
 from mpi4py import MPI as _MPI
 
@@ -263,6 +264,29 @@ class SparsityPattern:
         return self._cpp_object.graph
 
 
+def _matrix_insert_data(
+    x: npt.NDArray[Scalar],
+    num_rows: int,
+    num_cols: int,
+    bs: SupportsIndex | Sequence[SupportsIndex],
+) -> tuple[npt.NDArray[Scalar], int, int]:
+    """Reshape flattened data and return it with the block sizes."""
+    if isinstance(bs, Sequence):
+        row_size, col_size = bs
+        bs0, bs1 = index(row_size), index(col_size)
+    else:
+        bs0 = bs1 = index(bs)
+
+    if bs0 < 1 or bs1 < 1:
+        raise ValueError("Block sizes must be positive.")
+    if x.ndim != 1:
+        raise TypeError("x must be a one-dimensional array.")
+    shape = (num_rows * bs0, num_cols * bs1)
+    if x.size != shape[0] * shape[1]:
+        raise ValueError("x size must equal rows size * cols size * bs0 * bs1.")
+    return x.reshape(shape), bs0, bs1
+
+
 class MatrixCSR(Generic[Scalar]):
     """Distributed compressed sparse row matrix."""
 
@@ -362,47 +386,62 @@ class MatrixCSR(Generic[Scalar]):
         x: npt.NDArray[Scalar],
         rows: npt.NDArray[np.int32],
         cols: npt.NDArray[np.int32],
-        bs: int = 1,
+        bs: SupportsIndex | Sequence[SupportsIndex] = 1,
     ) -> None:
-        """Add a block of values in the matrix.
+        """Add values to the matrix.
+
+        The data block at ``(rows[i], cols[j])`` starts at scalar row
+        ``rows[i] * bs0`` and scalar column ``cols[j] * bs1``. Data block
+        sizes may differ from the matrix block sizes. Use
+        :meth:`scatter_reverse` to accumulate ghost-row contributions on
+        their owners.
 
         Args:
-            x: Row-major values, of size
-                ``rows.size * bs * cols.size * bs``.
+            x: Row-major values of shape
+                ``(rows.size * bs0, cols.size * bs1)``, flattened to 1D.
             rows: Process-local row block indices, including ghost rows.
             cols: Process-local column block indices.
-            bs: Data block size.
+            bs: Pair ``(bs0, bs1)`` of positive row and column block sizes.
+                A single integer specifies both sizes. The default is 1.
 
         Raises:
-            ValueError: If ``bs`` is not positive or ``x`` has the wrong
-                size.
-            IndexError: If an entry is not in the sparsity pattern or,
-                in debug builds only, a row block is outside the local
-                matrix or a column index is negative.
+            ValueError: If a block size is not positive, a sequence
+                does not contain two sizes, or ``x`` has the wrong size.
+            TypeError: If ``x`` is not one-dimensional or a block size
+                cannot be converted to C++ ``int``.
+            IndexError: If an entry is found missing from the sparsity
+                pattern. Debug builds also raise if a row block extends
+                outside the local matrix or a column index is negative.
+            RuntimeError: If the matrix is finalized by
+                :meth:`eliminate_zeros`.
 
         Note:
-            Release builds do not check ``rows`` and ``cols`` bounds;
-            out-of-range indices are undefined behavior. If ``bs > 1``
-            and the matrix block size is 1 (including
-            ``BlockMode.expanded``), Release builds check only the
-            first column of each data block against the sparsity
-            pattern. Inserting a block that is only partly in the
-            pattern is then undefined behavior.
+            Indices must be in bounds and every addressed scalar entry
+            must belong to the sparsity pattern. Release builds skip
+            explicit index bounds checks. For matrix blocks of size
+            ``(1, 1)`` (including ``BlockMode.expanded``), Release builds
+            check only the first column of each block against the sparsity.
+            Violating these requirements can cause undefined behavior.
         """
-        self._cpp_object.add(x, rows, cols, bs)  # type: ignore[arg-type]
+        values, bs0, bs1 = _matrix_insert_data(x, rows.size, cols.size, bs)
+        self._cpp_object.add(values, rows, cols, bs0, bs1)  # type: ignore[arg-type]
 
     def set(
         self,
         x: npt.NDArray[Scalar],
         rows: npt.NDArray[np.int32],
         cols: npt.NDArray[np.int32],
-        bs: int = 1,
+        bs: SupportsIndex | Sequence[SupportsIndex] = 1,
     ) -> None:
-        """Set a block of values in the matrix.
+        """Set values in the matrix.
 
         Arguments, exceptions and notes are as for :meth:`add`.
+        Setting a ghost entry updates local storage. A subsequent
+        :meth:`scatter_reverse` adds that value to its owner. To overwrite
+        an assembled value, set the owned entry after scattering.
         """
-        self._cpp_object.set(x, rows, cols, bs)  # type: ignore[arg-type]
+        values, bs0, bs1 = _matrix_insert_data(x, rows.size, cols.size, bs)
+        self._cpp_object.set(values, rows, cols, bs0, bs1)  # type: ignore[arg-type]
 
     def set_value(self, x: Scalar) -> None:
         """Set all non-zero entries to a value.
