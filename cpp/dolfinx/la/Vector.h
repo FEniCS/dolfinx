@@ -8,12 +8,15 @@
 
 #include "utils.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <complex>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/common/Scatterer.h>
 #include <dolfinx/common/types.h>
+#include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -517,6 +520,76 @@ private:
   container_type _buffer_local, _buffer_remote;
 }; // namespace dolfinx::la
 
+namespace impl
+{
+// Complex products below are written out: std::complex multiplication
+// calls a runtime routine for C99 inf/NaN recovery, which prevents
+// vectorisation.
+
+/// @private True if `T` is a complex type.
+template <typename T>
+concept complex_scalar = std::is_same_v<T, std::complex<scalar_value_t<T>>>;
+
+/// @private `conj(a) * b`, or `a * b` for real types.
+template <dolfinx::scalar T>
+T conj_mul(T a, T b)
+{
+  if constexpr (complex_scalar<T>)
+  {
+    return T(a.real() * b.real() + a.imag() * b.imag(),
+             a.real() * b.imag() - a.imag() * b.real());
+  }
+  else
+    return a * b;
+}
+
+/// @private `y - a * x`, as one expression so that it can be fused.
+template <dolfinx::scalar T>
+T sub_mul(T y, T a, T x)
+{
+  if constexpr (complex_scalar<T>)
+  {
+    return T(y.real() - a.real() * x.real() + a.imag() * x.imag(),
+             y.imag() - a.real() * x.imag() - a.imag() * x.real());
+  }
+  else
+    return y - a * x;
+}
+
+/// @private `y <- y - alpha x`; in the same pass, return the local
+/// `z^{H} y` (`y^{H} y` if `Norm`, `z` unused) over the first `n`
+/// entries of the updated `y`.
+template <bool Norm, dolfinx::scalar T>
+T axpy_dot(T alpha, std::span<const T> x, std::span<T> y, std::span<const T> z,
+           std::size_t n)
+{
+  auto step = [alpha, x, y, z](std::size_t k) -> T
+  {
+    const T yk = sub_mul(y[k], alpha, x[k]);
+    y[k] = yk;
+    if constexpr (Norm)
+      return conj_mul(yk, yk);
+    else
+      return conj_mul(z[k], yk);
+  };
+
+  // Independent partial sums, so that the reduction vectorises without
+  // reassociating floating-point additions
+  constexpr std::size_t num_lanes = 8;
+  std::array<T, num_lanes> acc{};
+  std::size_t k = 0;
+  for (; k + num_lanes <= n; k += num_lanes)
+    for (std::size_t l = 0; l < num_lanes; ++l)
+      acc[l] += step(k + l);
+  T sum = std::accumulate(acc.begin(), acc.end(), T(0));
+  for (; k < n; ++k)
+    sum += step(k);
+  for (; k < y.size(); ++k)
+    y[k] = sub_mul(y[k], alpha, x[k]);
+  return sum;
+}
+} // namespace impl
+
 /// @brief Compute the inner product of two vectors.
 ///
 /// Computes `a^{H} b` (`a^{T} b` if `a` and `b` are real). The two
@@ -537,17 +610,7 @@ auto inner_product(const V& a, const V& b)
 
   const T local = std::transform_reduce(
       a.array().begin(), std::next(a.array().begin(), local_size),
-      b.array().begin(), static_cast<T>(0), std::plus{},
-      [](T a, T b) -> T
-      {
-        if constexpr (std::is_same<T, std::complex<double>>::value
-                      or std::is_same<T, std::complex<float>>::value)
-        {
-          return std::conj(a) * b;
-        }
-        else
-          return a * b;
-      });
+      b.array().begin(), static_cast<T>(0), std::plus{}, impl::conj_mul<T>);
 
   T result;
   MPI_Allreduce(&local, &result, 1, dolfinx::MPI::mpi_t<T>, MPI_SUM,
@@ -611,6 +674,12 @@ auto norm(const V& x, Norm type = Norm::l2)
 
 /// @brief Orthonormalize a set of vectors.
 ///
+/// Uses modified Gram-Schmidt. Each projection is fused with the
+/// inner product needed by the next one (or with the norm, after the
+/// last), so that every step makes a single pass over the vector data.
+///
+/// @note Collective MPI operation.
+///
 /// @tparam V dolfinx::la::Vector
 /// @param[in,out] basis The set of vectors to orthonormalise. The
 /// vectors must have identical parallel layouts. The vectors are
@@ -620,33 +689,56 @@ void orthonormalize(std::vector<std::reference_wrapper<V>> basis)
 {
   using T = typename V::value_type;
   using U = typename dolfinx::scalar_value_t<T>;
+  if (basis.empty())
+    return;
 
-  // Loop over each vector in basis
+  const V& b0 = basis.front().get();
+  const std::size_t size = b0.array().size();
+  const std::int32_t n = b0.bs() * b0.index_map()->size_local();
+  for (const V& b : basis)
+  {
+    if (b.array().size() != size or b.bs() * b.index_map()->size_local() != n)
+    {
+      throw std::invalid_argument(
+          "Vectors to orthonormalize have different layouts.");
+    }
+  }
+
+  MPI_Comm comm = b0.index_map()->comm();
+  auto allreduce = [comm](T local) -> T
+  {
+    T global;
+    MPI_Allreduce(&local, &global, 1, dolfinx::MPI::mpi_t<T>, MPI_SUM, comm);
+    return global;
+  };
+
   for (std::size_t i = 0; i < basis.size(); ++i)
   {
-    // Orthogonalize vector i with respect to previously orthonormalized
-    // vectors
-    V& bi = basis[i].get();
-    for (std::size_t j = 0; j < i; ++j)
+    // b_i <- b_i - (b_j^H b_i) b_j, j = 0, ..., i - 1. r holds the next
+    // coefficient, then |b_i|^2.
+    V& vi = basis[i].get();
+    std::span<T> bi = vi.array();
+    T r = inner_product(b0, vi);
+    for (std::size_t j = 0; j + 1 < i; ++j)
     {
-      const V& bj = basis[j].get();
-
-      // basis_i <- basis_i - dot_ij  basis_j
-      auto dot_ij = inner_product(bi, bj);
-      std::ranges::transform(bj.array(), bi.array(), bi.array().begin(),
-                             [dot_ij](auto xj, auto xi)
-                             { return xi - dot_ij * xj; });
+      r = allreduce(impl::axpy_dot<false, T>(r, basis[j].get().array(), bi,
+                                             basis[j + 1].get().array(), n));
+    }
+    if (i > 0)
+    {
+      r = allreduce(
+          impl::axpy_dot<true, T>(r, basis[i - 1].get().array(), bi, {}, n));
     }
 
-    // Normalise basis function
-    auto norm = la::norm(bi, la::Norm::l2);
-    if (norm * norm < std::numeric_limits<U>::epsilon())
+    // Normalise b_i
+    const U norm2 = std::real(r);
+    if (norm2 < std::numeric_limits<U>::epsilon())
     {
       throw std::runtime_error(
           "Linear dependency detected. Cannot orthogonalize.");
     }
-    std::ranges::transform(bi.array(), bi.array().begin(),
-                           [norm](auto x) { return x / norm; });
+    const U scale = U(1) / std::sqrt(norm2);
+    std::ranges::for_each(bi, [scale](T& x) { x *= scale; });
   }
 }
 

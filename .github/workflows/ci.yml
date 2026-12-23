@@ -268,10 +268,14 @@ jobs:
           # types-cffi, types-setuptools and scipy-stubs mirror the `typing`
           # extra in python/pyproject.toml; installed by name rather than via
           # '.[typing]' to avoid triggering a full DOLFINx build in this venv.
-          /tmp/pyrefly-venv/bin/pip install --quiet pyrefly types-cffi types-setuptools scipy-stubs
+          # scipy-stubs pulls NumPy into the venv, whose stubs then shadow
+          # the environment's; pin it to the environment's version so that
+          # a new (or pre-release) NumPy cannot change the checked types.
+          ENV_PYTHON=$(command -v python)
+          ENV_NUMPY=$("$ENV_PYTHON" -c 'import numpy; print(numpy.__version__)')
+          /tmp/pyrefly-venv/bin/pip install --quiet pyrefly types-cffi types-setuptools scipy-stubs "numpy==$ENV_NUMPY"
           # Distinguishes a broken install from Pyrefly reporting errors.
           /tmp/pyrefly-venv/bin/pyrefly --version
-          ENV_PYTHON=$(command -v python)
           CHECKER_SITE=$(/tmp/pyrefly-venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
           cd dolfinx-src/python
           /tmp/pyrefly-venv/bin/pyrefly check \
