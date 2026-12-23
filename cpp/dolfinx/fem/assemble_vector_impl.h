@@ -12,7 +12,6 @@
 #include "Form.h"
 #include "assemble_matrix_impl.h"
 #include "traits.h"
-#include <algorithm>
 #include <array>
 #include <basix/mdspan.h>
 #include <concepts>
@@ -24,6 +23,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
@@ -118,10 +118,6 @@ void assemble_cells_vector(
                  and std::ranges::size(cells0) == num_cells;
   }
 
-  // Zero once, then during the scatter: a per-cell fill of run-time
-  // length is a memset call, costly next to a low-order kernel.
-  std::ranges::fill(be_b, T(0));
-
   // Iterate over active cells
   for (std::size_t index = 0; index < num_cells; ++index)
   {
@@ -137,17 +133,14 @@ void assemble_cells_vector(
     if (p0_set)
       P0(std::span<T>(be_b), cell_info0, c0, 1);
 
-    // Scatter cell vector to 'global' vector array, and zero it
+    // Scatter cell vector to 'global' vector array
     const std::int32_t* dofs
         = dmap_ptr + static_cast<std::ptrdiff_t>(c0) * ndofs;
     for (std::size_t i = 0; i < ndofs; ++i)
     {
       const std::int32_t dof = bs * dofs[i];
       for (int k = 0; k < bs; ++k)
-      {
         b[dof + k] += be_b[bs * i + k];
-        be_b[bs * i + k] = T(0);
-      }
     }
   }
 }
@@ -227,10 +220,6 @@ void assemble_entities_vector(
   const T* coeffs_data = coeffs.data_handle();
   const std::size_t cstride = coeffs.extent(1);
 
-  // Zeroed here and then as it is scattered (see
-  // assemble_cells_vector)
-  std::ranges::fill(be_b, T(0));
-
   for (std::size_t f = 0; f < entities.extent(0); ++f)
   {
     // Cell in the integration domain, local facet index relative to the
@@ -250,17 +239,14 @@ void assemble_entities_vector(
     if (p0_set)
       P0(std::span<T>(be_b), cell_info0, cell0, 1);
 
-    // Add to global vector, and zero the element vector
+    // Add to global vector
     const std::int32_t* dofs
         = dmap_ptr + static_cast<std::ptrdiff_t>(cell0) * num_dofs;
     for (std::size_t i = 0; i < num_dofs; ++i)
     {
       const std::int32_t dof = bs * dofs[i];
       for (int k = 0; k < bs; ++k)
-      {
         b[dof + k] += be_b[bs * i + k];
-        be_b[bs * i + k] = T(0);
-      }
     }
   }
 }
@@ -355,10 +341,7 @@ void assemble_interior_facets_vector(
     std::span dmap1 = cells0[1] >= 0 ? std::span(&dmap(cells0[1], 0), dmap_size)
                                      : std::span<const std::int32_t>();
 
-    // Tabulate element vector. Zeroed per facet, not during the scatter
-    // (see assemble_cells_vector): a side absent from the test function
-    // domain is not scattered.
-    std::ranges::fill(be_b, T(0));
+    // Tabulate element vector
     std::array perm = perms.empty()
                           ? std::array<std::uint8_t, 2>{0, 0}
                           : std::array{perms(cells[0], local_facet[0]),

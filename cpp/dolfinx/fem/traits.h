@@ -47,6 +47,10 @@ constexpr bool is_transform_set(const F& fn)
 ///
 /// Kernel functions that can be passed to an assembler for execution
 /// must satisfy this concept.
+///
+/// A kernel sets every entry of the element tensor (first argument).
+/// Assemblers do not zero it before the call, so a kernel must not read
+/// or add into it.
 template <class U, class T, class G = dolfinx::scalar_value_t<T>>
 concept FEkernel = std::is_invocable_v<U, T*, const T*, const T*, const G*,
                                        const int*, const std::uint8_t*, void*>;

@@ -78,7 +78,6 @@ T assemble_cells_scalar(
     {
       const std::size_t index = i0 + i;
       gather_cell_coordinates(geometry, cells[index], cdofs_b.data());
-      v[i] = 0; // Kernels may add into their value
       kernel(&v[i], coeffs_data + index * cstride, constants.data(),
              cdofs_b.data(), nullptr, nullptr, nullptr);
     }
@@ -154,7 +153,6 @@ T assemble_entities_scalar(
       std::int32_t local_entity = entities(f, 1);
       gather_cell_coordinates(geometry, cell, cdofs_b.data());
       std::uint8_t perm = perms.empty() ? 0 : perms(cell, local_entity);
-      v[i] = 0;
       kernel(&v[i], coeffs_data + f * cstride, constants.data(), cdofs_b.data(),
              &local_entity, &perm, nullptr);
     }
@@ -231,7 +229,6 @@ T assemble_interior_facets_scalar(
                             ? std::array<std::uint8_t, 2>{0, 0}
                             : std::array{perms(cells[0], local_facet[0]),
                                          perms(cells[1], local_facet[1])};
-      v[i] = 0;
       kernel(&v[i], coeffs_data + f * cstride, constants.data(), cdofs_b.data(),
              local_facet.data(), perm.data(), nullptr);
     }
