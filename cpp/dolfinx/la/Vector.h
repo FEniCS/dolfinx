@@ -526,11 +526,15 @@ namespace impl
 // calls a runtime routine for C99 inf/NaN recovery, which prevents
 // vectorisation.
 
+/// @private True if `T` is a complex type.
+template <typename T>
+concept complex_scalar = std::is_same_v<T, std::complex<scalar_value_t<T>>>;
+
 /// @private `conj(a) * b`, or `a * b` for real types.
 template <dolfinx::scalar T>
 T conj_mul(T a, T b)
 {
-  if constexpr (std::is_same_v<T, std::complex<scalar_value_t<T>>>)
+  if constexpr (complex_scalar<T>)
   {
     return T(a.real() * b.real() + a.imag() * b.imag(),
              a.real() * b.imag() - a.imag() * b.real());
@@ -543,7 +547,7 @@ T conj_mul(T a, T b)
 template <dolfinx::scalar T>
 T sub_mul(T y, T a, T x)
 {
-  if constexpr (std::is_same_v<T, std::complex<scalar_value_t<T>>>)
+  if constexpr (complex_scalar<T>)
   {
     return T(y.real() - a.real() * x.real() + a.imag() * x.imag(),
              y.imag() - a.real() * x.imag() - a.imag() * x.real());
@@ -552,10 +556,9 @@ T sub_mul(T y, T a, T x)
     return y - a * x;
 }
 
-/// @private Set `y <- y - alpha x` for all entries of `y` and, in the
-/// same pass, return the local part of `z^{H} y` (`y^{H} y` if `Norm`,
-/// when `z` is unused) over the first `n` entries, using the updated
-/// `y`.
+/// @private `y <- y - alpha x`; in the same pass, return the local
+/// `z^{H} y` (`y^{H} y` if `Norm`, `z` unused) over the first `n`
+/// entries of the updated `y`.
 template <bool Norm, dolfinx::scalar T>
 T axpy_dot(T alpha, std::span<const T> x, std::span<T> y, std::span<const T> z,
            std::size_t n)
@@ -711,9 +714,8 @@ void orthonormalize(std::vector<std::reference_wrapper<V>> basis)
 
   for (std::size_t i = 0; i < basis.size(); ++i)
   {
-    // Orthogonalise b_i against the orthonormal b_0, ..., b_{i-1}:
-    // b_i <- b_i - (b_j^H b_i) b_j for j = 0, ..., i - 1, in order. r
-    // holds the next coefficient, then (after the last step) |b_i|^2.
+    // b_i <- b_i - (b_j^H b_i) b_j, j = 0, ..., i - 1. r holds the next
+    // coefficient, then |b_i|^2.
     V& vi = basis[i].get();
     std::span<T> bi = vi.array();
     T r = inner_product(b0, vi);

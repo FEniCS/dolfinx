@@ -20,8 +20,10 @@
 #include <dolfinx/mesh/Geometry.h>
 #include <dolfinx/mesh/Mesh.h>
 #include <dolfinx/mesh/Topology.h>
+#include <functional>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <span>
 #include <stdexcept>
 #include <vector>
@@ -281,14 +283,9 @@ public:
     const std::size_t shape_c1 = transpose ? num_dofs : 3;
     std::vector<geometry_type> coords(shape_c0 * shape_c1, 0);
 
-    auto set_coords = [&coords, transpose, num_dofs](
-                          std::int32_t dof, std::size_t k, geometry_type v)
-    {
-      if (transpose)
-        coords[k * num_dofs + dof] = v;
-      else
-        coords[dof * 3 + k] = v;
-    };
+    // coords(dof, k) is coords[dof * s_dof + k * s_k]
+    const std::size_t s_dof = transpose ? 1 : 3;
+    const std::size_t s_k = transpose ? num_dofs : 1;
 
     // Marks dofs whose coordinates have been computed
     std::vector<std::int8_t> done(num_dofs, 0);
@@ -359,7 +356,7 @@ public:
             geometry_type v = 0;
             for (std::size_t m = 0; m < num_dofs_g; ++m)
               v += phi(j, m) * coordinate_dofs(m, k);
-            set_coords(dofs[j], k, v);
+            coords[dofs[j] * s_dof + k * s_k] = v;
           }
           done[dofs[j]] = 1;
         }
