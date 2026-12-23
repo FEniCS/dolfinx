@@ -118,9 +118,8 @@ void assemble_cells_vector(
                  and std::ranges::size(cells0) == num_cells;
   }
 
-  // The kernel accumulates into be_b. It is zeroed here and then as it
-  // is scattered: a fill of run-time length per cell compiles to a
-  // memset call, which costs more than a low-order kernel.
+  // Zero once, then during the scatter: a per-cell fill of run-time
+  // length is a memset call, costly next to a low-order kernel.
   std::ranges::fill(be_b, T(0));
 
   // Iterate over active cells
@@ -256,9 +255,10 @@ void assemble_entities_vector(
         = dmap_ptr + static_cast<std::ptrdiff_t>(cell0) * num_dofs;
     for (std::size_t i = 0; i < num_dofs; ++i)
     {
+      const std::int32_t dof = bs * dofs[i];
       for (int k = 0; k < bs; ++k)
       {
-        b[bs * dofs[i] + k] += be_b[bs * i + k];
+        b[dof + k] += be_b[bs * i + k];
         be_b[bs * i + k] = T(0);
       }
     }
@@ -355,7 +355,9 @@ void assemble_interior_facets_vector(
     std::span dmap1 = cells0[1] >= 0 ? std::span(&dmap(cells0[1], 0), dmap_size)
                                      : std::span<const std::int32_t>();
 
-    // Tabulate element vector
+    // Tabulate element vector. Zeroed per facet, not during the scatter
+    // (see assemble_cells_vector): a side absent from the test function
+    // domain is not scattered.
     std::ranges::fill(be_b, T(0));
     std::array perm = perms.empty()
                           ? std::array<std::uint8_t, 2>{0, 0}
