@@ -270,9 +270,6 @@ public:
     const int index_map_bs = _dofmaps.front()->index_map_bs();
     const int dofmap_bs = _dofmaps.front()->bs();
 
-    const int element_block_size = _elements.front()->block_size();
-    const std::size_t scalar_dofs
-        = _elements.front()->space_dimension() / element_block_size;
     const std::int32_t num_dofs
         = index_map_bs * (index_map->size_local() + index_map->num_ghosts())
           / dofmap_bs;
@@ -284,24 +281,33 @@ public:
     const std::size_t shape_c1 = transpose ? num_dofs : 3;
     std::vector<geometry_type> coords(shape_c0 * shape_c1, 0);
 
+    auto set_coords = [&coords, transpose, num_dofs](
+                          std::int32_t dof, std::size_t k, geometry_type v)
+    {
+      if (transpose)
+        coords[k * num_dofs + dof] = v;
+      else
+        coords[dof * 3 + k] = v;
+    };
+
     // Marks dofs whose coordinates have been computed
     std::vector<std::int8_t> done(num_dofs, 0);
     using mdspan2_t = md::mdspan<geometry_type, md::dextents<std::size_t, 2>>;
     using cmdspan4_t
         = md::mdspan<const geometry_type, md::dextents<std::size_t, 4>>;
     std::span<const geometry_type> x_g = _mesh->geometry().x();
-    std::vector<geometry_type> x_b(scalar_dofs * gdim);
-    mdspan2_t x(x_b.data(), scalar_dofs, gdim);
-
     for (std::size_t i = 0; i < num_cell_types; ++i)
     {
-      // Get the dof coordinates on the reference element
-      if (!_elements[i]->interpolation_ident())
+      // Point-evaluation dofs that are not permuted between cells
+      if (!_elements[i]->interpolation_ident()
+          or _elements[i]->needs_dof_transformations())
       {
         throw std::runtime_error(
             "Cannot evaluate dof coordinates - this element "
             "does not have pointwise evaluation.");
       }
+
+      // Get the dof coordinates on the reference element
       const auto [X, Xshape] = _elements[i]->interpolation_points();
 
       // Get coordinate map
@@ -318,13 +324,6 @@ public:
       assert(map);
       const int num_cells = map->size_local() + map->num_ghosts();
 
-      std::span<const std::uint32_t> cell_info;
-      if (_elements[i]->needs_dof_transformations())
-      {
-        _mesh->topology_mutable()->create_cell_permutations();
-        cell_info = std::span(_mesh->topology()->get_cell_permutation_info());
-      }
-
       const std::array<std::size_t, 4> phi_shape
           = cmap.tabulate_shape(0, Xshape[0]);
       std::vector<geometry_type> phi_b(std::reduce(
@@ -334,73 +333,35 @@ public:
       auto phi
           = md::submdspan(phi_full, 0, md::full_extent, md::full_extent, 0);
 
-      // TODO: Check transform
-      //
-      // Basis function reference-to-conforming transformation function.
-      // This function is only reachable for elements with
-      // interpolation_ident() (point evaluation, e.g. Lagrange), which
-      // never need a DOF transformation, so this is always a no-op
-      // (nullptr) closure.
-      auto apply_dof_transformation
-          = _elements[i]->template dof_transformation_fn<geometry_type>(
-              doftransform::standard);
-
-      auto set_coords = [&coords, transpose, num_dofs](
-                            std::int32_t dof, std::size_t k, geometry_type v)
-      {
-        if (transpose)
-          coords[k * num_dofs + dof] = v;
-        else
-          coords[dof * 3 + k] = v;
-      };
-
       for (int c = 0; c < num_cells; ++c)
       {
         // A dof is shared by several cells: compute its coordinates
-        // once, and skip cells whose dofs are all done
+        // once, gathering the cell geometry only if a dof needs it
         std::span<const std::int32_t> dofs = _dofmaps[i]->cell_dofs(c);
-        if (std::ranges::all_of(dofs, [&done](std::int32_t d)
-                                { return done[d] != 0; }))
+        bool have_geometry = false;
+        for (std::size_t j = 0; j < dofs.size(); ++j)
         {
-          continue;
-        }
+          if (done[dofs[j]])
+            continue;
 
-        // Extract cell geometry 'dofs'
-        auto x_dofs = md::submdspan(x_dofmap, c, md::full_extent);
-        for (std::size_t j = 0; j < x_dofs.size(); ++j)
-          for (std::size_t k = 0; k < gdim; ++k)
-            coordinate_dofs(j, k) = x_g[3 * x_dofs[j] + k];
-
-        if (apply_dof_transformation)
-        {
-          // Transformation mixes the cell's dofs: tabulate them all
-          cmap.push_forward(x, coordinate_dofs, phi);
-          apply_dof_transformation(
-              x_b, std::span(cell_info.data(), cell_info.size()), c,
-              x.extent(1));
-          for (std::size_t j = 0; j < dofs.size(); ++j)
+          if (!have_geometry)
           {
-            for (std::size_t k = 0; k < gdim; ++k)
-              set_coords(dofs[j], k, x(j, k));
-            done[dofs[j]] = 1;
+            auto x_dofs = md::submdspan(x_dofmap, c, md::full_extent);
+            for (std::size_t m = 0; m < x_dofs.size(); ++m)
+              for (std::size_t k = 0; k < gdim; ++k)
+                coordinate_dofs(m, k) = x_g[3 * x_dofs[m] + k];
+            have_geometry = true;
           }
-        }
-        else
-        {
+
           // x(j, :) = phi(j, :) * coordinate_dofs, as in push_forward
-          for (std::size_t j = 0; j < dofs.size(); ++j)
+          for (std::size_t k = 0; k < gdim; ++k)
           {
-            if (done[dofs[j]])
-              continue;
-            for (std::size_t k = 0; k < gdim; ++k)
-            {
-              geometry_type v = 0;
-              for (std::size_t m = 0; m < num_dofs_g; ++m)
-                v += phi(j, m) * coordinate_dofs(m, k);
-              set_coords(dofs[j], k, v);
-            }
-            done[dofs[j]] = 1;
+            geometry_type v = 0;
+            for (std::size_t m = 0; m < num_dofs_g; ++m)
+              v += phi(j, m) * coordinate_dofs(m, k);
+            set_coords(dofs[j], k, v);
           }
+          done[dofs[j]] = 1;
         }
       }
     }
