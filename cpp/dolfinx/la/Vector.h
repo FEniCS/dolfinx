@@ -633,8 +633,9 @@ T conj_mul(T a, T b)
 template <dolfinx::scalar T>
 T local_dot(std::span<const T> z, std::span<const T> y, std::size_t n)
 {
-  return std::transform_reduce(z.begin(), std::next(z.begin(), n), y.begin(),
-                               T(0), std::plus{}, conj_mul<T>);
+  std::span<const T> zn = z.first(n);
+  return std::transform_reduce(zn.begin(), zn.end(), y.begin(), T(0),
+                               std::plus{}, conj_mul<T>);
 }
 
 /// @private Set `y <- y - alpha x` for all entries of `y` and, in the
