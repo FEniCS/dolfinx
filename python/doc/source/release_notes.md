@@ -61,6 +61,20 @@ On Intel Macs, follow the [source installation
 instructions](https://github.com/FEniCS/dolfinx#from-source).
 See [#4757](https://github.com/FEniCS/dolfinx/issues/4757).
 
+### Matrix insertion callbacks
+
+C++ matrix insertion callbacks (`la::MatSet`) are called as
+`(rows, bs0, cols, bs1, values)`, with the data block sizes supplied by the
+caller (assemblers, discrete operators and `set_diagonal`). Three-argument
+callbacks are no longer supported. `MatrixCSR::mat_add_values()` and
+`MatrixCSR::mat_set_values()` no longer take block sizes, and neither does
+`la::petsc::Matrix::set_block_expand_fn`. `MatrixCSR::add` and
+`MatrixCSR::set` take their arguments in the same order as the callbacks.
+In Python, `MatrixCSR.add(x, rows, cols, bs)` is now
+`MatrixCSR.add(rows, bs0, cols, bs1, x)`, and likewise for `MatrixCSR.set`.
+Row and column data block sizes may differ.
+See [#4801](https://github.com/FEniCS/dolfinx/issues/4801).
+
 ### PETSc C-function bindings moved to `dolfinx.la.petsc`
 
 **Authors**: [Garth N. Wells](https://github.com/garth-wells)

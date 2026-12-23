@@ -53,7 +53,7 @@ bool has_bc(auto& dofs, auto& bc, auto bs)
 /// @tparam T Matrix/form scalar type.
 /// @tparam U Geometry type.
 /// @param mat_set Function that accumulates computed entries into a
-/// matrix.
+/// matrix (see la::MatSet).
 /// @param[in] geometry Mesh geometry dofmap and coordinates.
 /// @param[in] cells Cell indices to execute the kernel over. These are
 /// the indices into the geometry dofmap `geometry.dofmap`.
@@ -202,7 +202,7 @@ void assemble_cells_matrix(
       }
     }
 
-    mat_set(dofs0, dofs1, Ab);
+    mat_set(dofs0, bs0, dofs1, bs1, Ab);
   }
 }
 
@@ -235,7 +235,7 @@ void assemble_cells_matrix(
 /// @tparam T Matrix/form scalar type.
 /// @tparam U Geometry type.
 /// @param[in] mat_set Function that accumulates computed entries into a
-/// matrix.
+/// matrix (see la::MatSet).
 /// @param[in] geometry Mesh geometry dofmap and coordinates.
 /// @param[in] entities Integration entities (in the integration domain mesh) to
 /// execute the kernel over. These are pairs (cell, local entity index)
@@ -389,7 +389,7 @@ void assemble_entities_matrix(
       }
     }
 
-    mat_set(dofs0, dofs1, Ab);
+    mat_set(dofs0, bs0, dofs1, bs1, Ab);
   }
 }
 
@@ -414,7 +414,7 @@ void assemble_entities_matrix(
 /// @tparam T Matrix/form scalar type.
 /// @tparam U Geometry type.
 /// @param mat_set Function that accumulates computed entries into a
-/// matrix.
+/// matrix (see la::MatSet).
 /// @param[in] geometry Mesh geometry dofmap and coordinates.
 /// @param[in] facets Facet indices (in the integration domain mesh) to
 /// execute the kernel over.
@@ -544,7 +544,7 @@ void assemble_interior_facets_matrix(
       std::copy_n(row, cdofs.size() * bs1,
                   std::next(Ae_block.begin(), i * cdofs.size() * bs1));
     }
-    mat_set(rdofs, cdofs, Ae_block);
+    mat_set(rdofs, bs0, cdofs, bs1, Ae_block);
   };
 
   // P0/P1T do not change across facets in this call, so whether each is a
@@ -695,7 +695,7 @@ void assemble_interior_facets_matrix(
     // corresponding to existing (test, trial) cell pairs are present
     // in the sparsity pattern, so each must be inserted individually.
     if (cells0[0] >= 0 and cells0[1] >= 0 and cells1[0] >= 0 and cells1[1] >= 0)
-      mat_set(dmapjoint0, dmapjoint1, Ab);
+      mat_set(dmapjoint0, bs0, dmapjoint1, bs1, Ab);
     else
     {
       insert_block(dmap0_cell0, dmap1_cell0, 0, 0);
@@ -726,7 +726,7 @@ void assemble_interior_facets_matrix(
 /// @tparam T Scalar type.
 /// @tparam U Geometry type.
 /// @param[in] mat_set Function that accumulates computed entries into a
-/// matrix.
+/// matrix (see la::MatSet).
 /// @param[in] a Bilinear form to assemble.
 /// @param[in] x Mesh geometry (coordinates).
 /// @param[in] constants Constants that appear in `a`.

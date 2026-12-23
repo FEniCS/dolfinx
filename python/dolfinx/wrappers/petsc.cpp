@@ -235,11 +235,9 @@ void petsc_fem_module(nb::module_& m)
                                                   dof_markers[1].size());
         if (unrolled)
         {
-          auto set_fn = dolfinx::la::petsc::Matrix::set_block_expand_fn(
-              A, a.function_spaces()[0]->dofmap()->bs(),
-              a.function_spaces()[1]->dofmap()->bs(), ADD_VALUES);
           dolfinx::fem::assemble_matrix(
-              set_fn, a, std::span(constants.data(), constants.size()),
+              dolfinx::la::petsc::Matrix::set_block_expand_fn(A, ADD_VALUES), a,
+              std::span(constants.data(), constants.size()),
               dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
               _dof_marker1);
         }

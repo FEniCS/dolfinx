@@ -359,50 +359,53 @@ class MatrixCSR(Generic[Scalar]):
 
     def add(
         self,
-        x: npt.NDArray[Scalar],
         rows: npt.NDArray[np.int32],
+        bs0: int,
         cols: npt.NDArray[np.int32],
-        bs: int = 1,
+        bs1: int,
+        x: npt.NDArray[Scalar],
     ) -> None:
         """Add a block of values in the matrix.
 
         Args:
-            x: Row-major values, of size
-                ``rows.size * bs * cols.size * bs``.
             rows: Process-local row block indices, including ghost rows.
+            bs0: Data row block size.
             cols: Process-local column block indices.
-            bs: Data block size.
+            bs1: Data column block size.
+            x: Row-major values, of size
+                ``rows.size * bs0 * cols.size * bs1``.
 
         Raises:
-            ValueError: If ``bs`` is not positive or ``x`` has the wrong
-                size.
+            ValueError: If a block size is not positive or ``x`` has the
+                wrong size.
             IndexError: If an entry is not in the sparsity pattern or,
                 in debug builds only, a row block is outside the local
                 matrix or a column index is negative.
 
         Note:
             Release builds do not check ``rows`` and ``cols`` bounds;
-            out-of-range indices are undefined behavior. If ``bs > 1``
-            and the matrix block size is 1 (including
-            ``BlockMode.expanded``), Release builds check only the
-            first column of each data block against the sparsity
-            pattern. Inserting a block that is only partly in the
-            pattern is then undefined behavior.
+            out-of-range indices are undefined behavior. If a data
+            block size is greater than 1 and the matrix block size is 1
+            (including ``BlockMode.expanded``), Release builds check
+            only the first column of each data block against the
+            sparsity pattern. Inserting a block that is only partly in
+            the pattern is then undefined behavior.
         """
-        self._cpp_object.add(x, rows, cols, bs)  # type: ignore[arg-type]
+        self._cpp_object.add(rows, bs0, cols, bs1, x)  # type: ignore[arg-type]
 
     def set(
         self,
-        x: npt.NDArray[Scalar],
         rows: npt.NDArray[np.int32],
+        bs0: int,
         cols: npt.NDArray[np.int32],
-        bs: int = 1,
+        bs1: int,
+        x: npt.NDArray[Scalar],
     ) -> None:
         """Set a block of values in the matrix.
 
         Arguments, exceptions and notes are as for :meth:`add`.
         """
-        self._cpp_object.set(x, rows, cols, bs)  # type: ignore[arg-type]
+        self._cpp_object.set(rows, bs0, cols, bs1, x)  # type: ignore[arg-type]
 
     def set_value(self, x: Scalar) -> None:
         """Set all non-zero entries to a value.

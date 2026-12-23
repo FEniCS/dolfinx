@@ -14,6 +14,7 @@
 #include <ranges>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 
 namespace dolfinx::la
 {
@@ -26,12 +27,34 @@ enum class Norm : std::int8_t
   frobenius
 };
 
-/// @brief Matrix accumulate/set concept for functions that can be used
-/// in assemblers to accumulate or set values in a matrix.
+namespace impl
+{
+/// @cond
+template <typename T>
+inline constexpr bool is_int_constant = false;
+template <int N>
+inline constexpr bool is_int_constant<std::integral_constant<int, N>> = true;
+/// @endcond
+} // namespace impl
+
+/// @brief Block size given as an `int` or a
+/// `std::integral_constant<int, N>`.
+template <typename T>
+concept BlockSize = std::same_as<std::remove_cvref_t<T>, int>
+                    or impl::is_int_constant<std::remove_cvref_t<T>>;
+
+/// @brief Matrix insertion callback.
+///
+/// Called as `(rows, bs0, cols, bs1, x)`: process-local row block
+/// indices, the row data block size, process-local column block
+/// indices, the column data block size, and a row-major array of values
+/// of shape `(rows.size() * bs0, cols.size() * bs1)`. Block sizes
+/// satisfy BlockSize.
 template <class U, class T>
 concept MatSet
-    = std::invocable<U, std::span<const std::int32_t>,
-                     std::span<const std::int32_t>, std::span<const T>>;
+    = std::invocable<U, std::span<const std::int32_t>, int,
+                     std::span<const std::int32_t>, int, std::span<const T>>;
+
 /// @brief Set a value on the diagonal of a matrix for specified rows.
 ///
 /// This function is typically called after assembly. The assembly
@@ -51,11 +74,12 @@ template <dolfinx::scalar T>
 void set_diagonal(MatSet<T> auto&& set_fn,
                   const common::LocalIndexRange auto& rows, T diagonal = T(1))
 {
+  using One = std::integral_constant<int, 1>;
   std::span<const T, 1> diag_span(&diagonal, 1);
   for (std::size_t i = 0; i < std::ranges::size(rows); ++i)
   {
     std::span<const std::int32_t, 1> row(std::ranges::data(rows) + i, 1);
-    set_fn(row, row, diag_span);
+    set_fn(row, One{}, row, One{}, diag_span);
   }
 }
 
