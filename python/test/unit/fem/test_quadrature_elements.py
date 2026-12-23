@@ -207,8 +207,8 @@ def test_quadrature_assembly(degree) -> None:
     b_ref.scatter_forward()
 
     # Both forms use the same quadrature rule, so the vectors differ only
-    # by round-off. Set the tolerance from the scalar type: the
+    # by round-off. Set the tolerance from the real type: the
     # assert_allclose default (1e-7) is below the float32 epsilon.
     np.testing.assert_allclose(
-        b.array, b_ref.array, rtol=float(100 * np.finfo(dolfinx.default_scalar_type).eps)
+        b.array, b_ref.array, rtol=float(100 * np.finfo(dolfinx.default_real_type).eps)
     )

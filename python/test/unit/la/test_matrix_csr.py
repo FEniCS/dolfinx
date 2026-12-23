@@ -33,15 +33,20 @@ def create_test_sparsity(n, bs):
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64, np.complex64, np.complex128])
 def test_add(dtype) -> None:
+    rows = np.array([2, 3], dtype=np.int32)
+    cols = np.array([4, 5], dtype=np.int32)
+    block_rows = np.array([1], dtype=np.int32)
+    block_cols = np.array([2], dtype=np.int32)
+
     # Regular CSR Matrix 6x6 with bs=1
     sp = create_test_sparsity(6, 1)
     mat1 = matrix_csr(sp, dtype=dtype)
 
     # Insert a block using plain indices
-    mat1.add(np.array([1.0, 2.0, 3.0, 4.0], dtype=dtype), np.array([2, 3]), np.array([4, 5]), 1)
+    mat1.add(np.array([1.0, 2.0, 3.0, 4.0], dtype=dtype), rows, cols, 1)
 
     # Insert to same block using bs=2 data
-    mat1.add(np.array([10.0, 20.0, 30.0, 40.0], dtype=dtype), np.array([1]), np.array([2]), 2)
+    mat1.add(np.array([10.0, 20.0, 30.0, 40.0], dtype=dtype), block_rows, block_cols, 2)
 
     A1 = mat1.to_dense()
 
@@ -50,10 +55,10 @@ def test_add(dtype) -> None:
     mat2 = matrix_csr(sp, dtype=dtype)
 
     # Insert a block using bs=1 data
-    mat2.add(np.array([10.0, 20.0, 30.0, 40.0], dtype=dtype), np.array([2, 3]), np.array([4, 5]), 1)
+    mat2.add(np.array([10.0, 20.0, 30.0, 40.0], dtype=dtype), rows, cols, 1)
 
     # Insert a block using bs=2 data
-    mat2.add(np.array([1.0, 2.0, 3.0, 4.0], dtype=dtype), np.array([1]), np.array([2]), 2)
+    mat2.add(np.array([1.0, 2.0, 3.0, 4.0], dtype=dtype), block_rows, block_cols, 2)
 
     A2 = mat2.to_dense()
 
@@ -63,10 +68,10 @@ def test_add(dtype) -> None:
     mat3 = matrix_csr(sp, BlockMode.expanded, dtype=dtype)
 
     # Insert a block using bs=1 data
-    mat3.add(np.array([10.0, 2.0, 30.0, 4.0]), np.array([2, 3]), np.array([4, 5]), 1)
+    mat3.add(np.array([10.0, 2.0, 30.0, 4.0]), rows, cols, 1)
 
     # Insert a block using bs=2 data
-    mat3.add(np.array([1.0, 20.0, 3.0, 40.0]), np.array([1]), np.array([2]), 2)
+    mat3.add(np.array([1.0, 20.0, 3.0, 40.0]), block_rows, block_cols, 2)
 
     A3 = mat3.to_dense()
     assert np.allclose(A1, A3)
@@ -78,17 +83,22 @@ def test_add(dtype) -> None:
 @pytest.mark.parametrize("dtype", [np.float32, np.float64, np.complex64, np.complex128])
 def test_set(dtype) -> None:
     mpi_size = MPI.COMM_WORLD.size
+    rows = np.array([2, 3], dtype=np.int32)
+    cols = np.array([4, 5], dtype=np.int32)
+    block_rows = np.array([1], dtype=np.int32)
+    block_cols = np.array([2], dtype=np.int32)
+
     # Regular CSR Matrix 6x6 with bs=1
     sp = create_test_sparsity(6, 1)
     mat1 = matrix_csr(sp, dtype=dtype)
 
     # Set a block with bs=1
-    mat1.set(np.array([2.0, 3.0, 4.0, 5.0], dtype=dtype), np.array([2, 3]), np.array([4, 5]), 1)
+    mat1.set(np.array([2.0, 3.0, 4.0, 5.0], dtype=dtype), rows, cols, 1)
     n1 = mat1.squared_norm()
     assert n1 == 54.0 * mpi_size  # /NOSONAR
 
     # Set same block with bs=2
-    mat1.set(np.array([2.0, 3.0, 4.0, 5.0], dtype=dtype), np.array([1]), np.array([2]), 2)
+    mat1.set(np.array([2.0, 3.0, 4.0, 5.0], dtype=dtype), block_rows, block_cols, 2)
     n2 = mat1.squared_norm()
     assert n1 == n2
 
@@ -101,7 +111,12 @@ def test_set_blocked(dtype) -> None:
     mat1 = matrix_csr(sp, dtype=dtype)
 
     # Set a block with bs=1
-    mat1.set(np.array([2.0, 3.0, 4.0, 5.0], dtype=dtype), np.array([2, 3]), np.array([4, 5]), 1)
+    mat1.set(
+        np.array([2.0, 3.0, 4.0, 5.0], dtype=dtype),
+        np.array([2, 3], dtype=np.int32),
+        np.array([4, 5], dtype=np.int32),
+        1,
+    )
     n1 = mat1.squared_norm()
     assert n1 == 54.0 * mpi_size  # /NOSONAR
 
@@ -402,22 +417,29 @@ def test_insert_negative_column(op) -> None:
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64, np.complex64, np.complex128])
 def test_bad_entry(dtype) -> None:
+    index = np.array([0], dtype=np.int32)
+
     sp = create_test_sparsity(6, 1)
     mat1 = matrix_csr(sp, dtype=dtype)
 
     # Set block in bs=1 matrix (tests insert_blocked_csr)
     with pytest.raises(IndexError):
-        mat1.set(np.array([1.0, 2.0, 3.0, 4.0], dtype=dtype), np.array([0]), np.array([0]), 2)
+        mat1.set(np.array([1.0, 2.0, 3.0, 4.0], dtype=dtype), index, index, 2)
 
     # Set an single entry in bs=1 matrix (tests insert_csr)
     with pytest.raises(IndexError):
-        mat1.add(np.array([1.0], dtype=dtype), np.array([0]), np.array([0]), 1)
+        mat1.add(np.array([1.0], dtype=dtype), index, index, 1)
 
     sp = create_test_sparsity(3, 2)
     mat2 = matrix_csr(sp, BlockMode.compact, dtype=dtype)
     # Add unblocked data to a bs=2 matrix (tests insert_mismatched_csr)
     with pytest.raises(IndexError):
-        mat2.add(np.array([2.0, 3.0, 4.0, 5.0], dtype=dtype), np.array([0, 1]), np.array([0, 1]), 1)
+        mat2.add(
+            np.array([2.0, 3.0, 4.0, 5.0], dtype=dtype),
+            np.array([0, 1], dtype=np.int32),
+            np.array([0, 1], dtype=np.int32),
+            1,
+        )
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64, np.complex64, np.complex128])
@@ -438,7 +460,12 @@ def test_eliminate_zeros_tolerance(dtype) -> None:
     # values straddling a tolerance of 1.0: an exact zero, a value below
     # tol, a value exactly at the tol boundary, and a value clearly above.
     below, boundary, above = dtype(0.5), dtype(1.0), dtype(2.0)
-    mat.add(np.array([0.0, below, boundary, above], dtype=dtype), np.array([1]), np.array([2]), 2)
+    mat.add(
+        np.array([0.0, below, boundary, above], dtype=dtype),
+        np.array([1], dtype=np.int32),
+        np.array([2], dtype=np.int32),
+        2,
+    )
 
     A_before = mat.to_dense()
     nnz_before = int(mat.indptr[-1])
@@ -483,7 +510,12 @@ def test_eliminate_zeros_default_tolerance(dtype) -> None:
     col0 = mat.index_map(1).local_range[0]
 
     tiny = dtype(1e-6)
-    mat.add(np.array([0.0, tiny, 10.0, 40.0], dtype=dtype), np.array([1]), np.array([2]), 2)
+    mat.add(
+        np.array([0.0, tiny, 10.0, 40.0], dtype=dtype),
+        np.array([1], dtype=np.int32),
+        np.array([2], dtype=np.int32),
+        2,
+    )
 
     assert int(mat.indptr[-1]) == 4
 
@@ -505,7 +537,12 @@ def test_eliminate_zeros_no_change_when_nothing_within_tolerance(dtype) -> None:
     """
     sp = create_test_sparsity(6, 1)
     mat = matrix_csr(sp, dtype=dtype)
-    mat.add(np.array([10.0, 20.0, 30.0, 40.0], dtype=dtype), np.array([1]), np.array([2]), 2)
+    mat.add(
+        np.array([10.0, 20.0, 30.0, 40.0], dtype=dtype),
+        np.array([1], dtype=np.int32),
+        np.array([2], dtype=np.int32),
+        2,
+    )
 
     nnz_before = int(mat.indptr[-1])
     A_before = mat.to_dense()
@@ -527,7 +564,12 @@ def test_eliminate_zeros_blocked_partial(dtype) -> None:
     # Single bs=2 block at block-row 1, block-col 2 -> rows (2, 3), cols (4, 5).
     # Not all entries are within tolerance, so the whole block must survive
     # unchanged.
-    mat.add(np.array([0.0, 0.5, 1.0, 5.0], dtype=dtype), np.array([1]), np.array([2]), 2)
+    mat.add(
+        np.array([0.0, 0.5, 1.0, 5.0], dtype=dtype),
+        np.array([1], dtype=np.int32),
+        np.array([2], dtype=np.int32),
+        2,
+    )
     A_before = mat.to_dense()
 
     mat.eliminate_zeros(dtype(1.0))
@@ -551,10 +593,20 @@ def test_eliminate_zeros_blocked_whole_block(dtype) -> None:
     # Block at block-row 0, block-col 1 -> rows (0, 1), cols (2, 3).
     # Every entry is within tolerance, so the whole block should be
     # dropped from storage.
-    mat.add(np.array([0.1, 0.2, 0.3, 0.4], dtype=dtype), np.array([0]), np.array([1]), 2)
+    mat.add(
+        np.array([0.1, 0.2, 0.3, 0.4], dtype=dtype),
+        np.array([0], dtype=np.int32),
+        np.array([1], dtype=np.int32),
+        2,
+    )
     # Block at block-row 2, block-col 3 -> rows (4, 5), cols (6, 7). One
     # entry exceeds tolerance, so the whole block must be kept unchanged.
-    mat.add(np.array([0.1, 0.2, 0.3, 5.0], dtype=dtype), np.array([2]), np.array([3]), 2)
+    mat.add(
+        np.array([0.1, 0.2, 0.3, 5.0], dtype=dtype),
+        np.array([2], dtype=np.int32),
+        np.array([3], dtype=np.int32),
+        2,
+    )
 
     A_before = mat.to_dense()
     assert int(mat.indptr[-1]) == 2  # two blocks in storage
@@ -570,6 +622,9 @@ def test_eliminate_zeros_blocked_whole_block(dtype) -> None:
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64, np.complex64, np.complex128])
 def test_eliminate_zeros_finalizes(dtype) -> None:
+    rows = np.array([1], dtype=np.int32)
+    cols = np.array([2], dtype=np.int32)
+
     """eliminate_zeros() can shrink the sparsity, which invalidates the
     precomputed ghost-row communication pattern. Once called, further
     modification of the matrix must be rejected rather than silently
@@ -577,15 +632,15 @@ def test_eliminate_zeros_finalizes(dtype) -> None:
     """
     sp = create_test_sparsity(6, 1)
     mat = matrix_csr(sp, dtype=dtype)
-    mat.add(np.array([10.0, 20.0, 30.0, 40.0], dtype=dtype), np.array([1]), np.array([2]), 2)
+    mat.add(np.array([10.0, 20.0, 30.0, 40.0], dtype=dtype), rows, cols, 2)
 
     mat.eliminate_zeros(dtype(1.0))
 
     with pytest.raises(RuntimeError):
-        mat.add(np.array([1.0, 2.0, 3.0, 4.0], dtype=dtype), np.array([1]), np.array([2]), 2)
+        mat.add(np.array([1.0, 2.0, 3.0, 4.0], dtype=dtype), rows, cols, 2)
 
     with pytest.raises(RuntimeError):
-        mat.set(np.array([1.0, 2.0, 3.0, 4.0], dtype=dtype), np.array([1]), np.array([2]), 2)
+        mat.set(np.array([1.0, 2.0, 3.0, 4.0], dtype=dtype), rows, cols, 2)
 
     with pytest.raises(RuntimeError):
         mat.scatter_reverse()

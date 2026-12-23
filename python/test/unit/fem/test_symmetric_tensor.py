@@ -63,7 +63,7 @@ def test_interpolation_nonsymmetric_data(n) -> None:
     V = space(True)
     cells = np.arange(mesh.topology.index_map(2).size_local, dtype=np.int32)
     points = dolfinx.mesh.compute_midpoints(mesh, 2, cells)
-    atol = 10 * np.finfo(dolfinx.default_scalar_type).resolution
+    atol = 10 * np.finfo(dolfinx.default_real_type).resolution
 
     # Callable source
     f = dolfinx.fem.Function(V)
@@ -191,7 +191,7 @@ def test_interpolation() -> None:
     symm_f.interpolate(lambda x: tensor(x))
 
     l2_error = dolfinx.fem.assemble_scalar(dolfinx.fem.form((f - symm_f) ** 2 * ufl.dx))
-    atol = 10 * np.finfo(dolfinx.default_scalar_type).resolution
+    atol = 10 * np.finfo(dolfinx.default_real_type).resolution
     assert np.isclose(l2_error, 0.0, atol=atol)
 
     # Only the stored components: the lower triangle, row by row
@@ -352,5 +352,5 @@ def test_eval():
     f = dolfinx.fem.Function(space)
     f.interpolate(lambda x: tensor(x))
     value = f.eval([[0, 0, 0]], [0])
-    atol = 10 * np.finfo(dolfinx.default_scalar_type).resolution
+    atol = 10 * np.finfo(dolfinx.default_real_type).resolution
     assert np.allclose(value, mat, atol=atol)
