@@ -9,6 +9,7 @@
 #include "CoordinateElement.h"
 #include "DofMap.h"
 #include "FiniteElement.h"
+#include <algorithm>
 #include <boost/uuid/uuid.hpp>
 #include <boost/uuid/uuid_generators.hpp>
 #include <concepts>
@@ -21,6 +22,7 @@
 #include <dolfinx/mesh/Topology.h>
 #include <map>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
@@ -281,6 +283,9 @@ public:
     const std::size_t shape_c0 = transpose ? 3 : num_dofs;
     const std::size_t shape_c1 = transpose ? num_dofs : 3;
     std::vector<geometry_type> coords(shape_c0 * shape_c1, 0);
+
+    // Marks dofs whose coordinates have been computed
+    std::vector<std::int8_t> done(num_dofs, 0);
     using mdspan2_t = md::mdspan<geometry_type, md::dextents<std::size_t, 2>>;
     using cmdspan4_t
         = md::mdspan<const geometry_type, md::dextents<std::size_t, 4>>;
@@ -340,38 +345,62 @@ public:
           = _elements[i]->template dof_transformation_fn<geometry_type>(
               doftransform::standard);
 
+      auto set_coords = [&coords, transpose, num_dofs](
+                            std::int32_t dof, std::size_t k, geometry_type v)
+      {
+        if (transpose)
+          coords[k * num_dofs + dof] = v;
+        else
+          coords[dof * 3 + k] = v;
+      };
+
       for (int c = 0; c < num_cells; ++c)
       {
+        // A dof is shared by several cells: compute its coordinates
+        // once, and skip cells whose dofs are all done
+        std::span<const std::int32_t> dofs = _dofmaps[i]->cell_dofs(c);
+        if (std::ranges::all_of(dofs, [&done](std::int32_t d)
+                                { return done[d] != 0; }))
+        {
+          continue;
+        }
+
         // Extract cell geometry 'dofs'
         auto x_dofs = md::submdspan(x_dofmap, c, md::full_extent);
         for (std::size_t j = 0; j < x_dofs.size(); ++j)
           for (std::size_t k = 0; k < gdim; ++k)
             coordinate_dofs(j, k) = x_g[3 * x_dofs[j] + k];
 
-        // Tabulate dof coordinates on cell
-        cmap.push_forward(x, coordinate_dofs, phi);
         if (apply_dof_transformation)
         {
+          // Transformation mixes the cell's dofs: tabulate them all
+          cmap.push_forward(x, coordinate_dofs, phi);
           apply_dof_transformation(
               x_b, std::span(cell_info.data(), cell_info.size()), c,
               x.extent(1));
-        }
-
-        // Get cell dofmap
-        auto dofs = _dofmaps[i]->cell_dofs(c);
-
-        // Copy dof coordinates into vector
-        if (!transpose)
-        {
           for (std::size_t j = 0; j < dofs.size(); ++j)
+          {
             for (std::size_t k = 0; k < gdim; ++k)
-              coords[dofs[j] * 3 + k] = x(j, k);
+              set_coords(dofs[j], k, x(j, k));
+            done[dofs[j]] = 1;
+          }
         }
         else
         {
+          // x(j, :) = phi(j, :) * coordinate_dofs, as in push_forward
           for (std::size_t j = 0; j < dofs.size(); ++j)
+          {
+            if (done[dofs[j]])
+              continue;
             for (std::size_t k = 0; k < gdim; ++k)
-              coords[k * num_dofs + dofs[j]] = x(j, k);
+            {
+              geometry_type v = 0;
+              for (std::size_t m = 0; m < num_dofs_g; ++m)
+                v += phi(j, m) * coordinate_dofs(m, k);
+              set_coords(dofs[j], k, v);
+            }
+            done[dofs[j]] = 1;
+          }
         }
       }
     }

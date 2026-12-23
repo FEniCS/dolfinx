@@ -120,3 +120,19 @@ def test_nullspace_check(gdim, degree, dtype) -> None:
     eps = np.sqrt(np.finfo(dtype).eps)
     for x in nullspace:
         assert np.isclose(np.linalg.norm(As * nullspace[0].array), 0, atol=eps)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64, np.complex64, np.complex128])
+def test_orthonormalize_random(dtype) -> None:
+    """Test orthonormalisation of random vectors, with complex entries for complex types."""
+    mesh = create_unit_square(MPI.COMM_WORLD, 9, 7)
+    imap = functionspace(mesh, ("Lagrange", 2)).dofmap.index_map
+    rng = np.random.default_rng(MPI.COMM_WORLD.rank)
+    basis = [la.vector(imap, 1, dtype=dtype) for _ in range(5)]
+    for b in basis:
+        b.array[:] = rng.random(b.array.size)
+        if np.issubdtype(dtype, np.complexfloating):
+            b.array[:] += 1j * rng.random(b.array.size)
+    la.orthonormalize(basis)
+    # is_orthonormal compares squared errors, so machine epsilon is loose
+    assert la.is_orthonormal(basis, eps=np.finfo(dtype).eps)

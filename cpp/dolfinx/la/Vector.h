@@ -8,6 +8,7 @@
 
 #include "utils.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <complex>
 #include <dolfinx/common/IndexMap.h>
@@ -609,7 +610,75 @@ auto norm(const V& x, Norm type = Norm::l2)
   }
 }
 
+namespace impl
+{
+/// Independent partial sums per local reduction, so that the compiler
+/// can vectorise it without reassociating floating-point additions.
+constexpr std::size_t num_lanes = 8;
+
+/// @private `conj(a) * b`, or `a * b` for real types.
+template <dolfinx::scalar T>
+T conj_mul(T a, T b)
+{
+  if constexpr (std::is_same_v<T, std::complex<scalar_value_t<T>>>)
+    return std::conj(a) * b;
+  else
+    return a * b;
+}
+
+/// @private Local part of `z^{H} y` over the first `n` entries.
+template <dolfinx::scalar T>
+T local_dot(std::span<const T> z, std::span<const T> y, std::size_t n)
+{
+  std::array<T, num_lanes> acc{};
+  std::size_t k = 0;
+  for (; k + num_lanes <= n; k += num_lanes)
+    for (std::size_t l = 0; l < num_lanes; ++l)
+      acc[l] += conj_mul(z[k + l], y[k + l]);
+  T sum = std::accumulate(acc.begin(), acc.end(), T(0));
+  for (; k < n; ++k)
+    sum += conj_mul(z[k], y[k]);
+  return sum;
+}
+
+/// @private Set `y <- y - alpha x` for all entries of `y` and, in the
+/// same pass, return the local part of `z^{H} y` (`y^{H} y` if
+/// `Norm`) over the first `n` entries, using the updated `y`.
+template <bool Norm, dolfinx::scalar T>
+T axpy_dot(T alpha, std::span<const T> x, std::span<T> y, std::span<const T> z,
+           std::size_t n)
+{
+  std::array<T, num_lanes> acc{};
+  std::size_t k = 0;
+  for (; k + num_lanes <= n; k += num_lanes)
+  {
+    for (std::size_t l = 0; l < num_lanes; ++l)
+    {
+      const T yk = y[k + l] - alpha * x[k + l];
+      y[k + l] = yk;
+      acc[l] += conj_mul(Norm ? yk : z[k + l], yk);
+    }
+  }
+  T sum = std::accumulate(acc.begin(), acc.end(), T(0));
+  for (; k < n; ++k)
+  {
+    const T yk = y[k] - alpha * x[k];
+    y[k] = yk;
+    sum += conj_mul(Norm ? yk : z[k], yk);
+  }
+  for (; k < y.size(); ++k)
+    y[k] -= alpha * x[k];
+  return sum;
+}
+} // namespace impl
+
 /// @brief Orthonormalize a set of vectors.
+///
+/// Uses modified Gram-Schmidt. Each projection is fused with the
+/// inner product needed by the next one (or with the norm, after the
+/// last), so that every step makes a single pass over the vector data.
+///
+/// @note Collective MPI operation.
 ///
 /// @tparam V dolfinx::la::Vector
 /// @param[in,out] basis The set of vectors to orthonormalise. The
@@ -620,33 +689,60 @@ void orthonormalize(std::vector<std::reference_wrapper<V>> basis)
 {
   using T = typename V::value_type;
   using U = typename dolfinx::scalar_value_t<T>;
+  if (basis.empty())
+    return;
 
-  // Loop over each vector in basis
+  const V& b0 = basis.front().get();
+  const std::size_t size = b0.array().size();
+  const std::size_t n = b0.bs() * b0.index_map()->size_local();
+  for (const V& b : basis)
+  {
+    if (b.array().size() != size
+        or static_cast<std::size_t>(b.bs() * b.index_map()->size_local()) != n)
+    {
+      throw std::invalid_argument(
+          "Vectors to orthonormalize have different layouts.");
+    }
+  }
+
+  MPI_Comm comm = b0.index_map()->comm();
+  auto allreduce = [comm](T local) -> T
+  {
+    T global;
+    MPI_Allreduce(&local, &global, 1, dolfinx::MPI::mpi_t<T>, MPI_SUM, comm);
+    return global;
+  };
+
   for (std::size_t i = 0; i < basis.size(); ++i)
   {
-    // Orthogonalize vector i with respect to previously orthonormalized
-    // vectors
-    V& bi = basis[i].get();
+    // Orthogonalise b_i against the orthonormal b_0, ..., b_{i-1}:
+    // b_i <- b_i - (b_j^H b_i) b_j for j = 0, ..., i - 1, in order. r
+    // holds the next coefficient, then (after the last step) |b_i|^2.
+    std::span<T> bi = basis[i].get().array();
+    std::span<const T> z = i == 0 ? std::span<const T>(bi) : b0.array();
+    T r = allreduce(impl::local_dot<T>(z, bi, n));
     for (std::size_t j = 0; j < i; ++j)
     {
-      const V& bj = basis[j].get();
-
-      // basis_i <- basis_i - dot_ij  basis_j
-      auto dot_ij = inner_product(bi, bj);
-      std::ranges::transform(bj.array(), bi.array(), bi.array().begin(),
-                             [dot_ij](auto xj, auto xi)
-                             { return xi - dot_ij * xj; });
+      std::span<const T> bj = basis[j].get().array();
+      if (j + 1 < i)
+      {
+        std::span<const T> bnext = basis[j + 1].get().array();
+        r = allreduce(impl::axpy_dot<false>(r, bj, bi, bnext, n));
+      }
+      else
+        r = allreduce(impl::axpy_dot<true>(r, bj, bi, bj, n));
     }
 
-    // Normalise basis function
-    auto norm = la::norm(bi, la::Norm::l2);
+    // Normalise b_i
+    const U norm = std::sqrt(std::real(r));
     if (norm * norm < std::numeric_limits<U>::epsilon())
     {
       throw std::runtime_error(
           "Linear dependency detected. Cannot orthogonalize.");
     }
-    std::ranges::transform(bi.array(), bi.array().begin(),
-                           [norm](auto x) { return x / norm; });
+    const U scale = U(1) / norm;
+    std::ranges::transform(bi, bi.begin(),
+                           [scale](T x) -> T { return x * scale; });
   }
 }
 
