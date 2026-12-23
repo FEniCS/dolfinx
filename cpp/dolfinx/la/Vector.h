@@ -522,14 +522,34 @@ private:
 
 namespace impl
 {
+// Complex products below are written out: std::complex multiplication
+// calls a runtime routine for C99 inf/NaN recovery, which prevents
+// vectorisation.
+
 /// @private `conj(a) * b`, or `a * b` for real types.
 template <dolfinx::scalar T>
 T conj_mul(T a, T b)
 {
   if constexpr (std::is_same_v<T, std::complex<scalar_value_t<T>>>)
-    return std::conj(a) * b;
+  {
+    return T(a.real() * b.real() + a.imag() * b.imag(),
+             a.real() * b.imag() - a.imag() * b.real());
+  }
   else
     return a * b;
+}
+
+/// @private `y - a * x`, as one expression so that it can be fused.
+template <dolfinx::scalar T>
+T sub_mul(T y, T a, T x)
+{
+  if constexpr (std::is_same_v<T, std::complex<scalar_value_t<T>>>)
+  {
+    return T(y.real() - a.real() * x.real() + a.imag() * x.imag(),
+             y.imag() - a.real() * x.imag() - a.imag() * x.real());
+  }
+  else
+    return y - a * x;
 }
 
 /// @private Set `y <- y - alpha x` for all entries of `y` and, in the
@@ -542,7 +562,7 @@ T axpy_dot(T alpha, std::span<const T> x, std::span<T> y, std::span<const T> z,
 {
   auto step = [alpha, x, y, z](std::size_t k) -> T
   {
-    const T yk = y[k] - alpha * x[k];
+    const T yk = sub_mul(y[k], alpha, x[k]);
     y[k] = yk;
     if constexpr (Norm)
       return conj_mul(yk, yk);
@@ -562,7 +582,7 @@ T axpy_dot(T alpha, std::span<const T> x, std::span<T> y, std::span<const T> z,
   for (; k < n; ++k)
     sum += step(k);
   for (; k < y.size(); ++k)
-    y[k] -= alpha * x[k];
+    y[k] = sub_mul(y[k], alpha, x[k]);
   return sum;
 }
 } // namespace impl
