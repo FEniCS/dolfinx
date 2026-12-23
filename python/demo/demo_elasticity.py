@@ -75,26 +75,27 @@ def build_nullspace(V: FunctionSpace):
     length0 = V.dofmap.index_map.size_local
     basis = [la.vector(V.dofmap.index_map, bs=bs, dtype=dtype) for i in range(6)]
 
-    # View each vector as a (num_nodes, 3) array: the dofs of a node are
-    # contiguous, so b[k][:, i] is component i of mode k at every node
-    b = [v.array.reshape(-1, bs) for v in basis]
-
-    # Coordinates of every node, in the same order as the rows of b[k]
-    x = V.tabulate_dof_coordinates()
+    # Transposed views, so that b[k][i] is component i of mode k and
+    # x[i] coordinate i, at every node
+    b = [v.array.reshape(-1, bs).T for v in basis]
+    x = V.tabulate_dof_coordinates().T
 
     # Set the three translational rigid body modes
     for i in range(3):
-        b[i][:, i] = 1.0
+        b[i][i] = 1.0
 
     # Set the three rotational rigid body modes
-    b[3][:, 0], b[3][:, 1] = -x[:, 1], x[:, 0]
-    b[4][:, 0], b[4][:, 2] = x[:, 2], -x[:, 0]
-    b[5][:, 2], b[5][:, 1] = x[:, 1], -x[:, 2]
+    b[3][0] = -x[1]
+    b[3][1] = x[0]
+    b[4][0] = x[2]
+    b[4][2] = -x[0]
+    b[5][1] = -x[2]
+    b[5][2] = x[1]
 
     la.orthonormalize(basis)
 
     basis_petsc = [
-        PETSc.Vec().createWithArray(v.array[: bs * length0], bsize=3, comm=V.mesh.comm)  # type: ignore[arg-type]
+        PETSc.Vec().createWithArray(v.array[: bs * length0], bsize=bs, comm=V.mesh.comm)  # type: ignore[arg-type]
         for v in basis
     ]
     return PETSc.NullSpace().create(vectors=basis_petsc)

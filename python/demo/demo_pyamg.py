@@ -140,25 +140,25 @@ def nullspace_elasticty(Q: fem.FunctionSpace) -> npt.NDArray:
         Nullspace for the unconstrained problem.
     """
     num_nodes = Q.dofmap.index_map.size_local
-    bs = Q.dofmap.bs
-    B = np.zeros((num_nodes * bs, 6))
+    B = np.zeros((num_nodes, 3, 6))
 
-    # View B as (num_nodes, 3, 6): the dofs of a node are contiguous, so
-    # Bn[:, i, k] is component i of mode k at every node
-    Bn = B.reshape(num_nodes, bs, 6)
-
-    # Coordinates of every node, in the same order as the nodes of Bn
-    x = Q.tabulate_dof_coordinates()[:num_nodes]
+    # Transposed views, so that b[k][i] is component i of mode k and
+    # x[i] coordinate i, at every node
+    b = B.transpose(2, 1, 0)
+    x = Q.tabulate_dof_coordinates()[:num_nodes].T
 
     # Set the three translational rigid body modes
     for i in range(3):
-        Bn[:, i, i] = 1.0
+        b[i][i] = 1.0
 
     # Set the three rotational rigid body modes
-    Bn[:, 0, 3], Bn[:, 1, 3] = -x[:, 1], x[:, 0]
-    Bn[:, 0, 4], Bn[:, 2, 4] = x[:, 2], -x[:, 0]
-    Bn[:, 2, 5], Bn[:, 1, 5] = x[:, 1], -x[:, 2]
-    return B
+    b[3][0] = -x[1]
+    b[3][1] = x[0]
+    b[4][0] = x[2]
+    b[4][2] = -x[0]
+    b[5][1] = -x[2]
+    b[5][2] = x[1]
+    return B.reshape(-1, 6)
 
 
 # -

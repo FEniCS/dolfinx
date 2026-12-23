@@ -29,22 +29,26 @@ def build_elastic_nullspace(V, dtype):
     # Create list of vectors for null space
     ns = [la.vector(V.dofmap.index_map, V.dofmap.index_map_bs) for i in range(dim)]
 
-    # View each vector as a (num_nodes, gdim) array; dofs of a node are
-    # contiguous
-    basis = [x.array.reshape(-1, gdim) for x in ns]
-    x = V.tabulate_dof_coordinates()
+    # Transposed views, so that basis[k][i] is component i of mode k and
+    # x[i] coordinate i, at every node
+    basis = [v.array.reshape(-1, gdim).T for v in ns]
+    x = V.tabulate_dof_coordinates().T
 
     # Build translational null space basis
     for i in range(gdim):
-        basis[i][:, i] = 1.0
+        basis[i][i] = 1.0
 
     # Build rotational null space basis
     if gdim == 2:
-        basis[2][:, 0], basis[2][:, 1] = -x[:, 1], x[:, 0]
-    elif gdim == 3:
-        basis[3][:, 0], basis[3][:, 1] = -x[:, 1], x[:, 0]
-        basis[4][:, 0], basis[4][:, 2] = x[:, 2], -x[:, 0]
-        basis[5][:, 2], basis[5][:, 1] = x[:, 1], -x[:, 2]
+        basis[2][0] = -x[1]
+        basis[2][1] = x[0]
+    else:
+        basis[3][0] = -x[1]
+        basis[3][1] = x[0]
+        basis[4][0] = x[2]
+        basis[4][2] = -x[0]
+        basis[5][1] = -x[2]
+        basis[5][2] = x[1]
 
     return ns
 
