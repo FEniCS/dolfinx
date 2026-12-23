@@ -15,6 +15,8 @@
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/common/Scatterer.h>
 #include <dolfinx/common/types.h>
+#include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -612,8 +614,9 @@ auto norm(const V& x, Norm type = Norm::l2)
 
 namespace impl
 {
-/// Independent partial sums per local reduction, so that the compiler
-/// can vectorise it without reassociating floating-point additions.
+/// Independent partial sums in the reduction of axpy_dot, so that the
+/// compiler can vectorise it without reassociating floating-point
+/// additions.
 constexpr std::size_t num_lanes = 8;
 
 /// @private `conj(a) * b`, or `a * b` for real types.
@@ -630,15 +633,8 @@ T conj_mul(T a, T b)
 template <dolfinx::scalar T>
 T local_dot(std::span<const T> z, std::span<const T> y, std::size_t n)
 {
-  std::array<T, num_lanes> acc{};
-  std::size_t k = 0;
-  for (; k + num_lanes <= n; k += num_lanes)
-    for (std::size_t l = 0; l < num_lanes; ++l)
-      acc[l] += conj_mul(z[k + l], y[k + l]);
-  T sum = std::accumulate(acc.begin(), acc.end(), T(0));
-  for (; k < n; ++k)
-    sum += conj_mul(z[k], y[k]);
-  return sum;
+  return std::transform_reduce(z.begin(), std::next(z.begin(), n), y.begin(),
+                               T(0), std::plus{}, conj_mul<T>);
 }
 
 /// @private Set `y <- y - alpha x` for all entries of `y` and, in the
