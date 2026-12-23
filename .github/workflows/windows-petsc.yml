@@ -1,0 +1,233 @@
+name: CI (Windows PETSc)
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  windows-petsc:
+    name: Windows conda/MSVC PETSc build
+    runs-on: windows-2022
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash -elo igncr {0}
+
+    steps:
+      - name: Set up conda
+        uses: conda-incubator/setup-miniconda@v4
+        with:
+          auto-update-conda: true
+          channels: conda-forge
+          mamba-version: ">=2.6"
+          miniforge-version: latest
+          python-version: "3.12"
+
+      - name: Set up MSVC developer environment
+        uses: TheMrMilchmann/setup-msvc-dev@b01428496a7be6ea8716337c299ffccc9fadc0c8 # v4.1.1
+        with:
+          arch: amd64
+
+      - name: Checkout DOLFINx
+        uses: actions/checkout@v7
+        with:
+          path: dolfinx-src
+
+      - name: Load dependency refs
+        run: cat dolfinx-src/.github/workflows/fenicsx-refs.env >> "$GITHUB_ENV"
+
+      - name: Checkout UFL
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.ufl_repository }}
+          path: ufl
+          ref: ${{ env.ufl_ref }}
+
+      - name: Checkout Basix
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.basix_repository }}
+          path: basix
+          ref: ${{ env.basix_ref }}
+
+      - name: Checkout FFCx
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.ffcx_repository }}
+          path: ffcx
+          ref: ${{ env.ffcx_ref }}
+
+      - name: Install build dependencies
+        run: >-
+          conda install -y
+          c-compiler cxx-compiler
+          cmake ninja pkgconf
+          impi-devel=2021.19.0 impi_rt=2021.19.0
+          'petsc=3.26.2=real_*' petsc4py=3.26.2
+          'blas-devel=3.11.0=*_openblas' 'openblas=0.3.34=pthreads_*'
+          libboost-devel
+          'libscotch=7.0.18=int32_*' 'libptscotch=7.0.18=int32_*'
+          pugixml fmt spdlog catch2
+          python=3.12 pip numpy cffi mpi4py
+          nanobind scikit-build-core setuptools wheel cython
+          pytest scipy matplotlib networkx packaging numba
+
+      - name: Set up build environment
+        run: |
+          LIBRARY_PREFIX=$(python -c "import os; print(os.path.join(os.environ['CONDA_PREFIX'], 'Library'))")
+          {
+            echo "LIBRARY_PREFIX=$LIBRARY_PREFIX"
+            echo "PETSC_DIR=$LIBRARY_PREFIX"
+            echo "PKG_CONFIG_PATH=$LIBRARY_PREFIX/lib/pkgconfig"
+            echo "CMAKE_PREFIX_PATH=$LIBRARY_PREFIX"
+            echo "CMAKE_GENERATOR=Ninja"
+            echo "CMAKE_TOOLCHAIN_FILE=$GITHUB_WORKSPACE/dolfinx-src/.github/workflows/impi-toolchain.cmake"
+          } >> "$GITHUB_ENV"
+          echo "$LIBRARY_PREFIX/bin" >> "$GITHUB_PATH"
+
+      - name: Install UFL
+        run: python -m pip install -v --no-deps ./ufl
+
+      - name: Build and install Basix (C++)
+        run: |
+          ls -l "$LIBRARY_PREFIX/lib/openblas.lib"
+          cmake -G "NMake Makefiles" -S basix/cpp -B basix/cpp/build \
+            -DCMAKE_BUILD_TYPE=Developer \
+            -DCMAKE_INSTALL_PREFIX="$LIBRARY_PREFIX" \
+            -DCMAKE_PREFIX_PATH="$LIBRARY_PREFIX" \
+            -DBLAS_LIBRARIES="$LIBRARY_PREFIX/lib/openblas.lib" \
+            -DLAPACK_LIBRARIES="$LIBRARY_PREFIX/lib/openblas.lib"
+          cmake --build basix/cpp/build --verbose
+          cmake --install basix/cpp/build --verbose
+
+      - name: Install Basix (Python)
+        run: |
+          rm -f basix/python/LICENSE
+          cp basix/LICENSE basix/python/LICENSE
+          python -m pip install -v --no-build-isolation --no-deps ./basix/python \
+            -Ccmake.build-type=Developer
+
+      - name: Build and install UFCx
+        run: |
+          cmake -G Ninja -S ffcx/cmake -B ffcx/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$LIBRARY_PREFIX"
+          cmake --build ffcx/build
+          cmake --install ffcx/build
+
+      - name: Install FFCx
+        run: python -m pip install -v --no-deps ./ffcx
+
+      - name: Configure DOLFINx (C++)
+        run: |
+          cmake -G Ninja -S dolfinx-src/cpp -B dolfinx-src/cpp/build \
+            -DCMAKE_BUILD_TYPE=Developer \
+            -DCMAKE_INSTALL_PREFIX="$LIBRARY_PREFIX" \
+            -DCMAKE_PREFIX_PATH="$LIBRARY_PREFIX" \
+            -DCMAKE_TOOLCHAIN_FILE="$CMAKE_TOOLCHAIN_FILE" \
+            -DBasix_DIR="$LIBRARY_PREFIX/lib/cmake/basix" \
+            -Dufcx_DIR="$LIBRARY_PREFIX/share/ufcx/cmake" \
+            -DDOLFINX_BASIX_PYTHON=OFF \
+            -DDOLFINX_UFCX_PYTHON=OFF \
+            -DDOLFINX_ENABLE_PETSC=ON \
+            -DDOLFINX_ENABLE_SCOTCH=ON \
+            -DDOLFINX_ENABLE_ADIOS2=OFF \
+            -DDOLFINX_ENABLE_HDF5=OFF \
+            -DDOLFINX_ENABLE_KAHIP=OFF \
+            -DDOLFINX_ENABLE_PARMETIS=OFF \
+            -DDOLFINX_ENABLE_SLEPC=OFF \
+            -DDOLFINX_ENABLE_SUPERLU_DIST=OFF \
+            -DBUILD_TESTING=ON \
+            -DDOLFINX_BUILD_DEMOS=OFF
+
+      - name: Build and install DOLFINx (C++)
+        run: |
+          cmake --build dolfinx-src/cpp/build --parallel 2 --verbose
+          cmake --install dolfinx-src/cpp/build
+
+      - name: Run C++ PETSc tests
+        run: |
+          mpiexec -localonly -n 1 "$GITHUB_WORKSPACE/dolfinx-src/cpp/build/test/unittests.exe" "[petsc]"
+          mpiexec -localonly -n 2 "$GITHUB_WORKSPACE/dolfinx-src/cpp/build/test/unittests.exe" "[petsc]"
+
+      - name: Install DOLFINx (Python)
+        run: |
+          export SKBUILD_CMAKE_ARGS="-DCMAKE_PREFIX_PATH=$LIBRARY_PREFIX;-DCMAKE_TOOLCHAIN_FILE=$CMAKE_TOOLCHAIN_FILE"
+          python -m pip install -v --no-build-isolation --no-deps ./dolfinx-src/python \
+            -Ccmake.build-type=Developer
+
+      - name: Check PETSc support
+        run: |
+          python -c "import dolfinx, petsc4py; from petsc4py import PETSc; assert dolfinx.has_petsc and dolfinx.has_petsc4py; print(PETSc.Sys.getVersion()); print(PETSc.__file__)"
+          python -c "from dolfinx.fem.petsc import assemble_matrix; print('fem.petsc import OK')"
+          python -c "import dolfinx.la.petsc as p; print(p.__file__); print(p.__dict__.keys())"
+          python -c "import importlib.util; print(importlib.util.find_spec('dolfinx.la._petsc_kernels'))"
+          python -c "import dolfinx.la._petsc_kernels as k; print(k.__file__); print(dir(k))"
+          python -c "from dolfinx.la.petsc import cffi_utils; print('cffi_utils import OK')"
+          python -c "from dolfinx.la.petsc import ctypes_utils; print('ctypes_utils import OK')"
+          python -c "from dolfinx.la.petsc import numba_utils; print('numba_utils import OK')"
+
+      - name: Run Python PETSc tests (serial)
+        working-directory: dolfinx-src/python/test
+        run: |
+          echo '{ "cffi_extra_compile_args": ["/Od"] }' > dolfinx_jit_options.json
+          python -m pytest -vv -x -m petsc4py --ignore=unit/fem/test_manifold.py unit/
+
+      - name: Run Python PETSc tests (MPI, np=2)
+        working-directory: dolfinx-src/python/test
+        run: |
+          echo '{ "cffi_extra_compile_args": ["/Od"] }' > dolfinx_jit_options.json
+          mpiexec -localonly -n 2 python -m pytest -q -m petsc4py unit/
+
+  cffi-diagnostic:
+    name: Windows CFFI PETSc loader diagnostic
+    runs-on: windows-2022
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash -elo igncr {0}
+    steps:
+      - name: Set up conda
+        uses: conda-incubator/setup-miniconda@v4
+        with:
+          channels: conda-forge
+          miniforge-version: latest
+          python-version: "3.12"
+
+      - name: Install PETSc Python dependencies
+        run: >-
+          conda install -y
+          impi-devel=2021.19.0 impi_rt=2021.19.0
+          'petsc=3.26.2=real_*' petsc4py=3.26.2 cffi numba
+
+      - name: Check CFFI library loading
+        run: |
+          python - <<'PY'
+          import ctypes
+          import os
+          import cffi
+          from petsc4py import PETSc
+
+          print('PETSc extension:', PETSc.__file__)
+          print('PATH:', os.environ['PATH'])
+          for name in ('libpetsc.dll', PETSc.__file__):
+              print('Loading:', name)
+              lib = cffi.FFI().dlopen(name)
+              print('CFFI library:', lib)
+              print('CFFI MatSetValuesLocal:', lib.MatSetValuesLocal)
+              ctypes_lib = ctypes.cdll.LoadLibrary(name)
+              print('ctypes MatSetValuesLocal:', ctypes_lib.MatSetValuesLocal)
+          PY
