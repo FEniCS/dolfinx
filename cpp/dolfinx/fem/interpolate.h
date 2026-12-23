@@ -13,7 +13,9 @@
 #include "FunctionSpace.h"
 #include <algorithm>
 #include <basix/mdspan.h>
+#include <cassert>
 #include <concepts>
+#include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/log.h>
 #include <dolfinx/common/types.h>
@@ -147,26 +149,25 @@ namespace impl
 template <typename T, std::size_t D>
 using mdspan_t = md::mdspan<T, md::dextents<std::size_t, D>>;
 
-/// @brief Scatter data into non-contiguous memory.
+/// @brief Exchange rows according to point ownership.
 ///
-/// Scatter blocked data `send_values` to its corresponding `src_rank`
-/// and insert the data into `recv_values`. The insert location in
-/// `recv_values` is determined by `dest_ranks`. If the j-th dest rank
-/// is -1, then `recv_values[j*block_size:(j+1)*block_size]) = 0`.
-///
-/// @param[in] comm The MPI communicator.
-/// @param[in] src_ranks Rank owning the values of each row in
-/// `send_values`.
-/// @param[in] dest_ranks List of ranks receiving data. Size of array is
-/// how many values we are receiving (not unrolled for block_size).
-/// @param[in] send_values Values to send back to owner. Shape is
+/// Reverses the communication of geometry::determine_point_ownership:
+/// `src_ranks` is PointOwnershipData::dest_owners and `dest_ranks` is
+/// PointOwnershipData::src_owner.
+/// @param[in] comm MPI communicator. The exchange is collective on `comm`.
+/// @param[in] src_ranks Destination rank for each row of `send_values`,
+/// sorted in ascending order.
+/// @param[in] dest_ranks Source rank for each row of `recv_values`. A
+/// negative rank leaves that row zero.
+/// @param[in] send_values Rows to send, with shape
 /// `(src_ranks.size(), block_size)`.
-/// @param[in,out] recv_values Array to fill with values.  Shape
-/// `(dest_ranks.size(), block_size)`. Storage is row-major.
-/// @pre It is required that src_ranks are sorted.
-/// @note `dest_ranks` can contain repeated entries.
-/// @note `dest_ranks` might contain -1 (no process owns the point).
-template <dolfinx::scalar T>
+/// @param[out] recv_values Received rows, in row-major order with shape
+/// `(dest_ranks.size(), block_size)`. Rows from each source rank are stored
+/// in the order they were sent.
+/// @pre `block_size` is positive.
+/// @tparam T Scalar or integer value type, e.g. a global index.
+template <typename T>
+  requires dolfinx::scalar<T> or std::integral<T>
 void scatter_values(MPI_Comm comm, std::span<const std::int32_t> src_ranks,
                     std::span<const std::int32_t> dest_ranks,
                     mdspan_t<const T, 2> send_values, std::span<T> recv_values)
@@ -344,6 +345,72 @@ void interpolation_apply(U&& Pi, V&& data, std::span<T> coeffs, int bs)
           acc += static_cast<X>(Pi(i, j)) * data(j, k);
         coeffs[bs * i + k] = acc;
       }
+    }
+  }
+}
+
+/// @brief Interpolate several functions from values on the reference cell.
+/// @tparam interpolation_ident Whether to use the identity interpolation
+/// layout.
+/// @param[in] Pi Interpolation matrix with one row per base-element dof.
+/// Columns index `component * num_points + point` when `bs == 1` and
+/// index points otherwise. Used only when `interpolation_ident` is false.
+/// @param[in] values Reference-cell values with shape
+/// `(num_points, num_functions, value_size)`.
+/// @param[in] bs Element block size.
+/// @param[out] A Row-major coefficients. For identity interpolation the
+/// axes are `(point, component, function)`. Otherwise the shape is
+/// `(Pi.extent(0) * bs, num_functions)` and row `bs * i + k` holds
+/// component `k` of base-element dof `i` for each function.
+template <bool interpolation_ident, dolfinx::scalar T, std::floating_point U>
+void interpolation_apply_columns(mdspan_t<const U, 2> Pi,
+                                 mdspan_t<const U, 3> values, int bs,
+                                 std::span<T> A)
+{
+  const std::size_t num_pts = values.extent(0);
+  const std::size_t num_fns = values.extent(1);
+  const std::size_t value_size = values.extent(2);
+  if constexpr (interpolation_ident)
+  {
+    assert(A.size() == num_pts * value_size * num_fns);
+    mdspan_t<T, 3> _A(A.data(), num_pts, value_size, num_fns);
+    for (std::size_t p = 0; p < num_pts; ++p)
+      for (std::size_t j = 0; j < num_fns; ++j)
+        for (std::size_t k = 0; k < value_size; ++k)
+          _A(p, k, j) = values(p, j, k);
+  }
+  else
+  {
+    // Loop order reads each entry of Pi once rather than once per
+    // function. The two cases match interpolation_apply: for bs == 1
+    // the columns of Pi fold the point and component indices together,
+    // for bs != 1 they index points only.
+    assert(A.size() == Pi.extent(0) * bs * num_fns);
+    std::ranges::fill(A, T(0));
+    if (bs == 1)
+    {
+      for (std::size_t i = 0; i < Pi.extent(0); ++i)
+        for (std::size_t k = 0; k < value_size; ++k)
+          for (std::size_t p = 0; p < num_pts; ++p)
+          {
+            U pi = Pi(i, k * num_pts + p);
+            for (std::size_t j = 0; j < num_fns; ++j)
+              A[num_fns * i + j] += static_cast<T>(pi * values(p, j, k));
+          }
+    }
+    else
+    {
+      for (std::size_t i = 0; i < Pi.extent(0); ++i)
+        for (int k = 0; k < bs; ++k)
+          for (std::size_t p = 0; p < num_pts; ++p)
+          {
+            U pi = Pi(i, p);
+            for (std::size_t j = 0; j < num_fns; ++j)
+            {
+              A[num_fns * (bs * i + k) + j]
+                  += static_cast<T>(pi * values(p, j, k));
+            }
+          }
     }
   }
 }
@@ -1209,7 +1276,274 @@ void piola_mapped_evaluation(const FiniteElement<U>& element, bool symmetric,
 }
 
 //----------------------------------------------------------------------------
+
+/// @brief Evaluate the basis functions of an element at points in
+/// physical space, passing the basis at each point to a callable.
+///
+/// See evaluate_basis_functions, which stores the basis instead. Using
+/// a callable lets a caller (e.g. Function::eval) consume the basis of
+/// each point while it is in cache. Arguments are not checked.
+///
+/// @pre If `element` needs dof transformations, the cell permutations of
+/// `mesh` must have been computed (see
+/// mesh::Topology::create_cell_permutations).
+/// @param[in] element Element to evaluate. Its block size is ignored,
+/// i.e. the basis of one block is evaluated.
+/// @param[in] mesh Mesh that `element` is defined on.
+/// @param[in] x Physical point coordinates, `shape=(num_points,
+/// coordinates_per_point)`. Only the first `mesh.geometry().dim()`
+/// coordinates of each point are used, so `coordinates_per_point` must
+/// be at least the geometric dimension of the mesh.
+/// @param[in] cells `cells[p]` is the cell containing point `p`. Points
+/// with a negative cell index are skipped.
+/// @param[in] tol Tolerance of the Newton method for non-affine
+/// pull-backs. Ignored for affine geometries.
+/// @param[in] maxit Maximum number of Newton iterations for non-affine
+/// pull-backs. Ignored for affine geometries.
+/// @param[in] fn Callable `fn(p, cells[p], basis)` invoked for each
+/// point `p` with a non-negative cell index. `basis` has shape
+/// `(space_dimension / block_size, physical_base_value_size)` and is
+/// only valid during the call.
+template <std::floating_point T>
+void evaluate_basis(const FiniteElement<T>& element, const mesh::Mesh<T>& mesh,
+                    mdspan_t<const T, 2> x, mesh::CellRange auto&& cells,
+                    double tol, int maxit, auto&& fn)
+  requires std::ranges::forward_range<decltype(cells)>
+{
+  const std::size_t gdim = mesh.geometry().dim();
+  const std::size_t tdim = mesh.topology()->dim();
+  const CoordinateElement<T>& cmap = mesh.geometry().cmaps().front();
+  auto x_dofmap = mesh.geometry().dofmaps().front();
+  const std::size_t num_dofs_g = cmap.dim();
+  std::span<const T> x_g = mesh.geometry().x();
+
+  const std::size_t reference_value_size = element.reference_value_size();
+  const std::size_t value_size = element.physical_base_value_size();
+  const std::size_t space_dimension
+      = element.space_dimension() / element.block_size();
+
+  // Throws for mixed and quadrature elements, which have no Basix element
+  using u_t = mdspan_t<T, 2>;
+  using U_t = mdspan_t<const T, 2>;
+  using J_t = mdspan_t<const T, 2>;
+  using K_t = mdspan_t<const T, 2>;
+  auto push_forward_fn
+      = element.basix_element().template map_fn<u_t, U_t, J_t, K_t>();
+
+  std::span<const std::uint32_t> cell_info;
+  if (element.needs_dof_transformations())
+    cell_info = std::span(mesh.topology()->get_cell_permutation_info());
+
+  std::vector<T> coord_dofs_b(num_dofs_g * gdim);
+  mdspan_t<T, 2> coord_dofs(coord_dofs_b.data(), num_dofs_g, gdim);
+  std::vector<T> xp_b(1 * gdim);
+  mdspan_t<T, 2> xp(xp_b.data(), 1, gdim);
+
+  // Geometry basis derivatives at the reference origin (affine case)
+  std::array<std::size_t, 4> phi0_shape = cmap.tabulate_shape(1, 1);
+  std::vector<T> phi0_b(
+      std::reduce(phi0_shape.begin(), phi0_shape.end(), 1, std::multiplies{}));
+  mdspan_t<const T, 4> phi0(phi0_b.data(), phi0_shape);
+  cmap.tabulate(1, std::vector<T>(tdim), {1, tdim}, phi0_b);
+  auto dphi0
+      = md::submdspan(phi0, std::pair(1, tdim + 1), 0, md::full_extent, 0);
+
+  // Geometry basis derivatives at a point (non-affine case)
+  std::array<std::size_t, 4> phi_shape = cmap.tabulate_shape(1, 1);
+  std::vector<T> phi_b(
+      std::reduce(phi_shape.begin(), phi_shape.end(), 1, std::multiplies{}));
+  mdspan_t<const T, 4> phi(phi_b.data(), phi_shape);
+  auto dphi = md::submdspan(phi, std::pair(1, tdim + 1), 0, md::full_extent, 0);
+
+  // Reference coordinates and geometry data at each point
+  std::vector<T> Xb(x.extent(0) * tdim);
+  mdspan_t<T, 2> X(Xb.data(), x.extent(0), tdim);
+  std::vector<T> J_b(x.extent(0) * gdim * tdim);
+  mdspan_t<T, 3> J(J_b.data(), x.extent(0), gdim, tdim);
+  std::vector<T> K_b(x.extent(0) * tdim * gdim);
+  mdspan_t<T, 3> K(K_b.data(), x.extent(0), tdim, gdim);
+  std::vector<T> detJ(x.extent(0));
+  std::vector<T> det_scratch(2 * gdim * tdim);
+  std::vector<T> pull_back_scratch(
+      cmap.is_affine() ? 0 : cmap.pull_back_working_size(gdim));
+
+  std::size_t p = 0;
+  for (auto cell_it = cells.begin(); cell_it != cells.end(); ++cell_it, ++p)
+  {
+    if (*cell_it < 0)
+      continue;
+
+    auto x_dofs = md::submdspan(x_dofmap, *cell_it, md::full_extent);
+    assert(x_dofs.size() == num_dofs_g);
+    for (std::size_t i = 0; i < num_dofs_g; ++i)
+    {
+      const int pos = 3 * x_dofs[i];
+      for (std::size_t j = 0; j < gdim; ++j)
+        coord_dofs(i, j) = x_g[pos + j];
+    }
+
+    for (std::size_t j = 0; j < gdim; ++j)
+      xp(0, j) = x(p, j);
+
+    auto _J = md::submdspan(J, p, md::full_extent, md::full_extent);
+    auto _K = md::submdspan(K, p, md::full_extent, md::full_extent);
+
+    std::array<T, 3> Xpb{0, 0, 0};
+    md::mdspan<T, md::extents<std::size_t, 1, md::dynamic_extent>> Xp(
+        Xpb.data(), 1, tdim);
+    if (cmap.is_affine())
+    {
+      CoordinateElement<T>::compute_jacobian(dphi0, coord_dofs, _J);
+      CoordinateElement<T>::compute_jacobian_inverse(_J, _K);
+      std::array<T, 3> x0{0, 0, 0};
+      for (std::size_t i = 0; i < coord_dofs.extent(1); ++i)
+        x0[i] += coord_dofs(0, i);
+      CoordinateElement<T>::pull_back_affine(Xp, _K, x0, xp);
+      detJ[p]
+          = CoordinateElement<T>::compute_jacobian_determinant(_J, det_scratch);
+    }
+    else
+    {
+      cmap.pull_back_nonaffine(Xp, xp, coord_dofs, pull_back_scratch, tol,
+                               maxit);
+      cmap.tabulate(1, std::span(Xpb.data(), tdim), {1, tdim}, phi_b);
+      CoordinateElement<T>::compute_jacobian(dphi, coord_dofs, _J);
+      CoordinateElement<T>::compute_jacobian_inverse(_J, _K);
+      detJ[p]
+          = CoordinateElement<T>::compute_jacobian_determinant(_J, det_scratch);
+    }
+
+    for (std::size_t j = 0; j < X.extent(1); ++j)
+      X(p, j) = Xpb[j];
+  }
+
+  // Tabulate reference basis at all points
+  std::vector<T> reference_basis_b(x.extent(0) * space_dimension
+                                   * reference_value_size);
+  mdspan_t<const T, 4> reference_basis(reference_basis_b.data(), 1, x.extent(0),
+                                       space_dimension, reference_value_size);
+  element.tabulate(reference_basis_b, Xb, {X.extent(0), X.extent(1)}, 0);
+
+  // The basis is tabulated for the scalar sub-element (one block), so the
+  // scalar-element transformation is required
+  auto apply_dof_transformation
+      = element.template dof_transformation_fn<T>(doftransform::standard, true);
+
+  std::vector<T> basis_b(space_dimension * value_size);
+  mdspan_t<T, 2> basis(basis_b.data(), space_dimension, value_size);
+  const std::size_t num_basis_values = space_dimension * reference_value_size;
+  p = 0;
+  for (auto cell_it = cells.begin(); cell_it != cells.end(); ++cell_it, ++p)
+  {
+    if (*cell_it < 0)
+      continue;
+
+    // Transform the reference basis for the cell's orientation
+    if (apply_dof_transformation)
+    {
+      apply_dof_transformation(
+          std::span(reference_basis_b.data() + p * num_basis_values,
+                    num_basis_values),
+          cell_info, *cell_it, reference_value_size);
+    }
+
+    auto _U = md::submdspan(reference_basis, 0, p, md::full_extent,
+                            md::full_extent);
+    auto _J = md::submdspan(J, p, md::full_extent, md::full_extent);
+    auto _K = md::submdspan(K, p, md::full_extent, md::full_extent);
+    push_forward_fn(basis, _U, _J, detJ[p], _K);
+    fn(p, *cell_it, mdspan_t<const T, 2>(basis));
+  }
+}
+
 } // namespace impl
+
+/// @brief Evaluate finite element basis functions at physical points in
+/// the supplied cells.
+///
+/// Basis values are pushed forward to the physical cell. `basis[p, j, :]`
+/// holds the value at point `p` of the basis function for dof
+/// `V.dofmap()->cell_dofs(cells[p])[j]`.
+///
+/// @pre `V` is not a mixed or quadrature space. For a mixed space, evaluate
+/// each subspace.
+/// @pre If the element of `V` needs dof transformations, the cell
+/// permutations of its mesh must have been computed (see
+/// mesh::Topology::create_cell_permutations).
+/// @param[in] V Function space on a mesh with a single cell type. For a
+/// blocked space, the function evaluates the basis of one block.
+/// @param[in] x Physical point coordinates, `shape=(num_points,
+/// coordinates_per_point)`. Only the first `V.mesh()->geometry().dim()`
+/// coordinates of each point are used. For a mesh with geometric
+/// dimension 2, points can be stored as `(x, y)` or `(x, y, z)`.
+/// @param[in] cells One local cell index per point. Owned and ghost
+/// cell indices are accepted. A negative index skips the point.
+/// @param[out] basis Basis values with shape `(num_points,
+/// num_basis_functions, value_size)`. The basis count is
+/// `space_dimension / block_size`, and `value_size` is the number of
+/// physical value components of one block. The slice for a skipped point
+/// is filled with zeros.
+/// @param[in] tol Threshold for the norm of the Newton update in reference
+/// coordinates. Used for non-affine pull-backs.
+/// @param[in] maxit Maximum Newton iterations per point for non-affine
+/// pull-backs.
+template <std::floating_point T>
+void evaluate_basis_functions(
+    const FunctionSpace<T>& V,
+    md::mdspan<const T, md::dextents<std::size_t, 2>> x,
+    mesh::CellRange auto&& cells,
+    md::mdspan<T, md::dextents<std::size_t, 3>> basis, double tol, int maxit)
+  requires std::ranges::forward_range<decltype(cells)>
+{
+  assert(V.element());
+  assert(V.mesh());
+  const FiniteElement<T>& element = *V.element();
+  const mesh::Mesh<T>& mesh = *V.mesh();
+
+  if (x.extent(0) != cells.size())
+  {
+    throw std::invalid_argument(
+        "Number of points and number of cells must be equal.");
+  }
+  if (x.extent(1) < static_cast<std::size_t>(mesh.geometry().dim()))
+  {
+    throw std::invalid_argument(
+        "Points must have at least the geometric dimension of the mesh.");
+  }
+  if (int num_sub_elements = element.num_sub_elements();
+      num_sub_elements > 1 and num_sub_elements != element.block_size())
+  {
+    throw std::invalid_argument("Evaluation of basis functions is not "
+                                "supported for mixed elements. Extract "
+                                "subspaces.");
+  }
+  const std::size_t num_basis
+      = element.space_dimension() / element.block_size();
+  const std::size_t value_size = element.physical_base_value_size();
+  if (basis.extent(0) != x.extent(0) or basis.extent(1) != num_basis
+      or basis.extent(2) != value_size)
+  {
+    throw std::invalid_argument("Shape of basis is not consistent with the "
+                                "points and the element.");
+  }
+
+  const std::size_t num_cells = mesh.geometry().dofmaps().front().extent(0);
+  if (std::ranges::any_of(cells, [num_cells](auto c)
+                          { return c >= 0 and std::size_t(c) >= num_cells; }))
+  {
+    throw std::out_of_range("Cell index out of range.");
+  }
+
+  std::fill_n(basis.data_handle(), basis.size(), T(0));
+  impl::evaluate_basis(
+      element, mesh, x, cells, tol, maxit,
+      [&basis](std::size_t p, std::int32_t, impl::mdspan_t<const T, 2> basis_p)
+      {
+        for (std::size_t i = 0; i < basis_p.extent(0); ++i)
+          for (std::size_t j = 0; j < basis_p.extent(1); ++j)
+            basis(p, i, j) = basis_p(i, j);
+      });
+}
 
 /// @brief Generate data needed to interpolate finite element
 /// fem::Function's across different meshes.
