@@ -13,6 +13,11 @@ To build all demos:
 
 To build a single demo, use its directory as the source, e.g. `-S poisson`.
 
+The UFL forms are compiled to C by default. To compile them to C++ instead,
+configure with `-DDOLFINX_DEMO_KERNEL_LANGUAGE=C++`, which requires an FFCx
+version with the C++ backend. It does not affect `custom_kernel`, which includes
+the generated C in `main.cpp`.
+
 Each demo registers tests for 1, 2 and 3 MPI processes:
 
     ctest --test-dir build          # all demos

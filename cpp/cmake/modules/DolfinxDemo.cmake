@@ -10,6 +10,9 @@
 # which builds main.cpp (plus, with UFL, the FFCx output of <file.py>)
 # into a demo_<name> executable and registers it with CTest on 1, 2 and 3
 # MPI ranks. NO_COMPLEX skips demos that do not support complex scalars.
+#
+# The cache variable DOLFINX_DEMO_KERNEL_LANGUAGE selects the language of
+# the FFCx output: C (default) or C++.
 
 include_guard(GLOBAL)
 
@@ -17,6 +20,14 @@ include(CMakePushCheckState)
 include(CheckCCompilerFlag)
 include(CheckCXXCompilerFlag)
 include(CheckSymbolExists)
+
+set(
+  DOLFINX_DEMO_KERNEL_LANGUAGE
+  "C"
+  CACHE STRING
+  "Language of the FFCx-generated demo kernels (C or C++)"
+)
+set_property(CACHE DOLFINX_DEMO_KERNEL_LANGUAGE PROPERTY STRINGS "C" "C++")
 
 # Set ${out_flag} to the FFCx --scalar_type option matching the PETSc
 # scalar type, and ${out_is_complex} to whether that type is complex.
@@ -78,28 +89,56 @@ function(dolfinx_add_demo name)
 
   # Compile the UFL file with FFCx
   if(ARG_UFL)
-    cmake_path(REPLACE_EXTENSION ARG_UFL LAST_ONLY ".c" OUTPUT_VARIABLE _kernel)
+    # The language option is passed for C++ only, so that C kernels also
+    # build with FFCx versions that have no C++ backend.
+    if(DOLFINX_DEMO_KERNEL_LANGUAGE STREQUAL "C")
+      set(_language "")
+      set(_extension ".c")
+    elseif(DOLFINX_DEMO_KERNEL_LANGUAGE STREQUAL "C++")
+      set(_language "--language=C++")
+      set(_extension ".cpp")
+    else()
+      message(
+        FATAL_ERROR
+        "DOLFINX_DEMO_KERNEL_LANGUAGE must be C or C++, not '${DOLFINX_DEMO_KERNEL_LANGUAGE}'"
+      )
+    endif()
+
+    cmake_path(
+      REPLACE_EXTENSION ARG_UFL
+      LAST_ONLY
+      "${_extension}"
+      OUTPUT_VARIABLE _kernel
+    )
     add_custom_command(
       OUTPUT ${_kernel}
-      COMMAND ffcx ${CMAKE_CURRENT_SOURCE_DIR}/${ARG_UFL} ${_scalar_type}
+      COMMAND
+        ffcx ${CMAKE_CURRENT_SOURCE_DIR}/${ARG_UFL} ${_scalar_type} ${_language}
       VERBATIM
       DEPENDS ${ARG_UFL}
       COMMENT "Compile ${ARG_UFL} using FFCx"
     )
     list(APPEND _sources ${CMAKE_CURRENT_BINARY_DIR}/${_kernel})
 
-    # FFCx-generated C kernels have unused parameters fixed by the UFL ABI.
-    # Probed, as -Wno-comment is below, since MSVC rejects -Wno- flags. The
-    # kernel is C, so the C compiler is the one that has to accept it.
-    check_c_compiler_flag(
-      "-Wno-unused-parameter"
-      DOLFINX_HAVE_WNO_UNUSED_PARAMETER
-    )
+    # FFCx-generated kernels have unused parameters fixed by the UFCx ABI.
+    # Probed, as -Wno-comment is below, since MSVC rejects -Wno- flags,
+    # with the compiler that builds the kernel.
+    if(DOLFINX_DEMO_KERNEL_LANGUAGE STREQUAL "C++")
+      check_cxx_compiler_flag(
+        "-Wno-unused-parameter"
+        DOLFINX_HAVE_CXX_WNO_UNUSED_PARAMETER
+      )
+      set(_no_unused "${DOLFINX_HAVE_CXX_WNO_UNUSED_PARAMETER}")
+    else()
+      check_c_compiler_flag(
+        "-Wno-unused-parameter"
+        DOLFINX_HAVE_WNO_UNUSED_PARAMETER
+      )
+      set(_no_unused "${DOLFINX_HAVE_WNO_UNUSED_PARAMETER}")
+    endif()
     set_source_files_properties(
       ${CMAKE_CURRENT_BINARY_DIR}/${_kernel}
-      PROPERTIES
-        COMPILE_OPTIONS
-          $<$<BOOL:${DOLFINX_HAVE_WNO_UNUSED_PARAMETER}>:-Wno-unused-parameter>
+      PROPERTIES COMPILE_OPTIONS $<$<BOOL:${_no_unused}>:-Wno-unused-parameter>
     )
   endif()
 
