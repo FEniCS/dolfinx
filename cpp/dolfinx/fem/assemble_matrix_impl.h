@@ -153,7 +153,6 @@ void assemble_cells_matrix(
     gather_cell_coordinates(geometry, cell, cdofs_b.data());
 
     // Tabulate tensor
-    std::ranges::fill(Ab, T(0));
     kernel(Ab.data(), coeffs_data + c * cstride, constants.data(),
            cdofs_b.data(), nullptr, nullptr, nullptr);
 
@@ -343,7 +342,6 @@ void assemble_entities_matrix(
     std::uint8_t perm = perms.empty() ? 0 : perms(cell, local_entity);
 
     // Tabulate tensor
-    std::ranges::fill(Ab, T(0));
     kernel(Ab.data(), coeffs_data + f * cstride, constants.data(),
            cdofs_b.data(), &local_entity, &perm, nullptr);
     if (p0_set)
@@ -612,7 +610,6 @@ void assemble_interior_facets_matrix(
     std::ranges::copy(dmap1_cell1, std::next(dmapjoint1.begin(), dmap1_size));
 
     // Tabulate tensor
-    std::ranges::fill(Ab, T(0));
     std::array perm = perms.empty()
                           ? std::array<std::uint8_t, 2>{0, 0}
                           : std::array{perms(cells[0], local_facet[0]),
