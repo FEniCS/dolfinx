@@ -33,7 +33,6 @@ from functools import partial, reduce
 from pathlib import Path
 
 from mpi4py import MPI
-from petsc4py import PETSc
 
 import gmsh
 import numpy as np
@@ -42,8 +41,7 @@ from scipy.special import h2vp, hankel2, jv, jvp
 import ufl.algebra
 import ufl.indexed
 from basix.ufl import element
-from dolfinx import default_real_type, default_scalar_type, fem, graph, mesh, plot
-from dolfinx.fem.petsc import LinearProblem
+from dolfinx import fem, graph, has_complex_ufcx_kernels, has_superlu_dist, mesh, plot
 from dolfinx.io import gmsh as gmshio
 
 try:
@@ -60,12 +58,18 @@ except ModuleNotFoundError:
     pyvista = None
 # -
 
-# Since we want to solve time-harmonic Maxwell's equation, we require
-# that the demo is executed with DOLFINx (PETSc) complex mode.
+# The time-harmonic Maxwell equation uses complex scalars. We solve the
+# resulting linear system with SuperLU_DIST.
 
-if not np.issubdtype(default_scalar_type, np.complexfloating):
-    print("Demo should only be executed with DOLFINx complex mode")
+# +
+if not has_complex_ufcx_kernels or not has_superlu_dist:
+    print("This demo requires DOLFINx with complex form kernels and SuperLU_DIST.")
     sys.exit(0)
+
+from dolfinx.fem.problems import LinearProblem
+
+scalar_type = np.complex128
+# -
 
 # # Mesh generation with GMSH
 # The mesh is made up by a central circle (the wire), and an external
@@ -390,6 +394,7 @@ mesh_data = gmshio.model_to_mesh(
     MPI.COMM_WORLD,
     0,
     gdim=2,
+    dtype=np.float64,
     partitioner=partitioner,
     ghost_mode=mesh.GhostMode.shared_facet,
 )
@@ -454,14 +459,14 @@ theta = 0  # Angle of incidence of the background field
 # element to represent the electric field:
 
 degree = 3
-curl_el = element("N1curl", mesh_data.mesh.basix_cell(), degree, dtype=default_real_type)
+curl_el = element("N1curl", mesh_data.mesh.basix_cell(), degree, dtype=np.float64)
 V = fem.functionspace(mesh_data.mesh, curl_el)
 
 # Next, we interpolate $\mathbf{E}_b$ into the function space $V$,
 # define our trial and test function, and the integration domains:
 
 # +
-Eb = fem.Function(V)
+Eb = fem.Function(V, dtype=scalar_type)
 f = partial(background_field, theta, n_bkg, k0)
 Eb.interpolate(f)
 
@@ -497,7 +502,7 @@ eps_au = -1.0782 + 1j * 5.8089
 # the background region:
 
 D = fem.functionspace(mesh_data.mesh, ("DG", 0))
-eps = fem.Function(D)
+eps = fem.Function(D, dtype=scalar_type)
 au_cells = mesh_data.cell_tags.find(au_tag)
 bkg_cells = mesh_data.cell_tags.find(bkg_tag)
 eps.x.array[au_cells] = np.full_like(au_cells, eps_au, dtype=eps.x.array.dtype)
@@ -642,33 +647,8 @@ F = (
 
 a, L = ufl.lhs(F), ufl.rhs(F)
 
-# For factorisation prefer MUMPS, then superlu_dist, then default
-sys = PETSc.Sys()
-use_superlu = PETSc.IntType == np.int64
-if sys.hasExternalPackage("mumps") and not use_superlu:
-    mat_factor_backend = "mumps"
-elif sys.hasExternalPackage("superlu_dist"):
-    mat_factor_backend = "superlu_dist"
-else:
-    if mesh_data.mesh.comm.size > 1:
-        raise RuntimeError("This demo requires a parallel LU solver.")
-    else:
-        mat_factor_backend = "petsc"
-
-problem = LinearProblem(
-    a,
-    L,
-    bcs=[],
-    petsc_options_prefix="demo_pml_",
-    petsc_options={
-        "ksp_type": "preonly",
-        "pc_type": "lu",
-        "pc_factor_mat_solver_type": mat_factor_backend,
-        "ksp_error_if_not_converged": True,
-    },
-)
+problem = LinearProblem(a, L, dtype=scalar_type)
 Esh = problem.solve()
-assert isinstance(Esh, fem.Function)
 # -
 
 # Let's now save the solution in a `bp`-file. In order to do so, we need
@@ -678,7 +658,7 @@ assert isinstance(Esh, fem.Function)
 # +
 gdim = mesh_data.mesh.geometry.dim
 V_dg = fem.functionspace(mesh_data.mesh, ("DG", degree, (gdim,)))
-Esh_dg = fem.Function(V_dg)
+Esh_dg = fem.Function(V_dg, dtype=scalar_type)
 Esh_dg.interpolate(Esh)
 
 with VTXWriter(mesh_data.mesh.comm, out_folder / "Esh.bp", Esh_dg) as vtx:
@@ -711,10 +691,10 @@ if pyvista is not None:
 # $\mathbf{E}=\mathbf{E}_s+\mathbf{E}_b$ and save it:
 
 # +
-E = fem.Function(V)
+E = fem.Function(V, dtype=scalar_type)
 E.x.array[:] = Eb.x.array[:] + Esh.x.array[:]
 
-E_dg = fem.Function(V_dg)
+E_dg = fem.Function(V_dg, dtype=scalar_type)
 E_dg.interpolate(E)
 
 with VTXWriter(mesh_data.mesh.comm, out_folder / "E.bp", E_dg) as vtx:
@@ -821,12 +801,14 @@ Q = 0.5 * eps_au.imag * k0 * (ufl.inner(E_3d, E_3d)) / (Z0 * n_bkg)
 
 # Normalized absorption efficiency
 dAu = dx(au_tag)  # Define integration domain for the wire
-q_abs_fenics_proc = (fem.assemble_scalar(fem.form(Q * dAu)) / (gcs * I0)).real
+q_abs_fenics_proc = (fem.assemble_scalar(fem.form(Q * dAu, dtype=scalar_type)) / (gcs * I0)).real
 # Sum results from all MPI processes
 q_abs_fenics = mesh_data.mesh.comm.allreduce(q_abs_fenics_proc, op=MPI.SUM)
 
 # Normalized scattering efficiency
-q_sca_fenics_proc = (fem.assemble_scalar(fem.form(P * ds_scatter)) / (gcs * I0)).real
+q_sca_fenics_proc = (
+    fem.assemble_scalar(fem.form(P * ds_scatter, dtype=scalar_type)) / (gcs * I0)
+).real
 
 # Sum results from all MPI processes
 q_sca_fenics = mesh_data.mesh.comm.allreduce(q_sca_fenics_proc, op=MPI.SUM)
@@ -840,14 +822,14 @@ err_sca = np.abs(q_sca_analyt - q_sca_fenics) / q_sca_analyt
 err_ext = np.abs(q_ext_analyt - q_ext_fenics) / q_ext_analyt
 
 # +
-par_print = PETSc.Sys.Print
-par_print(
-    f"Analytical: Q_abs={q_abs_analyt:.6f}, Q_sca={q_sca_analyt:.6f}, Q_ext={q_ext_analyt:.6f}"
-)
-par_print(
-    f"Numerical:  Q_abs={q_abs_fenics:.6f}, Q_sca={q_sca_fenics:.6f}, Q_ext={q_ext_fenics:.6f}"
-)
-par_print(f"Error is:   Q_abs={err_abs:.5%}, Q_sca={err_sca:.5%}, Q_ext={err_ext:.6%}")
+if mesh_data.mesh.comm.rank == 0:
+    print(
+        f"Analytical: Q_abs={q_abs_analyt:.6f}, Q_sca={q_sca_analyt:.6f}, Q_ext={q_ext_analyt:.6f}"
+    )
+    print(
+        f"Numerical:  Q_abs={q_abs_fenics:.6f}, Q_sca={q_sca_fenics:.6f}, Q_ext={q_ext_fenics:.6f}"
+    )
+    print(f"Error is:   Q_abs={err_abs:.5%}, Q_sca={err_sca:.5%}, Q_ext={err_ext:.6%}")
 # -
 
 # Check if errors are smaller than 1%
