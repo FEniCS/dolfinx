@@ -11,13 +11,20 @@
 #include "FunctionSpace.h"
 #include "traits.h"
 #include <algorithm>
+#include <array>
 #include <basix/mdspan.h>
 #include <concepts>
+#include <cstddef>
+#include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/mesh/Geometry.h>
 #include <dolfinx/mesh/Mesh.h>
 #include <dolfinx/mesh/Topology.h>
+#include <iterator>
 #include <memory>
+#include <numeric>
+#include <ranges>
+#include <span>
 #include <vector>
 
 namespace dolfinx::fem::impl
@@ -60,17 +67,22 @@ T assemble_cells_scalar(
   const T* coeffs_data = coeffs.data_handle();
   const auto cstride = coeffs.extent(1);
 
-  // Iterate over all cells
-  const std::size_t num_cells = std::ranges::size(cells);
-  for (std::size_t index = 0; index < num_cells; ++index)
+  // Each kernel call sets its own entry of `v`, and `v` is summed in
+  // blocks, so the loop does not wait on each kernel's store.
+  const std::size_t n = std::ranges::size(cells);
+  std::array<T, 64> v;
+  for (std::size_t i0 = 0; i0 < n; i0 += v.size())
   {
-    std::int32_t c = cells[index];
-
-    gather_cell_coordinates(geometry, c, cdofs_b.data());
-    T v(0);
-    kernel(&v, coeffs_data + index * cstride, constants.data(), cdofs_b.data(),
-           nullptr, nullptr, nullptr);
-    value += v;
+    const std::size_t m = std::min(v.size(), n - i0);
+    for (std::size_t i = 0; i < m; ++i)
+    {
+      const std::size_t index = i0 + i;
+      gather_cell_coordinates(geometry, cells[index], cdofs_b.data());
+      v[i] = 0; // Kernels may add into their value
+      kernel(&v[i], coeffs_data + index * cstride, constants.data(),
+             cdofs_b.data(), nullptr, nullptr, nullptr);
+    }
+    value = std::accumulate(v.begin(), std::next(v.begin(), m), value);
   }
 
   return value;
@@ -129,20 +141,24 @@ T assemble_entities_scalar(
   const T* coeffs_data = coeffs.data_handle();
   const auto cstride = coeffs.extent(1);
 
-  // Iterate over all facets
-  for (std::size_t f = 0; f < entities.extent(0); ++f)
+  // Summed in blocks, as in assemble_cells_scalar
+  const std::size_t n = entities.extent(0);
+  std::array<T, 64> v;
+  for (std::size_t f0 = 0; f0 < n; f0 += v.size())
   {
-    std::int32_t cell = entities(f, 0);
-    std::int32_t local_entity = entities(f, 1);
-
-    gather_cell_coordinates(geometry, cell, cdofs_b.data());
-
-    // Permutations
-    std::uint8_t perm = perms.empty() ? 0 : perms(cell, local_entity);
-    T v(0);
-    kernel(&v, coeffs_data + f * cstride, constants.data(), cdofs_b.data(),
-           &local_entity, &perm, nullptr);
-    value += v;
+    const std::size_t m = std::min(v.size(), n - f0);
+    for (std::size_t i = 0; i < m; ++i)
+    {
+      const std::size_t f = f0 + i;
+      std::int32_t cell = entities(f, 0);
+      std::int32_t local_entity = entities(f, 1);
+      gather_cell_coordinates(geometry, cell, cdofs_b.data());
+      std::uint8_t perm = perms.empty() ? 0 : perms(cell, local_entity);
+      v[i] = 0;
+      kernel(&v[i], coeffs_data + f * cstride, constants.data(), cdofs_b.data(),
+             &local_entity, &perm, nullptr);
+    }
+    value = std::accumulate(v.begin(), std::next(v.begin(), m), value);
   }
 
   return value;
@@ -198,23 +214,28 @@ T assemble_interior_facets_scalar(
   const T* coeffs_data = coeffs.data_handle();
   const auto cstride = 2 * coeffs.extent(2);
 
-  // Iterate over all facets
-  for (std::size_t f = 0; f < facets.extent(0); ++f)
+  // Summed in blocks, as in assemble_cells_scalar
+  const std::size_t n = facets.extent(0);
+  std::array<T, 64> v;
+  for (std::size_t f0 = 0; f0 < n; f0 += v.size())
   {
-    std::array cells = {facets(f, 0, 0), facets(f, 1, 0)};
-    std::array local_facet = {facets(f, 0, 1), facets(f, 1, 1)};
-
-    gather_cell_coordinates(geometry, cells[0], cdofs0);
-    gather_cell_coordinates(geometry, cells[1], cdofs1);
-
-    std::array perm = perms.empty()
-                          ? std::array<std::uint8_t, 2>{0, 0}
-                          : std::array{perms(cells[0], local_facet[0]),
-                                       perms(cells[1], local_facet[1])};
-    T v(0);
-    kernel(&v, coeffs_data + f * cstride, constants.data(), cdofs_b.data(),
-           local_facet.data(), perm.data(), nullptr);
-    value += v;
+    const std::size_t m = std::min(v.size(), n - f0);
+    for (std::size_t i = 0; i < m; ++i)
+    {
+      const std::size_t f = f0 + i;
+      std::array cells = {facets(f, 0, 0), facets(f, 1, 0)};
+      std::array local_facet = {facets(f, 0, 1), facets(f, 1, 1)};
+      gather_cell_coordinates(geometry, cells[0], cdofs0);
+      gather_cell_coordinates(geometry, cells[1], cdofs1);
+      std::array perm = perms.empty()
+                            ? std::array<std::uint8_t, 2>{0, 0}
+                            : std::array{perms(cells[0], local_facet[0]),
+                                         perms(cells[1], local_facet[1])};
+      v[i] = 0;
+      kernel(&v[i], coeffs_data + f * cstride, constants.data(), cdofs_b.data(),
+             local_facet.data(), perm.data(), nullptr);
+    }
+    value = std::accumulate(v.begin(), std::next(v.begin(), m), value);
   }
 
   return value;
