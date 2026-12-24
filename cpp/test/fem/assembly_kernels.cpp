@@ -474,10 +474,10 @@ TEST_CASE("Assemble entities into a scalar", "[assembly_kernels]")
   perms_t perms(entity_perms.data(), num_cells, 3);
   std::array<T, 3 * num_dofs_cell> cdofs_b;
 
-  // Accumulates the first coordinate of each entity's cell, so both the
-  // gather and the per-entity accumulation are checked.
+  // Sets the first coordinate of each entity's cell, so both the gather
+  // and the assembler's sum over entities are checked.
   auto kernel = [](T* value, const T*, const T*, const T* cdofs, const int*,
-                   const std::uint8_t*, void*) { *value += cdofs[0] + 1; };
+                   const std::uint8_t*, void*) { *value = cdofs[0] + 1; };
 
   const T value = fem::impl::assemble_entities_scalar<T>(
       geometry_pack(), entities, kernel, {}, {}, perms, std::span<T>(cdofs_b));
@@ -589,7 +589,7 @@ TEST_CASE("Assemble interior facets into a scalar", "[assembly_kernels]")
   // half of the buffer is caught.
   auto kernel = [](T* value, const T*, const T*, const T* cdofs, const int*,
                    const std::uint8_t*, void*)
-  { *value += cdofs[0] + cdofs[3 * num_dofs_cell]; };
+  { *value = cdofs[0] + cdofs[3 * num_dofs_cell]; };
 
   const T value = fem::impl::assemble_interior_facets_scalar<T>(
       geometry_pack(), facets, kernel, {}, fcoeffs_t(nullptr, 1, 2, 0),
