@@ -112,9 +112,4 @@ consteval bool has_superlu_dist()
 #endif
 }
 
-/// Return true if DOLFINx supports complex UFCx kernels. This is the case
-/// with all compilers. With MSVC, which does not support C99 _Complex,
-/// the kernels must be generated as C++ (FFCx option `language`).
-consteval bool has_complex_ufcx_kernels() { return true; }
-
 } // namespace dolfinx
