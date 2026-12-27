@@ -25,7 +25,6 @@
 
 
 # +
-import sys
 from pathlib import Path
 
 from mpi4py import MPI
@@ -233,16 +232,14 @@ def elasticity(dtype) -> fem.Function:
 
 poisson(dtype=np.float32)
 uh = poisson(dtype=np.float64)
-if not sys.platform.startswith("win32"):
-    poisson(dtype=np.complex64)
-    uh = poisson(dtype=np.complex128)
+poisson(dtype=np.complex64)
+uh = poisson(dtype=np.complex128)
 display_scalar(uh, "poisson", np.real)
 display_scalar(uh, "poisson", np.imag)
 
 
 elasticity(dtype=np.float32)
 uh = elasticity(dtype=np.float64)
-if not sys.platform.startswith("win32"):
-    elasticity(dtype=np.complex64)
-    uh = elasticity(dtype=np.complex128)
+elasticity(dtype=np.complex64)
+uh = elasticity(dtype=np.complex128)
 display_vector(uh, "elasticity", np.real)

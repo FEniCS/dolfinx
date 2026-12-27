@@ -54,6 +54,21 @@ the number of threads.
 - In C++, `graph::reorder_rcm` takes a required `num_threads` argument.
   In Python, `graph.reorder_rcm` accepts an optional `num_threads`.
 
+### Complex numbers on Windows
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+Forms and expressions with complex scalar types are supported on
+Windows. The Microsoft compiler does not support the C99 complex types,
+so on Windows DOLFINx generates and compiles complex kernels as C++. On
+all platforms, C++ kernels can be selected for any scalar type with
+`form_compiler_options={"language": "C++"}`.
+
+**Breaking changes**
+
+- The C++ macro `DOLFINX_NO_STDC_COMPLEX_KERNELS` has been removed, and
+  `has_complex_ufcx_kernels` is true with all compilers.
+
 ### Intel macOS wheels
 
 DOLFINx has stopped building wheels for Intel Macs (`macosx_x86_64`).

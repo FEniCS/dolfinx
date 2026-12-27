@@ -6,7 +6,6 @@
 """Unit tests for assembly."""
 
 import math
-import os
 
 from mpi4py import MPI
 
@@ -56,8 +55,8 @@ dtype_parametrize = pytest.mark.parametrize(
     [
         np.float32,
         np.float64,
-        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
-        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+        np.complex64,
+        np.complex128,
     ],
 )
 
@@ -1685,7 +1684,6 @@ def test_lambda_assembler() -> None:
     assert np.isclose(s, 1.0)
 
 
-@pytest.mark.xfail_win32_complex
 def test_vector_types():
     """Assemble form using different types."""
     mesh0 = create_unit_square(MPI.COMM_WORLD, 3, 5, dtype=np.float32)
@@ -1817,18 +1815,8 @@ def vertex_to_dof_map(V):
     [
         np.float32,
         np.float64,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
+        np.complex64,
+        np.complex128,
     ],
 )
 def test_vertex_integral_rank_0(cell_type, ghost_mode, dtype):
@@ -1954,18 +1942,8 @@ def test_vertex_integral_rank_0(cell_type, ghost_mode, dtype):
     [
         np.float32,
         np.float64,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
+        np.complex64,
+        np.complex128,
     ],
 )
 def test_vertex_integral_rank_1(cell_type, ghost_mode, dtype):
@@ -2093,18 +2071,8 @@ def test_vertex_integral_rank_1(cell_type, ghost_mode, dtype):
     [
         np.float32,
         np.float64,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
+        np.complex64,
+        np.complex128,
     ],
 )
 def test_ridge_integrals_rank1_2D(cell_type, ghost_mode, dtype) -> None:
@@ -2149,18 +2117,8 @@ def test_ridge_integrals_rank1_2D(cell_type, ghost_mode, dtype) -> None:
     [
         np.float32,
         np.float64,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
+        np.complex64,
+        np.complex128,
     ],
 )
 def test_ridge_integrals_rank0(cell_type, ghost_mode, dtype) -> None:
@@ -2223,18 +2181,8 @@ def test_ridge_integrals_rank0(cell_type, ghost_mode, dtype) -> None:
     [
         np.float32,
         np.float64,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
+        np.complex64,
+        np.complex128,
     ],
 )
 def test_ridge_integrals_rank1_3D(cell_type, ghost_mode, dtype, coefficient) -> None:
