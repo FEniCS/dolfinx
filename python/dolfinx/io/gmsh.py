@@ -475,7 +475,8 @@ def model_to_mesh(
     cell_connectivities = []
     for gmsh_id, cell_tags, _cell_values in meshtags[0]:
         ufl_domain = ufl_mesh(gmsh_id, gdim, dtype=dtype)
-        num_nodes = ufl_domain.ufl_coordinate_element().basix_element.dim
+        ufl_element = typing.cast(basix.ufl._ElementBase, ufl_domain.ufl_coordinate_element())
+        num_nodes = ufl_element.basix_element.dim
 
         # Get cell->node connectivity and  permute to FEniCS ordering
         gmsh_cell_perm = cell_perm_array(_cpp.mesh.to_type(str(ufl_domain.ufl_cell())), num_nodes)
@@ -488,12 +489,13 @@ def model_to_mesh(
     if len(ufl_domains) > 1:
         cmaps = []
         for ufl_domain in ufl_domains:
-            basix_ct = ufl_domain.ufl_coordinate_element().basix_element.cell_type
+            ufl_element = typing.cast(basix.ufl._ElementBase, ufl_domain.ufl_coordinate_element())
+            basix_ct = ufl_element.basix_element.cell_type
             dolfinx_ct = _cpp.mesh.to_type(basix_ct.name)
             cmaps.append(
                 coordinate_element(
                     dolfinx_ct,
-                    ufl_domain.ufl_coordinate_element().degree,
+                    ufl_element.degree,
                     variant=basix.LagrangeVariant.equispaced,
                     dtype=dtype,
                 )._cpp_object
@@ -515,7 +517,8 @@ def model_to_mesh(
 
     else:
         ufl_domain = ufl_domains[0]
-        num_nodes = ufl_domain.ufl_coordinate_element().basix_element.dim
+        ufl_element = typing.cast(basix.ufl._ElementBase, ufl_domain.ufl_coordinate_element())
+        num_nodes = ufl_element.basix_element.dim
         mesh = create_mesh(
             comm,
             cell_connectivities[0].reshape(-1, num_nodes),
