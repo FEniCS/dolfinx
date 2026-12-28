@@ -54,6 +54,17 @@ the number of threads.
 - In C++, `graph::reorder_rcm` takes a required `num_threads` argument.
   In Python, `graph.reorder_rcm` accepts an optional `num_threads`.
 
+### Fused multiply-add in JIT-compiled kernels
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+On Linux and macOS, the default JIT compiler flags include
+`-ffp-contract=fast`, which permits fused multiply-add (FMA)
+instructions where the target CPU supports them. Results can differ in
+the last bits. The x86-64 baseline has no FMA instructions, so on x86-64
+also select a CPU target, e.g. with `-march=native`. Setting
+`cffi_extra_compile_args` replaces the default flags.
+
 ### Intel macOS wheels
 
 DOLFINx has stopped building wheels for Intel Macs (`macosx_x86_64`).

@@ -43,8 +43,11 @@ if sys.platform.startswith("win32"):
         "Extra C compiler arguments to pass to CFFI",
     )
 else:
+    # -ffp-contract=fast permits fused multiply-add (FMA) instructions
+    # where the target CPU supports them. It must be set explicitly
+    # because GCC disables contraction for ISO C, e.g. -std=c17.
     DOLFINX_DEFAULT_JIT_OPTIONS["cffi_extra_compile_args"] = (
-        ["-O2", "-g0"],
+        ["-O2", "-g0", "-ffp-contract=fast"],
         "Extra C compiler arguments to pass to CFFI",
     )
 
@@ -219,8 +222,9 @@ def ffcx_jit(
 
     Example::
 
-        { "cffi_extra_compile_args": ["-O2", "-march=native" ],
-          "cffi_verbose": True }
+        { "cffi_extra_compile_args":
+            ["-O2", "-march=native", "-ffp-contract=fast"],
+          "cffi_verbose": true }
 
     Note::
         The contents of the ``dolfinx_options.json`` files are cached
