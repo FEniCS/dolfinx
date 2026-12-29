@@ -33,6 +33,12 @@
       "dependencies": [
         "basix"
       ]
+    },
+    "petsc": {
+      "description": "Enable PETSc support in Windows CI.",
+      "dependencies": [
+        "petsc"
+      ]
     }
   }
 }

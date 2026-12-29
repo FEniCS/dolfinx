@@ -1,0 +1,347 @@
+--- a/include/petscmacros.h
++++ b/include/petscmacros.h
+@@ -123,6 +123,24 @@
+   #define PETSC_INTERN extern PETSC_VISIBILITY_INTERNAL
+ #endif
+ 
++#if defined(_WIN32) && defined(PETSC_USE_SHARED_LIBRARIES)
++/* Resolve the installation prefix from the loaded DLL so that binary packages
++   can be moved to a different prefix. These are runtime accessors, not
++   string-literal constants. */
++  #undef PETSC_DIR
++  #undef PETSC_LIB_DIR
++  #define PETSC_DIR     PetscGetPetscDirRuntime()
++  #define PETSC_LIB_DIR PetscGetPetscLibDirRuntime()
++PETSC_EXTERN const char *PetscGetPetscDirRuntime(void);
++PETSC_EXTERN const char *PetscGetPetscLibDirRuntime(void);
++  #undef PETSC_OMAKE
++  #define PETSC_OMAKE "make --no-print-directory"
++  #if defined(PETSC_PYTHON_EXE)
++    #undef PETSC_PYTHON_EXE
++    #define PETSC_PYTHON_EXE "python"
++  #endif
++#endif
++
+ #if defined(PETSC_USE_SINGLE_LIBRARY)
+   #define PETSC_SINGLE_LIBRARY_VISIBILITY_INTERNAL PETSC_VISIBILITY_INTERNAL
+   #define PETSC_SINGLE_LIBRARY_INTERN              PETSC_INTERN
+--- a/src/sys/utils/str.c
++++ b/src/sys/utils/str.c
+@@ -4,6 +4,11 @@
+   they are broken or have the wrong prototypes.
+ */
+ #include <petsc/private/petscimpl.h> /*I  "petscsys.h"   I*/
++#if defined(_WIN32)
++  #include <windows.h>
++#endif
++#include <stdlib.h>
++#include <string.h>
+ #if PetscDefined(HAVE_STRINGS_H)
+   #include <strings.h> /* strcasecmp */
+ #endif
+@@ -498,6 +503,236 @@
+   PetscFunctionReturn(PETSC_SUCCESS);
+ }
+ 
++#if defined(_WIN32) && defined(PETSC_USE_SHARED_LIBRARIES)
++static INIT_ONCE petsc_path_once = INIT_ONCE_STATIC_INIT;
++static char       petsc_dir_path[PETSC_MAX_PATH_LEN];
++static char       petsc_lib_dir_path[PETSC_MAX_PATH_LEN];
++
++static BOOL petsc_path_separator(char c)
++{
++  return c == '\\' || c == '/';
++}
++
++static size_t petsc_path_root_length(const char *path)
++{
++  size_t i = 0;
++
++  if (path[0] && path[1] == ':') return petsc_path_separator(path[2]) ? 3 : 2;
++  if (!petsc_path_separator(path[0])) return 0;
++  while (petsc_path_separator(path[i])) i++;
++  if (i < 2) return i;
++
++  /* A UNC root includes both the server and share components. */
++  while (path[i] && !petsc_path_separator(path[i])) i++;
++  while (petsc_path_separator(path[i])) i++;
++  while (path[i] && !petsc_path_separator(path[i])) i++;
++  if (petsc_path_separator(path[i])) i++;
++  return i;
++}
++
++static void petsc_path_trim_trailing(char *path)
++{
++  size_t root   = petsc_path_root_length(path);
++  size_t length = strlen(path);
++  while (length > root && petsc_path_separator(path[length - 1]))
++    path[--length] = '\0';
++}
++
++static BOOL petsc_path_copy(char *dest, size_t size, const char *source)
++{
++  if (strcpy_s(dest, size, source)) return FALSE;
++  petsc_path_trim_trailing(dest);
++  /* Do not turn a drive root into a drive-relative path. */
++  if (dest[0] && dest[1] == ':' && dest[2] == '\0')
++    return strcat_s(dest, size, "\\") == 0;
++  return TRUE;
++}
++
++static char *petsc_path_parent(char *path)
++{
++  char  *separator;
++  char  *slash;
++  size_t root;
++
++  petsc_path_trim_trailing(path);
++  separator = strrchr(path, '\\');
++  slash     = strrchr(path, '/');
++  if (!separator || (slash && slash > separator)) separator = slash;
++  if (!separator) return NULL;
++
++  root = petsc_path_root_length(path);
++  if ((size_t)(separator - path) + 1 <= root) {
++    path[root] = '\0';
++    return path + root;
++  }
++  *separator = '\0';
++  return separator;
++}
++
++static const char *petsc_path_basename(const char *path)
++{
++  const char *separator = strrchr(path, '\\');
++  const char *slash     = strrchr(path, '/');
++  if (!separator || (slash && slash > separator)) separator = slash;
++  return separator ? separator + 1 : path;
++}
++
++static BOOL petsc_path_append(char *path, size_t size, const char *component)
++{
++  size_t length = strlen(path);
++  if (!length || !component[0]) return FALSE;
++  if (!petsc_path_separator(path[length - 1]) && strcat_s(path, size, "\\"))
++    return FALSE;
++  return strcat_s(path, size, component) == 0;
++}
++
++static BOOL petsc_path_is_dir(const char *path)
++{
++  DWORD attributes = GetFileAttributesA(path);
++  return attributes != INVALID_FILE_ATTRIBUTES &&
++         (attributes & FILE_ATTRIBUTE_DIRECTORY);
++}
++
++static BOOL petsc_path_has_file(const char *dir, const char *name)
++{
++  char  path[PETSC_MAX_PATH_LEN];
++  DWORD attributes;
++
++  if (!petsc_path_copy(path, sizeof(path), dir)) return FALSE;
++  if (!petsc_path_append(path, sizeof(path), name)) return FALSE;
++  attributes = GetFileAttributesA(path);
++  return attributes != INVALID_FILE_ATTRIBUTES &&
++         !(attributes & FILE_ATTRIBUTE_DIRECTORY);
++}
++
++static BOOL petsc_path_has_library(const char *libdir)
++{
++  return petsc_path_has_file(libdir, "libpetsc.dll") ||
++         petsc_path_has_file(libdir, "libpetsc.lib") ||
++         petsc_path_has_file(libdir, "petsc.lib");
++}
++
++static BOOL petsc_valid_prefix(const char *dir, const char *libdir,
++                               BOOL require_import)
++{
++  if (!petsc_path_has_file(dir, "include/petsc.h")) return FALSE;
++  if (!petsc_path_is_dir(libdir)) return FALSE;
++  if (!require_import) return TRUE;
++  return petsc_path_has_file(libdir, "libpetsc.lib") ||
++         petsc_path_has_file(libdir, "petsc.lib");
++}
++
++static BOOL petsc_module_paths(char *dir, char *libdir)
++{
++  HMODULE module;
++  char    module_path[PETSC_MAX_PATH_LEN];
++  DWORD   length;
++  BOOL    in_place = FALSE;
++
++  if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
++                          GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                          (LPCSTR)&PetscGetPetscDirRuntime, &module))
++    return FALSE;
++  length = GetModuleFileNameA(module, module_path, PETSC_MAX_PATH_LEN);
++  if (!length || length >= PETSC_MAX_PATH_LEN) return FALSE;
++
++  /* libdir starts as the DLL directory and dir as its parent. */
++  if (!petsc_path_copy(libdir, PETSC_MAX_PATH_LEN, module_path)) return FALSE;
++  if (!petsc_path_parent(libdir)) return FALSE;
++  if (!petsc_path_copy(dir, PETSC_MAX_PATH_LEN, libdir)) return FALSE;
++  if (!petsc_path_parent(dir)) return FALSE;
++
++  if (!_stricmp(petsc_path_basename(libdir), "bin")) {
++    /* Installed layout: <prefix>/bin/libpetsc.dll, libraries in <prefix>/lib. */
++    if (!petsc_path_copy(libdir, PETSC_MAX_PATH_LEN, dir)) return FALSE;
++    if (!petsc_path_append(libdir, PETSC_MAX_PATH_LEN, "lib")) return FALSE;
++    return petsc_valid_prefix(dir, libdir, TRUE);
++  }
++  if (_stricmp(petsc_path_basename(libdir), "lib")) return FALSE;
++
++  /* Prefix layout, or <source>/<arch>/lib for an in-place build. */
++  if (PETSC_ARCH[0] && !_stricmp(petsc_path_basename(dir), PETSC_ARCH)) {
++    if (!petsc_path_parent(dir)) return FALSE;
++    in_place = TRUE;
++  }
++  return petsc_valid_prefix(dir, libdir, !in_place);
++}
++
++static BOOL petsc_environment_paths(char *dir, char *libdir)
++{
++  const char *root = getenv("PETSC_DIR");
++  const char *lib  = getenv("PETSC_LIB_DIR");
++  const char *arch;
++  char        arch_lib[PETSC_MAX_PATH_LEN];
++
++  if (!root || !root[0]) return FALSE;
++  if (!petsc_path_copy(dir, PETSC_MAX_PATH_LEN, root)) return FALSE;
++  if (lib && lib[0]) return petsc_path_copy(libdir, PETSC_MAX_PATH_LEN, lib);
++
++  /* An explicitly empty PETSC_ARCH denotes a flattened prefix install. */
++  arch = getenv("PETSC_ARCH");
++  if (!arch) {
++    arch = PETSC_ARCH;
++    if (arch && arch[0]) {
++      /* Prefer an existing in-place library, otherwise use a flat prefix. */
++      if (!petsc_path_copy(arch_lib, sizeof(arch_lib), dir) ||
++          !petsc_path_append(arch_lib, sizeof(arch_lib), arch) ||
++          !petsc_path_append(arch_lib, sizeof(arch_lib), "lib") ||
++          !petsc_path_has_library(arch_lib))
++        arch = "";
++    }
++  }
++  if (!petsc_path_copy(libdir, PETSC_MAX_PATH_LEN, dir)) return FALSE;
++  if (arch && arch[0]) {
++    if (!petsc_path_append(libdir, PETSC_MAX_PATH_LEN, arch)) return FALSE;
++  }
++  return petsc_path_append(libdir, PETSC_MAX_PATH_LEN, "lib");
++}
++
++static BOOL CALLBACK petsc_init_runtime_paths(PINIT_ONCE once, PVOID parameter,
++                                               PVOID *context)
++{
++  char        dir[PETSC_MAX_PATH_LEN]    = "";
++  char        libdir[PETSC_MAX_PATH_LEN] = "";
++  const char *lib;
++  BOOL        module_paths;
++
++  (void)once;
++  (void)parameter;
++  (void)context;
++
++  module_paths = petsc_module_paths(dir, libdir);
++  if (!module_paths) {
++    dir[0] = libdir[0] = '\0';
++    if (!petsc_environment_paths(dir, libdir)) return FALSE;
++  } else {
++    /* An explicit library override must not be hidden by a valid layout. */
++    lib = getenv("PETSC_LIB_DIR");
++    if (lib && lib[0]) {
++      if (!petsc_path_copy(libdir, PETSC_MAX_PATH_LEN, lib)) return FALSE;
++    }
++  }
++  if (!dir[0] || !libdir[0]) return FALSE;
++  if (strcpy_s(petsc_dir_path, PETSC_MAX_PATH_LEN, dir)) return FALSE;
++  if (strcpy_s(petsc_lib_dir_path, PETSC_MAX_PATH_LEN, libdir)) return FALSE;
++  return TRUE;
++}
++
++const char *PetscGetPetscDirRuntime(void)
++{
++  if (!InitOnceExecuteOnce(&petsc_path_once, petsc_init_runtime_paths, NULL, NULL))
++    return "";
++  return petsc_dir_path;
++}
++
++const char *PetscGetPetscLibDirRuntime(void)
++{
++  if (!InitOnceExecuteOnce(&petsc_path_once, petsc_init_runtime_paths, NULL, NULL))
++    return "";
++  return petsc_lib_dir_path;
++}
++#endif
++
+ /*@
+   PetscGetPetscDir - Gets the directory PETSc is installed in
+ 
+@@ -515,6 +750,7 @@
+   PetscFunctionBegin;
+   PetscAssertPointer(dir, 1);
+   *dir = PETSC_DIR;
++  if (!**dir) PetscFunctionReturn(PETSC_ERR_LIB);
+   PetscFunctionReturn(PETSC_SUCCESS);
+ }
+ 
+@@ -539,8 +775,8 @@
+ .ve
+   with appropriate values as well as any environmental variables.
+ 
+-  `PETSC_LIB_DIR` uses the environmental variable if it exists. `PETSC_ARCH` and `PETSC_DIR` use what
+-  PETSc was built with and do not use environmental variables.
++  `PETSC_LIB_DIR` uses a nonempty environmental variable if it exists. `PETSC_ARCH` and `PETSC_DIR` use a
++  validated loaded module layout, with environmental fallbacks for incomplete or unrecognized layouts.
+ 
+ .seealso: `PetscStrcmp()`
+ @*/
+@@ -564,6 +800,14 @@
+   PetscCall(PetscStrallocpy(PETSC_ARCH, &r[0]));
+   PetscCall(PetscStrallocpy(PETSC_DIR, &r[1]));
+   PetscCall(PetscStrallocpy(PETSC_LIB_DIR, &r[2]));
++  if (!r[1][0] || !r[2][0]) {
++    PetscCall(PetscFree(r[0]));
++    PetscCall(PetscFree(r[1]));
++    PetscCall(PetscFree(r[2]));
++    PetscCall(PetscFree(work));
++    if (aa == b) PetscCall(PetscFree(a));
++    PetscFunctionReturn(PETSC_ERR_LIB);
++  }
+   PetscCall(PetscMalloc1(DISPLAY_LENGTH, &r[3]));
+   PetscCall(PetscMalloc1(PETSC_MAX_PATH_LEN, &r[4]));
+   PetscCall(PetscMalloc1(PETSC_MAX_PATH_LEN, &r[5]));
+@@ -578,7 +822,7 @@
+ 
+   /* replace that are in environment */
+   PetscCall(PetscOptionsGetenv(comm, "PETSC_LIB_DIR", env, sizeof(env), &flag));
+-  if (flag) {
++  if (flag && env[0]) {
+     PetscCall(PetscFree(r[2]));
+     PetscCall(PetscStrallocpy(env, &r[2]));
+   }
+--- a/src/sys/dll/reg.c
++++ b/src/sys/dll/reg.c
+@@ -18,7 +18,11 @@
+   char libs[PETSC_MAX_PATH_LEN], dlib[PETSC_MAX_PATH_LEN];
+ 
+   PetscFunctionBegin;
++  #if defined(_WIN32)
++  PetscCall(PetscStrncpy(libs, "${PETSC_DIR}/bin/libpetsc", sizeof(libs)));
++  #else
+   PetscCall(PetscStrncpy(libs, "${PETSC_LIB_DIR}/libpetsc", sizeof(libs)));
++  #endif
+   PetscCall(PetscStrlcat(libs, name, sizeof(libs)));
+   #if defined(PETSC_LIB_NAME_SUFFIX)
+   PetscCall(PetscStrlcat(libs, PETSC_LIB_NAME_SUFFIX, sizeof(libs)));
+@@ -27,7 +31,11 @@
+   if (*found) {
+     PetscCall(PetscDLLibraryAppend(PETSC_COMM_WORLD, &PetscDLLibrariesLoaded, dlib));
+   } else {
++  #if defined(_WIN32)
++    PetscCall(PetscStrncpy(libs, "${PETSC_LIB_DIR}/libpetsc", sizeof(libs)));
++  #else
+     PetscCall(PetscStrncpy(libs, "${PETSC_DIR}/${PETSC_ARCH}/lib/libpetsc", sizeof(libs)));
++  #endif
+     PetscCall(PetscStrlcat(libs, name, sizeof(libs)));
+   #if defined(PETSC_LIB_NAME_SUFFIX)
+     PetscCall(PetscStrlcat(libs, PETSC_LIB_NAME_SUFFIX, sizeof(libs)));

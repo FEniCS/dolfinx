@@ -16,6 +16,7 @@
 #include <petscksp.h>
 #include <petscmat.h>
 #include <petscvec.h>
+#include <type_traits>
 
 // nanobind casters for PETSc/petsc4py objects
 
@@ -34,13 +35,42 @@
       return {};                                                               \
   }
 
-// Macro for casting between PETSc and petsc4py objects
+#if defined(_WIN32)
+#define PETSC_CASTER_REFERENCE_CASTERS
+#else
+#define PETSC_CASTER_REFERENCE_CASTERS                                         \
+  explicit operator Value&() { return static_cast<Value&>(value); }            \
+  explicit operator Value&&() { return static_cast<Value&&>(value); }
+#endif
+
+// Macro for casting between PETSc and petsc4py objects. Keep nanobind's
+// requested-type and pointer conversions for STL casters, but omit the
+// reference conversions that are ambiguous for pointer handles on MSVC.
 #define PETSC_CASTER_MACRO(TYPE, P4PYTYPE, NAME)                               \
   template <>                                                                  \
   class type_caster<_p_##TYPE>                                                 \
   {                                                                            \
   public:                                                                      \
-    NB_TYPE_CASTER(TYPE, const_name(#NAME))                                    \
+    using Value = TYPE;                                                        \
+    static constexpr auto Name = const_name(#NAME);                            \
+    template <typename T_>                                                     \
+    using Cast = movable_cast_t<T_>;                                           \
+    template <typename T_>                                                     \
+    static constexpr bool can_cast()                                           \
+    {                                                                          \
+      return true;                                                             \
+    }                                                                          \
+    template <typename T_,                                                     \
+              enable_if_t<std::is_same_v<std::remove_cv_t<T_>, Value>> = 0>    \
+    static handle from_cpp(T_* p, rv_policy policy, cleanup_list* list)        \
+    {                                                                          \
+      if (!p)                                                                  \
+        return none().release();                                               \
+      return from_cpp(*p, policy, list);                                       \
+    }                                                                          \
+    explicit operator Value*() { return &value; }                              \
+    PETSC_CASTER_REFERENCE_CASTERS                                             \
+    Value value;                                                               \
     bool from_python(handle src, std::uint8_t, cleanup_list*) noexcept         \
     {                                                                          \
       VERIFY_PETSC4PY_FROMPY(PyPetsc##P4PYTYPE##_Get);                         \

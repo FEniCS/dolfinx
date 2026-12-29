@@ -1132,6 +1132,9 @@ def solve_mixed_poisson(mesh, family, Q, orientations=None):
 
     from dolfinx.fem.petsc import LinearProblem
 
+    if not PETSc.Sys().hasExternalPackage("mumps"):
+        pytest.skip("MUMPS is required to factor this system")
+
     V = functionspace(mesh, element(family, "triangle", 1, dtype=default_real_type))
     W = ufl.MixedFunctionSpace(V, Q)
     sigma, u = ufl.TrialFunctions(W)

@@ -7,3 +7,5 @@
 .mailmap export-ignore
 docker export-ignore
 sonar-project.properties export-ignore
+cpp/cmake/vcpkg-overlay/petsc/** text eol=lf
+cpp/cmake/vcpkg-overlay/petsc/patches/*.patch -whitespace

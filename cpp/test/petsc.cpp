@@ -20,6 +20,7 @@
 #include <dolfinx/fem/assembler.h>
 #include <dolfinx/la/SparsityPattern.h>
 #include <dolfinx/la/petsc.h>
+#include <filesystem>
 #include <memory>
 #include <mpi.h>
 #include <numeric>
@@ -35,6 +36,31 @@
 
 using namespace dolfinx;
 using dolfinx_test::init_petsc;
+
+#ifdef PETSC_TEST_PREFIX
+TEST_CASE("PETSc paths follow the relocated prefix", "[petsc]")
+{
+  init_petsc();
+
+  const char* dir = nullptr;
+  REQUIRE(PetscGetPetscDir(&dir) == PETSC_SUCCESS);
+  REQUIRE(dir != nullptr);
+
+  const std::filesystem::path prefix(PETSC_TEST_PREFIX);
+  REQUIRE(std::filesystem::exists(dir));
+  REQUIRE(std::filesystem::exists(PETSC_DIR));
+  REQUIRE(std::filesystem::exists(PETSC_LIB_DIR));
+  CHECK(std::filesystem::equivalent(dir, prefix));
+  CHECK(std::filesystem::equivalent(PETSC_DIR, prefix));
+  CHECK(std::filesystem::equivalent(PETSC_LIB_DIR, prefix / "lib"));
+
+  char library[PETSC_MAX_PATH_LEN];
+  REQUIRE(PetscStrreplace(PETSC_COMM_SELF, "${PETSC_DIR}/bin/libpetsc.dll",
+                          library, sizeof(library))
+          == PETSC_SUCCESS);
+  CHECK(std::filesystem::equivalent(library, prefix / "bin" / "libpetsc.dll"));
+}
+#endif
 
 TEST_CASE("PETSc exceptions describe the current failure", "[petsc]")
 {

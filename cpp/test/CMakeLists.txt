@@ -124,6 +124,12 @@ add_executable(
   ${CMAKE_CURRENT_BINARY_DIR}/poisson.c
 )
 target_link_libraries(unittests PRIVATE Catch2::Catch2 dolfinx::dolfinx)
+if(WIN32 AND PETSC_FOUND)
+  target_compile_definitions(
+    unittests
+    PRIVATE PETSC_TEST_PREFIX="${PETSC_PREFIX}"
+  )
+endif()
 target_compile_features(unittests PRIVATE cxx_std_20 c_std_17)
 set_target_properties(unittests PROPERTIES CXX_EXTENSIONS OFF)
 

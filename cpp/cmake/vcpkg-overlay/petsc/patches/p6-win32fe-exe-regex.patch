@@ -1,0 +1,17 @@
+diff --git a/config/BuildSystem/config/compilerOptions.py b/config/BuildSystem/config/compilerOptions.py
+--- a/config/BuildSystem/config/compilerOptions.py
++++ b/config/BuildSystem/config/compilerOptions.py
+@@ -1,10 +1,10 @@
+ import config.base
+ import os
+ import re
+ 
+-re_win32fe_cl    = re.compile(r'win32fe[\s_]+cl')
+-re_win32fe_icl   = re.compile(r'win32fe[\s_]+ic[lx]')
+-re_win32fe_ifort = re.compile(r'win32fe[\s_]+if(x|ort)')
++re_win32fe_cl    = re.compile(r'win32fe(\.exe)?[\s_]+cl')
++re_win32fe_icl   = re.compile(r'win32fe(\.exe)?[\s_]+ic[lx]')
++re_win32fe_ifort = re.compile(r'win32fe(\.exe)?[\s_]+if(x|ort)')
+ 
+ class CompilerOptions(config.base.Configure):
+   def getCFlags(self, compiler, bopt, language):

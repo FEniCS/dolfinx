@@ -6,6 +6,7 @@
 """Demo test helpers."""
 
 import importlib.util
+import os
 import pathlib
 import subprocess
 import sys
@@ -30,7 +31,10 @@ path = pathlib.Path(__file__).resolve().parent
 
 # Build list of demo programs
 demo_files = list(path.glob("**/*.py"))
-if importlib.util.find_spec("petsc4py") is not None:
+if (
+    importlib.util.find_spec("petsc4py") is not None
+    and os.environ.get("DOLFINX_CI_PETSC_DEMOS", "1") != "0"
+):
     demos = [(f.parent, f.name) for f in demo_files]
 else:
     demos = [(f.parent, f.name) for f in demo_files if not imports_petsc4py(f)]

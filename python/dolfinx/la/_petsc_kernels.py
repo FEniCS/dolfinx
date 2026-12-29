@@ -13,6 +13,7 @@ Private; loaded lazily by :mod:`dolfinx.la.petsc`.
 """
 
 import ctypes as _ctypes
+import os as _os
 
 from petsc4py import PETSc
 
@@ -20,9 +21,52 @@ import numpy as np
 
 from dolfinx.log import LogLevel, log
 
-# Symbols resolve through petsc4py's extension module, which links the
-# PETSc library
-_PETSC_LIB = PETSc.__file__
+
+def _windows_petsc_library() -> str:
+    """Return the absolute path of the PETSc DLL loaded by petsc4py."""
+    win_dll = getattr(_ctypes, "WinDLL")
+    win_error = getattr(_ctypes, "WinError")
+    get_last_error = getattr(_ctypes, "get_last_error")
+    kernel32 = win_dll("kernel32", use_last_error=True)
+    get_module_handle = kernel32.GetModuleHandleW
+    get_module_handle.argtypes = [_ctypes.c_wchar_p]
+    get_module_handle.restype = _ctypes.c_void_p
+    get_module_file_name = kernel32.GetModuleFileNameW
+    get_module_file_name.argtypes = [
+        _ctypes.c_void_p,
+        _ctypes.c_wchar_p,
+        _ctypes.c_uint32,
+    ]
+    get_module_file_name.restype = _ctypes.c_uint32
+
+    module = get_module_handle("libpetsc.dll")
+    if not module:
+        raise win_error(get_last_error(), "petsc4py has not loaded libpetsc.dll")
+
+    size = 260
+    while True:
+        buffer = _ctypes.create_unicode_buffer(size)
+        length = get_module_file_name(module, buffer, size)
+        if length == 0:
+            raise win_error(get_last_error(), "Could not determine the libpetsc.dll path")
+        # GetModuleFileNameW returns the buffer size when the path is
+        # truncated.
+        if length < size:
+            return buffer.value
+        if size >= 32768:
+            break
+        size = min(size * 2, 32768)
+
+    raise OSError("The libpetsc.dll path exceeds the supported buffer size")
+
+
+# Unix resolves symbols through petsc4py's extension module and its
+# dependencies. On Windows, use the DLL already loaded by petsc4py rather
+# than a build-time prefix or a new DLL search.
+if _os.name == "nt":
+    _PETSC_LIB = _windows_petsc_library()
+else:
+    _PETSC_LIB = PETSc.__file__
 
 
 class numba_utils:
@@ -182,21 +226,28 @@ class cffi_utils:
             "Could not import numba, so cffi/numba complex types were not registered.",
         )
 
+    _CTYPES: dict[type[np.generic], str] = {
+        np.int32: "int32_t",
+        np.intc: "int",
+        np.int64: "int64_t",
+        np.float32: "float",
+        np.float64: "double",
+        np.complex64: "float _Complex",
+        np.complex128: "double _Complex",
+        np.longlong: "long long",
+    }
+
+    # C int and fixed-width NumPy integers are distinct on Windows. Accept
+    # both scalar classes and dtype instances from petsc4py.
     try:
+        _int_type = np.dtype(PETSc.IntType).type
+        _scalar_type = np.dtype(PETSc.ScalarType).type
+        _c_int_t = "int" if _int_type is np.intc else _CTYPES[_int_type]
+        _c_scalar_t = _CTYPES[_scalar_type]
+    except KeyError as error:
+        log(LogLevel.DEBUG, f"Unsupported PETSc CFFI scalar type: {error}")
+    else:
         _lib_cffi = _ffi.dlopen(_PETSC_LIB)
-
-        _CTYPES = {
-            np.int32: "int32_t",
-            np.int64: "int64_t",
-            np.float32: "float",
-            np.float64: "double",
-            np.complex64: "float _Complex",
-            np.complex128: "double _Complex",
-            np.longlong: "long long",
-        }
-
-        _c_int_t = _CTYPES[PETSc.IntType]  # type: ignore
-        _c_scalar_t = _CTYPES[PETSc.ScalarType]  # type: ignore
         _MatSetValues_params = (
             f"(void* mat, {_c_int_t} nrow, const {_c_int_t}* irow, {_c_int_t} ncol,"
             f" const {_c_int_t}* icol, const {_c_scalar_t}* y, int addv)"
@@ -215,6 +266,3 @@ class cffi_utils:
         """See PETSc `MatSetValuesBlockedLocal
         <https://petsc.org/release/manualpages/Mat/MatSetValuesBlockedLocal>`_
         documentation."""
-    except KeyError:
-        # PETSc scalar/index type has no corresponding C type in _CTYPES
-        pass
