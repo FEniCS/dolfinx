@@ -182,6 +182,33 @@ TEST_CASE("Threaded mesh creation matches serial", "[mesh][threading]")
   }
 }
 
+TEST_CASE("Threaded connectivity includes ghost vertices", "[mesh][threading]")
+{
+  MPI_Comm comm = MPI_COMM_WORLD;
+  if (dolfinx::MPI::size(comm) == 1)
+    SKIP("Requires a distributed mesh");
+
+  mesh::Mesh<double> m = mesh::create_box<double>(
+      comm, {{{0, 0, 0}, {1, 1, 1}}}, {20, 20, 20}, mesh::CellType::tetrahedron,
+      {}, mesh::GhostMode::shared_facet);
+  mesh::Topology& serial = *m.topology_mutable();
+  serial.create_entities(1);
+  serial.create_entities(2);
+
+  // Both computations start from the same numbered entities.
+  mesh::Topology threaded(serial);
+  serial.create_connectivity(1, 2, 1);
+  threaded.create_connectivity(1, 2, 4);
+  for (auto [d0, d1] : {std::pair{1, 2}, std::pair{2, 1}})
+  {
+    auto ref = serial.connectivity(d0, d1);
+    auto actual = threaded.connectivity(d0, d1);
+    REQUIRE(ref);
+    REQUIRE(actual);
+    CHECK(*actual == *ref);
+  }
+}
+
 TEST_CASE("Mesh creation rejects num_threads < 1", "[mesh][threading]")
 {
   MPI_Comm comm = MPI_COMM_WORLD;

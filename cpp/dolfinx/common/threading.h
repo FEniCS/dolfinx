@@ -51,18 +51,22 @@ inline int num_sub_ranges(std::int64_t n, int num_threads,
 }
 
 /// @brief Add `v` to `x` and return the old value of `x`.
+/// Addition wraps on overflow in both modes.
 /// @param[in,out] x Value to add to.
 /// @param[in] v Value to add.
 /// @param[in] atomic Add atomically (relaxed order), for when other
 /// threads may add to `x` at the same time.
 /// @return The value of `x` before the addition.
 template <std::integral T>
+  requires(!std::same_as<std::remove_cv_t<T>, bool>)
 T fetch_add(T& x, std::type_identity_t<T> v, bool atomic)
 {
   if (atomic)
     return std::atomic_ref<T>(x).fetch_add(v, std::memory_order_relaxed);
-  else
-    return std::exchange(x, x + v);
+
+  using U = std::make_unsigned_t<decltype(+x)>;
+  return std::exchange(x,
+                       static_cast<T>(static_cast<U>(x) + static_cast<U>(v)));
 }
 
 /// @brief A function on sub-ranges, called as `f(i0, i1)` or, to also
@@ -252,8 +256,8 @@ std::vector<std::int32_t> counting_scatter(std::int64_t n, std::size_t num_keys,
   return key_count;
 }
 
-/// @brief Width of the bands that group keys for a threaded counting
-/// sort.
+/// @brief Base-2 logarithm of the width of the bands that group keys for
+/// a threaded counting sort.
 ///
 /// Bands of consecutive keys keep the per-thread counts of
 /// common::counting_scatter small when there are many keys.
