@@ -35,19 +35,6 @@ ARG PETSC_VERSION
 ARG SLEPC_VERSION
 ARG SUPERLU_DIST_VERSION
 
-# The following ARGS are used in the dev-env layer.
-# They are safe defaults. They can be overridden by the user.
-# Compiler optimisation flags for SLEPc and PETSc, all languages.
-ARG PETSC_SLEPC_OPTFLAGS="-O2"
-# Turn on PETSc and SLEPc debugging. "yes" or "no".
-ARG PETSC_SLEPC_DEBUGGING="no"
-# Number of build threads to use with make
-ARG BUILD_NP=4
-
-# PETSc/SLEPc configurations to build, as PETSC_ARCH names understood by
-# petsc4py/slepc4py's colon-separated PETSC_ARCH install syntax.
-ARG PETSC_ARCHS="linux-gnu-real64-32:linux-gnu-complex128-32"
-
 WORKDIR /tmp
 
 # Environment variables
@@ -181,6 +168,12 @@ ENV PYTHONPATH=/usr/local/lib:$PYTHONPATH
 
 # Install PETSc and petsc4py with real and complex types
 ENV PETSC_DIR=/usr/local/petsc SLEPC_DIR=/usr/local/slepc
+# These arguments affect only the PETSc/SLEPc build below. Keep them scoped
+# here so changes do not invalidate the dependency layers above.
+ARG PETSC_SLEPC_OPTFLAGS="-O2"
+ARG PETSC_SLEPC_DEBUGGING="no"
+ARG BUILD_NP=4
+ARG PETSC_ARCHS="linux-gnu-real64-32:linux-gnu-complex128-32"
 COPY docker/petsc-superlu-dist-parsymbfact.patch /tmp/
 RUN git clone --depth=1 -b v${PETSC_VERSION} https://gitlab.com/petsc/petsc.git ${PETSC_DIR} && \
     cd ${PETSC_DIR} && \
