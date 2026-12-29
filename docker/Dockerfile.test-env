@@ -255,7 +255,7 @@ RUN git clone --depth=1 -b v${PETSC_VERSION} https://gitlab.com/petsc/petsc.git 
     ${PETSC_DIR}/docs/ \
     ${PETSC_DIR}/share/ \
     ${PETSC_DIR}/src/ \
-    ${PETSC_DIR}/systems/ \
+    ${PETSC_DIR}/systems/ && \
     rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
 # Install SLEPc
