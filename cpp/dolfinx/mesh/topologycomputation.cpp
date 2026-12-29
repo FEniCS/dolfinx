@@ -1130,17 +1130,14 @@ compute_from_transpose(const graph::AdjacencyList<std::int32_t>& c_d1_d0,
           // As in the serial case, within the band's entities
           const std::span<const std::array<std::int32_t, 2>> band(
               pairs.get() + band_start[b], pairs.get() + band_start[b + 1]);
-          const std::int64_t e_begin = std::int64_t(b) << shift;
-          const std::int64_t e_end = std::min<std::int64_t>(
-              e_begin + (std::int64_t(1) << shift), num_entities_d0);
+          const std::size_t e_begin = b << shift;
+          const std::size_t e_end
+              = std::min<std::size_t>((b + 1) << shift, num_entities_d0);
           for (const std::array<std::int32_t, 2>& p : band)
             ++offsets[p[0]];
-          std::int32_t offset = band_start[b];
-          for (std::int64_t e = e_begin; e < e_end; ++e)
-          {
-            offset += offsets[e];
-            offsets[e] = offset;
-          }
+          offsets[e_begin] += band_start[b];
+          std::partial_sum(offsets.begin() + e_begin, offsets.begin() + e_end,
+                           offsets.begin() + e_begin);
           for (auto [e0, e1] : std::views::reverse(band))
             connections[--offsets[e0]] = e1;
         }
@@ -1171,6 +1168,9 @@ compute_from_map(const graph::AdjacencyList<std::int32_t>& c_d0_0,
 {
   const std::int32_t num_edges = c_d1_0.num_nodes();
 
+  // Atomic updates are needed only if the loops over edges are split
+  const bool atomic = common::num_sub_ranges(num_edges, num_threads) > 1;
+
   // Vertices of an edge, lowest first
   auto edge_vertices
       = [&c_d1_0](std::int32_t e) -> std::pair<std::int32_t, std::int32_t>
@@ -1186,11 +1186,10 @@ compute_from_map(const graph::AdjacencyList<std::int32_t>& c_d0_0,
   std::vector<std::int32_t> offsets(num_vertices + 1, 0);
   common::for_each_range(
       num_edges, num_threads,
-      [&edge_vertices, num_threads, &offsets](std::int32_t e0, std::int32_t e1)
+      [&edge_vertices, atomic, &offsets](std::int32_t e0, std::int32_t e1)
       {
         for (std::int32_t e = e0; e < e1; ++e)
-          common::fetch_add(offsets[edge_vertices(e).first], 1,
-                            num_threads > 1);
+          common::fetch_add(offsets[edge_vertices(e).first], 1, atomic);
       });
   std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
 
@@ -1200,14 +1199,13 @@ compute_from_map(const graph::AdjacencyList<std::int32_t>& c_d0_0,
   std::span<std::array<std::int32_t, 2>> edges(edge_buffer.get(), num_edges);
   common::for_each_range(
       num_edges, num_threads,
-      [&edge_vertices, num_threads, &offsets, &edges](std::int32_t e0,
-                                                      std::int32_t e1)
+      [&edge_vertices, atomic, &offsets, &edges](std::int32_t e0,
+                                                 std::int32_t e1)
       {
         for (std::int32_t e = e0; e < e1; ++e)
         {
           const auto [v0, v1] = edge_vertices(e);
-          edges[common::fetch_add(offsets[v0], -1, num_threads > 1) - 1]
-              = {v1, e};
+          edges[common::fetch_add(offsets[v0], -1, atomic) - 1] = {v1, e};
         }
       });
 
@@ -1258,8 +1256,7 @@ compute_from_map(const graph::AdjacencyList<std::int32_t>& c_d0_0,
         }
       });
 
-  return graph::AdjacencyList(std::move(connections),
-                              std::vector<std::int32_t>(c_d0_0.offsets()));
+  return graph::AdjacencyList(std::move(connections), c_d0_0.offsets());
 }
 //-----------------------------------------------------------------------------
 } // namespace
