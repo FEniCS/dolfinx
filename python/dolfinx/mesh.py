@@ -1401,7 +1401,7 @@ def _create_mesh_coordinate_element(
 ) -> tuple[_CoordinateElement, ufl.Mesh | None]:
     """Create a coordinate element and UFL domain from a mesh element."""
     if isinstance(e, ufl.domain.Mesh):
-        e_ufl = e.ufl_coordinate_element()
+        e_ufl = typing.cast(basix.ufl._ElementBase, e.ufl_coordinate_element())
         return _coordinate_element_from_basix(e_ufl.basix_element), e
     if isinstance(e, basix.finite_element.FiniteElement):
         cmap = _coordinate_element_from_basix(e)

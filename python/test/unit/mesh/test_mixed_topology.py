@@ -468,4 +468,4 @@ def test_mixed_cell_pairs(mixed_topology_mesh) -> None:
                     f0 = mesh.topology.connectivity((3, i), (2, f))
                     f1 = mesh.topology.connectivity((3, j), (2, f))
                     for row in connection:
-                        assert f0.links(row[0])[row[1]] == f1.links(row[2])[row[3]]
+                        assert f0.links(int(row[0]))[row[1]] == f1.links(int(row[2]))[row[3]]
