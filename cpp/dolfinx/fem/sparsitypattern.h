@@ -18,6 +18,7 @@
 #include <dolfinx/la/SparsityPattern.h>
 #include <functional>
 #include <memory>
+#include <numeric>
 #include <set>
 #include <span>
 #include <stdexcept>
@@ -119,6 +120,13 @@ void build_sparsity_pattern(la::SparsityPattern& pattern, const Form<T, U>& a)
   assert(mesh1);
 
   const std::set<IntegralType> types = a.integral_types();
+  if (types.empty() && a.function_spaces().at(0) == a.function_spaces().at(1))
+  {
+    const auto map = a.function_spaces().at(0)->dofmaps().front()->index_map;
+    std::vector<std::int32_t> rows(map->size_local());
+    std::iota(rows.begin(), rows.end(), 0);
+    pattern.insert_diagonal(rows);
+  }
   if (types.find(IntegralType::interior_facet) != types.end()
       or types.find(IntegralType::exterior_facet) != types.end())
   {

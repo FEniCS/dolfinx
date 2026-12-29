@@ -336,6 +336,21 @@ def test_vector_single_space_as_block() -> None:
     assert petsc_create_vector(V, kind="mpi").getAttr("_blocks") is not None
 
 
+def test_create_sparsity_pattern_square_zero_form_includes_diagonal() -> None:
+    domain = create_unit_square(MPI.COMM_WORLD, 8, 8)
+    V = functionspace(domain, ("Lagrange", 1))
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+
+    pattern = fem.create_sparsity_pattern(form(ufl.ZeroBaseForm((v, u))))
+    pattern.finalize()
+
+    owned = V.dofmap.index_map.size_local
+    assert pattern.num_nonzeros == owned
+    rows, offsets = pattern.graph
+    np.testing.assert_array_equal(offsets, np.arange(owned + 1, dtype=offsets.dtype))
+    np.testing.assert_array_equal(rows, np.arange(owned, dtype=rows.dtype))
+
+
 @pytest.mark.petsc4py
 class TestPETScAssemblers:
     """Test PETSc-based assemblers for matrices and vectors."""
