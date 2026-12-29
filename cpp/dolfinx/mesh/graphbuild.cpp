@@ -73,8 +73,10 @@ merge_dual_graph(const graph::AdjacencyList<std::int32_t>& local_dual_graph,
                              const std::int32_t count = nonlocal_offsets[f + 1]
                                                         - nonlocal_offsets[f];
                              if (count > 0)
+                             {
                                common::fetch_add(offsets[cells[f] + 1], count,
                                                  num_threads > 1);
+                             }
                            }
                          });
   std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
@@ -117,7 +119,7 @@ merge_dual_graph(const graph::AdjacencyList<std::int32_t>& local_dual_graph,
       });
 
   // Local connections are possibly introduced again by remote -> sort
-  // and remove duplicates, then copy the unique links of each node
+  // and remove duplicates
   std::vector<std::int32_t> unique_offsets(num_nodes + 1, 0);
   common::for_each_range(
       num_nodes, num_threads,
@@ -128,13 +130,18 @@ merge_dual_graph(const graph::AdjacencyList<std::int32_t>& local_dual_graph,
           std::span<std::int64_t> links(edges.data() + offsets[n],
                                         offsets[n + 1] - offsets[n]);
           std::ranges::sort(links);
-          unique_offsets[n + 1] = std::ranges::distance(
-              links.begin(), std::ranges::unique(links).begin());
+          unique_offsets[n + 1]
+              = links.size() - std::ranges::unique(links).size();
         }
       });
   std::partial_sum(unique_offsets.begin(), unique_offsets.end(),
                    unique_offsets.begin());
 
+  // No duplicates, so there are no gaps to close
+  if (unique_offsets.back() == offsets.back())
+    return graph::AdjacencyList(std::move(edges), std::move(offsets));
+
+  // Copy the unique links of each node
   std::vector<std::int64_t> unique_edges(unique_offsets.back());
   common::for_each_range(num_nodes, num_threads,
                          [&offsets, &edges, &unique_offsets,
@@ -153,31 +160,26 @@ merge_dual_graph(const graph::AdjacencyList<std::int32_t>& local_dual_graph,
                               std::move(unique_offsets));
 }
 //-----------------------------------------------------------------------------
-/// @brief Build nonlocal part of dual graph for mesh and return number
-/// of non-local edges.
+/// @brief Add edges to cells on other processes to the local dual graph.
 ///
 /// @note Scalable version.
 ///
-/// @note graphbuild::compute_local_dual_graph should be called
-/// before this function is called.
-///
 /// @param[in] comm MPI communicator
-/// @param[in] facets Facets on this rank that are shared by only one
-/// cell on this rank, i.e. candidates for possibly residing on other
-/// processes. Each row in `facets` corresponds to a facet, and the row
-/// data has the form `[v0, ..., v_{n-1}, -1, -1]`, where `v_i` are the
-/// sorted vertex global indices of the facets and `-1` is a padding
+/// @param[in] facets Unmatched facets on this rank, as returned by
+/// mesh::build_local_dual_graph, i.e. candidates for possibly residing
+/// on other processes. A facet has one row for each attached cell. The
+/// row data has the form `[v0, ..., v_{n-1}, -1, -1]`, where `v_i` are
+/// the sorted vertex global indices of the facet and `-1` is a padding
 /// value for the mixed topology case where facets can have differing
-/// number of vertices. Rows must be ordered by first vertex, as returned
-/// by mesh::build_local_dual_graph.
+/// number of vertices. Rows must be ordered by first vertex.
 /// @param[in] local_max_vertices_per_facet Number of columns for `facets`.
 /// @param[in] cells Attached cell (local index) for each facet in
-/// `facet`.
+/// `facets`.
 /// @param[in] local_dual_graph The dual graph for cells on this MPI rank
 /// @param[in] num_threads Number of threads to use for local work.
 ///
 /// @return Global dual graph, including ghost edges (edges to
-/// off-procss cells)
+/// off-process cells)
 graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
     const MPI_Comm comm, std::span<const std::int64_t> facets,
     std::size_t local_max_vertices_per_facet,
@@ -375,18 +377,15 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
                    std::next(recv_disp.begin()));
 
   // Send/receive data facet
-  MPI_Datatype compound_type;
-  MPI_Type_contiguous(buffer_shape1, MPI_INT64_T, &compound_type);
-  MPI_Type_commit(&compound_type);
+  const dolfinx::MPI::Datatype<std::int64_t> row_type(buffer_shape1);
   std::unique_ptr<std::int64_t[]> recv_buffer
       = std::make_unique_for_overwrite<std::int64_t[]>(buffer_shape1
                                                        * recv_disp.back());
   MPI_Neighbor_alltoallv(send_buffer.get(), num_items_per_dest.data(),
-                         send_disp.data(), compound_type, recv_buffer.get(),
-                         num_items_recv.data(), recv_disp.data(), compound_type,
-                         comm_po_post);
+                         send_disp.data(), row_type.type(), recv_buffer.get(),
+                         num_items_recv.data(), recv_disp.data(),
+                         row_type.type(), comm_po_post);
 
-  MPI_Type_free(&compound_type);
   MPI_Comm_free(&comm_po_post);
   send_buffer.reset();
 
@@ -410,17 +409,23 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
             num_recv_facets * max_vertices_per_facet);
     std::vector<std::span<const std::int64_t>> keys;
     for (std::int32_t k = 0; k < max_vertices_per_facet; ++k)
+    {
       keys.emplace_back(key_storage.get() + k * num_recv_facets,
                         num_recv_facets);
+    }
     common::for_each_range(
         num_recv_facets, num_threads,
         [&recv_buffer, &key_storage, num_recv_facets, max_vertices_per_facet,
          buffer_shape1](std::size_t f0, std::size_t f1)
         {
           for (std::size_t f = f0; f < f1; ++f)
+          {
             for (std::int32_t k = 0; k < max_vertices_per_facet; ++k)
+            {
               key_storage[k * num_recv_facets + f]
                   = recv_buffer[f * buffer_shape1 + k];
+            }
+          }
         });
     const std::vector<std::int32_t> sort_order
         = dolfinx::sort_by_perm(keys, num_threads);
@@ -479,6 +484,8 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
         });
   }
 
+  recv_buffer.reset();
+
   // Create neighbourhood communicator for sending data from post
   // offices
   MPI_Comm comm_po_receive;
@@ -487,7 +494,7 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
                                  MPI_INFO_NULL, false, &comm_po_receive);
 
   // Send PO->recipient: matched cell counts (non-blocking)
-  std::vector<int> dedge_recv_count(send_disp.back());
+  std::vector<int> dedge_recv_count(num_facets);
   MPI_Request dedge_recv_count_request;
   MPI_Ineighbor_alltoallv(dedge_send_count.data(), num_items_recv.data(),
                           recv_disp.data(), MPI_INT, dedge_recv_count.data(),
