@@ -256,8 +256,8 @@ std::vector<std::int32_t> counting_scatter(std::int64_t n, std::size_t num_keys,
   return key_count;
 }
 
-/// @brief Width of the bands that group keys for a threaded counting
-/// sort.
+/// @brief Base-2 logarithm of the width of the bands that group keys for
+/// a threaded counting sort.
 ///
 /// Bands of consecutive keys keep the per-thread counts of
 /// common::counting_scatter small when there are many keys.

@@ -180,7 +180,7 @@ TEST_CASE("Threaded mesh creation matches serial", "[mesh][threading]")
 TEST_CASE("Threaded connectivity includes ghost vertices", "[mesh][threading]")
 {
   MPI_Comm comm = MPI_COMM_WORLD;
-  if (MPI::size(comm) == 1)
+  if (dolfinx::MPI::size(comm) == 1)
     SKIP("Requires a distributed mesh");
 
   mesh::Mesh<double> m = mesh::create_box<double>(
