@@ -5,7 +5,7 @@ import pytest
 
 import ufl
 from basix.ufl import element
-from dolfinx import default_real_type, geometry
+from dolfinx import geometry
 from dolfinx.geometry import bb_tree
 from dolfinx.mesh import create_mesh, entities_to_geometry
 
@@ -20,7 +20,7 @@ def test_manifold_point_search() -> None:
     bb = bb_tree(mesh, mesh.topology.dim, padding=0.0)
 
     # Find cell colliding with point
-    points = np.array([[0.5, 0.25, 0.75], [0.25, 0.5, 0.75]], dtype=default_real_type)
+    points = np.array([[0.5, 0.25, 0.75], [0.25, 0.5, 0.75]], dtype=mesh.geometry.x.dtype)
     cell_candidates = geometry.compute_collisions_points(bb, points)
     colliding_cells = geometry.compute_colliding_cells(mesh, cell_candidates, points)
 
@@ -28,7 +28,7 @@ def test_manifold_point_search() -> None:
     indices = entities_to_geometry(
         mesh,
         mesh.topology.dim,
-        np.array([colliding_cells.links(0)[0], colliding_cells.links(1)[0]]),
+        np.array([colliding_cells.links(0)[0], colliding_cells.links(1)[0]], dtype=np.int32),
         False,
     )
     cell_vertices = mesh.geometry.x[indices]
