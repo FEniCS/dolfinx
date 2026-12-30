@@ -6,6 +6,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <basix/e-lagrange.h>
 #include <basix/finite-element.h>
 
 #include <algorithm>
@@ -36,21 +37,18 @@ namespace
 // (blocked) P2 dofs and 12-14 the P1 dofs.
 std::shared_ptr<const fem::FiniteElement<double>> create_mixed_element()
 {
-  auto create_lagrange = [](int degree)
-  {
-    return basix::create_element<double>(
-        basix::element::family::P, basix::cell::type::triangle, degree,
-        basix::element::lagrange_variant::gll_warped,
-        basix::element::dpc_variant::unset, false);
-  };
-
-  using element_ptr = std::shared_ptr<const fem::FiniteElement<double>>;
-  const std::vector<element_ptr> elements{
-      std::make_shared<const fem::FiniteElement<double>>(
-          create_lagrange(2), 2, std::vector<std::size_t>{2}),
-      std::make_shared<const fem::FiniteElement<double>>(create_lagrange(1),
-                                                         2)};
-  return std::make_shared<const fem::FiniteElement<double>>(elements);
+  const basix::FiniteElement<double> P2
+      = basix::element::create_lagrange<double>(
+          basix::cell::type::triangle, 2,
+          basix::element::lagrange_variant::gll_warped, false);
+  const basix::FiniteElement<double> P1
+      = basix::element::create_lagrange<double>(
+          basix::cell::type::triangle, 1,
+          basix::element::lagrange_variant::gll_warped, false);
+  return std::make_shared<const fem::FiniteElement<double>>(
+      std::vector<fem::BasixElementData<double>>{
+          {P2, std::vector<std::size_t>{2}}, {P1}},
+      2);
 }
 } // namespace
 

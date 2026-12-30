@@ -7,7 +7,6 @@
 #include "ElementDofLayout.h"
 #include <array>
 #include <cassert>
-#include <functional>
 #include <numeric>
 #include <span>
 #include <stdexcept>
@@ -86,12 +85,12 @@ ElementDofLayout::sub_layout(std::span<const int> component) const
 {
   if (component.empty())
     throw std::invalid_argument("No sub dofmap specified");
-  std::reference_wrapper<const ElementDofLayout> current
-      = _sub_dofmaps.at(component[0]);
-  for (std::size_t i = 1; i < component.size(); ++i)
-    current = current.get()._sub_dofmaps.at(component[i]);
 
-  return current;
+  const ElementDofLayout* current = this;
+  for (int i : component)
+    current = &current->_sub_dofmaps.at(i);
+
+  return *current;
 }
 //-----------------------------------------------------------------------------
 std::vector<int>
