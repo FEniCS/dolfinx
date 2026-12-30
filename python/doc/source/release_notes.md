@@ -73,6 +73,11 @@ callbacks are no longer supported. `MatrixCSR::mat_add_values()` and
 In Python, `MatrixCSR.add(x, rows, cols, bs)` is now
 `MatrixCSR.add(rows, bs0, cols, bs1, x)`, and likewise for `MatrixCSR.set`.
 Row and column data block sizes may differ.
+The `vals` array passed to a `fem.assemble_matrix_fn` callback now has shape
+`(len(rows) * bs0, len(cols) * bs1)`. It was `(len(rows), len(cols))`, which
+was wrong for block sizes greater than 1.
+`fem.petsc.assemble_matrix` now assembles a blocked form correctly into a
+matrix with block size 1; previously the result was silently wrong.
 See [#4801](https://github.com/FEniCS/dolfinx/issues/4801).
 
 ### PETSc C-function bindings moved to `dolfinx.la.petsc`

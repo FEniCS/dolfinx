@@ -25,6 +25,7 @@
 #include <petscvec.h>
 #include <ranges>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -277,18 +278,23 @@ public:
   /// values into the matrix A (calls MatSetValuesLocal).
   ///
   /// The function satisfies la::MatSet. Its indices are scalar
-  /// (unblocked) indices and the data block sizes are ignored, so use it
-  /// only for data block size 1.
+  /// (unblocked) indices, so the data block sizes must be 1. This is
+  /// checked in Debug builds only.
   ///
   /// @param[in] A The matrix to set values in
   /// @param[in] mode The PETSc insert mode (ADD_VALUES, INSERT_VALUES, ...)
   static auto set_fn(Mat A, InsertMode mode)
   {
-    return [A, mode, cache = std::vector<PetscInt>()](
-               const common::LocalIndexRange auto& rows, int,
-               const common::LocalIndexRange auto& cols, int,
-               std::span<const PetscScalar> vals) mutable -> int
+    return
+        [A, mode, cache = std::vector<PetscInt>()](
+            const common::LocalIndexRange auto& rows, [[maybe_unused]] int bs0,
+            const common::LocalIndexRange auto& cols, [[maybe_unused]] int bs1,
+            std::span<const PetscScalar> vals) mutable -> int
     {
+#ifndef NDEBUG
+      if (bs0 != 1 or bs1 != 1)
+        throw std::invalid_argument("set_fn requires data block size 1.");
+#endif
       PetscErrorCode ierr;
 #ifdef PETSC_USE_64BIT_INDICES
       cache.resize(std::ranges::size(rows) + std::ranges::size(cols));

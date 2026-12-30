@@ -81,6 +81,18 @@ TEST_CASE("PETSc wrappers reject null handles", "[petsc]")
                   std::invalid_argument);
 }
 
+#ifndef NDEBUG
+TEST_CASE("PETSc scalar insertion rejects blocked data", "[petsc]")
+{
+  // The block sizes are checked before the matrix is used
+  auto set = la::petsc::Matrix::set_fn(nullptr, ADD_VALUES);
+  const std::vector<std::int32_t> dofs = {0};
+  const std::vector<PetscScalar> x(2);
+  CHECK_THROWS_AS(set(dofs, 2, dofs, 1, x), std::invalid_argument);
+  CHECK_THROWS_AS(set(dofs, 1, dofs, 2, x), std::invalid_argument);
+}
+#endif
+
 TEST_CASE("PETSc wrappers manage reference counts", "[petsc]")
 {
   init_petsc();

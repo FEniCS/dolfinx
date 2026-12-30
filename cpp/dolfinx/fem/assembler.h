@@ -610,7 +610,7 @@ void assemble_matrix(
 /// dofs the row and column are zeroed. The diagonal  entry is not set.
 template <dolfinx::scalar T, std::floating_point U>
 void assemble_matrix(
-    auto mat_add, const Form<T, U>& a,
+    la::MatSet<T> auto mat_add, const Form<T, U>& a,
     const std::vector<std::reference_wrapper<const DirichletBC<T, U>>>& bcs)
 {
   // Prepare constants and coefficients
@@ -639,7 +639,7 @@ void assemble_matrix(
 /// If `bc[i]` is `true` then rows `i` in `A` will be zeroed. The index
 /// `i` is a local index.
 template <dolfinx::scalar T, std::floating_point U>
-void assemble_matrix(auto mat_add, const Form<T, U>& a,
+void assemble_matrix(la::MatSet<T> auto mat_add, const Form<T, U>& a,
                      std::span<const std::int8_t> dof_marker0,
                      std::span<const std::int8_t> dof_marker1)
 
@@ -689,7 +689,7 @@ void assemble_matrix(auto mat_add, const Form<T, U>& a,
 /// constrained row.
 template <dolfinx::scalar T, std::floating_point U>
 void set_diagonal(
-    auto set_fn, const FunctionSpace<U>& V,
+    la::MatSet<T> auto set_fn, const FunctionSpace<U>& V,
     const std::vector<std::reference_wrapper<const DirichletBC<T, U>>>& bcs,
     T diagonal = T(1))
 {

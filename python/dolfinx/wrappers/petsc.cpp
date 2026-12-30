@@ -233,7 +233,12 @@ void petsc_fem_module(nb::module_& m)
                                                   dof_markers[0].size());
         std::span<const std::int8_t> _dof_marker1(dof_markers[1].data(),
                                                   dof_markers[1].size());
-        if (unrolled)
+
+        // A blocked form needs its indices expanded if A has block size 1
+        const bool unit_A = unit_block_size(A);
+        const bool unit_a = a.function_spaces()[0]->dofmap()->bs() == 1
+                            and a.function_spaces()[1]->dofmap()->bs() == 1;
+        if (unrolled or (unit_A and !unit_a))
         {
           dolfinx::fem::assemble_matrix(
               dolfinx::la::petsc::Matrix::set_block_expand_fn(A, ADD_VALUES), a,
@@ -244,8 +249,8 @@ void petsc_fem_module(nb::module_& m)
         else
         {
           // Non-blocked insertion is cheaper than the blocked interface,
-          // and equivalent when A has block size 1
-          if (unit_block_size(A))
+          // and equivalent when A and the form have block size 1
+          if (unit_A)
           {
             dolfinx::fem::assemble_matrix(
                 dolfinx::la::petsc::Matrix::set_fn(A, ADD_VALUES), a,

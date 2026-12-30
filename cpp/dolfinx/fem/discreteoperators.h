@@ -380,7 +380,7 @@ void discrete_gradient(mesh::Topology& topology,
                        std::pair<std::reference_wrapper<const FiniteElement<U>>,
                                  std::reference_wrapper<const DofMap>>
                            V1,
-                       auto&& mat_set)
+                       la::MatSet<T> auto&& mat_set)
 {
   auto& e0 = V0.first.get();
   const DofMap& dofmap0 = V0.second.get();
