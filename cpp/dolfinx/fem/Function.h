@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <basix/mdspan.h>
 #include <concepts>
+#include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/types.h>
 #include <dolfinx/la/Vector.h>
@@ -117,7 +118,8 @@ public:
 
   /// @brief Collapse a subfunction (view into a Function) to a
   /// stand-alone Function.
-  /// @param[in] num_threads Number of threads to use. Must be >= 1.
+  /// @param[in] num_threads Number of threads to use. Must be >= 1. See
+  /// DofMap::collapse for when the threads are used.
   /// @return New collapsed Function.
   Function collapse(int num_threads = 1) const
   {
@@ -131,7 +133,7 @@ public:
     // Copy values into new vector
     std::span<const value_type> x_old = _x->array();
     std::span<value_type> x_new = x->array();
-    for (auto mapj : map)
+    for (const std::vector<std::int32_t>& mapj : map)
     {
       for (std::size_t i = 0; i < mapj.size(); ++i)
       {

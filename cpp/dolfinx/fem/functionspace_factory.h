@@ -104,7 +104,14 @@ std::vector<DofMap> create_dofmaps(
         const graph::AdjacencyList<std::int32_t>&)>& reorder_fn,
     int num_threads = 1);
 
-/// @brief NEW Create a function space from a fem::FiniteElement.
+/// @brief Create a function space from a fem::FiniteElement.
+/// @param[in] mesh Mesh that the space is defined on.
+/// @param[in] e Finite element. Its cell type must match the cell type
+/// of `mesh`.
+/// @param[in] reorder_fn Graph reordering function called on the
+/// dofmap. If empty, the dofmap is not reordered.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
+/// @return The function space.
 template <std::floating_point T>
 FunctionSpace<T> create_functionspace(
     std::shared_ptr<mesh::Mesh<T>> mesh,
