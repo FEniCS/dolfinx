@@ -180,9 +180,12 @@ def test_clone(W) -> None:
     assert W.clone() is not W
 
 
-@pytest.mark.parametrize("num_threads", [2, 4])
-def test_threads(num_threads: int) -> None:
+def test_threads() -> None:
     """Thread count does not change created or collapsed dofmaps."""
+    P2 = element("Lagrange", "tetrahedron", 2, shape=(3,), dtype=default_real_type)
+    P1 = element("Lagrange", "tetrahedron", 1, dtype=default_real_type)
+    P2P1 = mixed_element([P2, P1])
+
     # Partition once: repeated partitioner calls can produce different
     # partitions
     destinations = None
@@ -193,21 +196,19 @@ def test_threads(num_threads: int) -> None:
             destinations = graph_partitioner()(*args)
         return destinations
 
-    spaces = []
-    for n in (1, num_threads):
+    def create_spaces(num_threads):
+        # Use a new mesh, since the topology caches created entities
         msh = create_unit_cube(MPI.COMM_WORLD, 20, 20, 20, partitioner=partitioner)
-        P2 = element(
-            "Lagrange", msh.basix_cell(), 2, shape=(msh.geometry.dim,), dtype=default_real_type
-        )
-        P1 = element("Lagrange", msh.basix_cell(), 1, dtype=default_real_type)
-        W = functionspace(msh, mixed_element([P2, P1]), num_threads=n)
-        spaces.append((W, *W.sub(0).collapse(num_threads=n)))
+        W = functionspace(msh, P2P1, num_threads=num_threads)
+        return W, *W.sub(0).collapse(num_threads=num_threads)
 
-    (W0, V0, dofs0), (W1, V1, dofs1) = spaces
-    for X0, X1 in ((W0, W1), (V0, V1)):
-        np.testing.assert_array_equal(X1.dofmap.list, X0.dofmap.list)
-        np.testing.assert_array_equal(X1.dofmap.index_map.ghosts, X0.dofmap.index_map.ghosts)
-    np.testing.assert_array_equal(dofs1[0], dofs0[0])
+    W0, V0, dofs0 = create_spaces(1)
+    for num_threads in (2, 4):
+        W1, V1, dofs1 = create_spaces(num_threads)
+        for X0, X1 in ((W0, W1), (V0, V1)):
+            np.testing.assert_array_equal(X1.dofmap.list, X0.dofmap.list)
+            np.testing.assert_array_equal(X1.dofmap.index_map.ghosts, X0.dofmap.index_map.ghosts)
+        np.testing.assert_array_equal(dofs1[0], dofs0[0])
 
 
 def test_collapse(W, V) -> None:

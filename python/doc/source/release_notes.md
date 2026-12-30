@@ -59,6 +59,18 @@ threads.
 
 [#4778](https://github.com/FEniCS/dolfinx/pull/4778).
 
+### Threaded function space creation and collapse
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells) and [Jørgen S.
+Dokken](https://github.com/jorgensd)
+
+`functionspace`, `create_dofmaps`, `FunctionSpace.collapse` and
+`Function.collapse` accept an optional `num_threads`, as do the
+corresponding C++ functions. The results do not depend on the number of
+threads.
+
+[#4812](https://github.com/FEniCS/dolfinx/pull/4812).
+
 ### Faster and more robust GJK distance computations
 
 **Authors**: [Garth N. Wells](https://github.com/garth-wells)
@@ -99,15 +111,12 @@ coordinate type.
 
 ### Threaded reverse Cuthill-McKee reordering
 
-**Authors**: [Garth N. Wells](https://github.com/garth-wells) and [Jørgen S.
-Dokken](https://github.com/jorgensd)
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
 
 The default reverse Cuthill-McKee cell reordering in mesh construction
 uses the mesh construction threads. The reordering does not depend on
-the number of threads. `functionspace`, `create_dofmaps`,
-`FunctionSpace.collapse` and `Function.collapse` accept `num_threads`.
-[#4758](https://github.com/FEniCS/dolfinx/pull/4758),
-[#4812](https://github.com/FEniCS/dolfinx/pull/4812).
+the number of threads.
+[#4758](https://github.com/FEniCS/dolfinx/pull/4758).
 
 **Breaking changes**
 
