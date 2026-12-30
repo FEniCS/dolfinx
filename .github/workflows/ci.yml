@@ -62,7 +62,7 @@ jobs:
             libgl-dev libosmesa6-dev lsb-release patch python3 tar unzip xz-utils zstd
 
       - name: Set up Spack
-        uses: spack/setup-spack@16b756799ede8b28951287f89bcd3fdb32ec1ca3 # v3.0.0
+        uses: spack/setup-spack@e05bc5fa064a33c18d30e76b797adbb8e112baa0 # v4.0.0
         with:
           spack_ref: v1.2.2
           # spack-packages 'develop' at 2026-10-05. Bumping re-solves the
