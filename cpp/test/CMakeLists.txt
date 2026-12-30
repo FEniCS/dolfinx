@@ -97,6 +97,7 @@ add_executable(
   io_xdmf.cpp
   common/CIFailure.cpp
   common/sub_systems_manager.cpp
+  common/dispatch.cpp
   common/index_map.cpp
   common/move_semantics.cpp
   common/mpi.cpp
