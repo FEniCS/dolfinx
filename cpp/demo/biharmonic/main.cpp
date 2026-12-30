@@ -193,7 +193,7 @@ int main(int argc, char* argv[])
         = fem::create_form<T>(*form_biharmonic_L, {V}, {{"f", f}}, {}, {}, {});
 
     // Define the boundary condition u = 0 on all boundary facets
-    auto facets = mesh::exterior_facet_indices(*mesh->topology());
+    auto facets = mesh::exterior_facet_indices(*mesh->topology(), 0);
     const auto bdofs = fem::locate_dofs_topological(
         *V->mesh()->topology_mutable(), *V->dofmap(), 1, facets);
     fem::DirichletBC<T> bc(0, bdofs, V);

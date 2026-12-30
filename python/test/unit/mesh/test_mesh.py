@@ -1039,6 +1039,65 @@ def test_mesh_single_process_distribution(partitioner):
             assert adj.links(i).size == 2
 
 
+@pytest.mark.parametrize(
+    "cell_type, n", [(CellType.tetrahedron, 12), (CellType.hexahedron, 21), (CellType.prism, 17)]
+)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_create_connectivity_num_threads(cell_type: CellType, n: int, reverse: bool) -> None:
+    """Connectivity must not depend on the number of threads."""
+    # At least 8192 cells, so that the loops over entities are split
+    # into several sub-ranges. Edge-to-facet is computed differently if
+    # facet-to-edge exists, so the pairs are created in both orders.
+    pairs = [(0, 3), (1, 3), (2, 3), (0, 1), (0, 2), (2, 1), (1, 2), (3, 3)]
+    order = pairs[::-1] if reverse else pairs
+
+    def connectivity(num_threads: int) -> list[graph.AdjacencyList]:
+        # Partitioners may not be deterministic, so use one rank per mesh
+        topology = create_unit_cube(MPI.COMM_SELF, n, n, n, cell_type).topology
+        for d0, d1 in order:
+            topology.create_connectivity(d0, d1, num_threads=num_threads)
+        types = topology.entity_types
+        return [
+            topology.connectivity((d0, i0), (d1, i1))
+            for d0, d1 in pairs
+            for i0 in range(len(types[d0]))
+            for i1 in range(len(types[d1]))
+        ]
+
+    c_ref = connectivity(1)
+    for num_threads in (2, 3, 7, 64):
+        for c, c1 in zip(connectivity(num_threads), c_ref, strict=True):
+            np.testing.assert_array_equal(c.array, c1.array)
+            np.testing.assert_array_equal(c.offsets, c1.offsets)
+
+    topology = create_unit_cube(MPI.COMM_WORLD, 2, 2, 2).topology
+    with pytest.raises(ValueError, match="num_threads must be >= 1"):
+        topology.create_connectivity(0, 3, num_threads=0)
+
+
+@pytest.mark.parametrize("num_threads", [1, 4])
+def test_facet_edges_high_valence_vertex(num_threads: int) -> None:
+    """Facet-to-edge connectivity is correct around a vertex with many edges."""
+    # Tetrahedra around the axis from vertex 0 to the apex, so that
+    # vertex 0 is the lower vertex of many edges
+    n = 200
+    t = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    rim = np.stack([np.cos(t), np.sin(t), np.zeros(n)], axis=1)
+    x = np.vstack([[0.0, 0.0, 0.0], rim, [0.0, 0.0, 1.0]]).astype(default_real_type)
+    cells = np.array([[0, 1 + i, 1 + (i + 1) % n, n + 1] for i in range(n)], dtype=np.int64)
+    domain = ufl.Mesh(element("Lagrange", "tetrahedron", 1, shape=(3,), dtype=default_real_type))
+    topology = _mesh.create_mesh(MPI.COMM_SELF, cells, domain, x).topology
+    for d0, d1 in ((2, 0), (1, 0), (2, 1)):
+        topology.create_connectivity(d0, d1, num_threads=num_threads)
+    c20, c21, c10 = (topology.connectivity(*p) for p in ((2, 0), (2, 1), (1, 0)))
+    assert np.bincount(c10.array).max() >= n
+    for f in range(c21.num_nodes):
+        fv = c20.links(f)
+        # Local edge i of a triangle is opposite vertex i
+        for i, e in enumerate(c21.links(f)):
+            assert set(c10.links(e)) == set(np.delete(fv, i))
+
+
 def test_create_submesh_empty_on_some_ranks() -> None:
     """create_submesh must not deadlock when some ranks have zero entities."""
     mesh = create_unit_square(MPI.COMM_WORLD, 8, 8)
