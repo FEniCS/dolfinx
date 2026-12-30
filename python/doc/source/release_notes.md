@@ -158,6 +158,8 @@ all platforms, C++ kernels can be selected for any scalar type with
   `DOLFINX_NO_STDC_COMPLEX_KERNELS` have been removed. Complex kernels
   are supported with all compilers.
 
+[#4822](https://github.com/FEniCS/dolfinx/pull/4822).
+
 ### Intel macOS wheels
 
 DOLFINx has stopped building wheels for Intel Macs (`macosx_x86_64`).
