@@ -13,6 +13,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/MPI.h>
@@ -30,6 +31,7 @@
 #include <span>
 #include <stdexcept>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -81,17 +83,95 @@ TEST_CASE("PETSc wrappers reject null handles", "[petsc]")
                   std::invalid_argument);
 }
 
-#ifndef NDEBUG
-TEST_CASE("PETSc scalar insertion rejects blocked data", "[petsc]")
+TEST_CASE("PETSc insertion for any matrix and data block sizes", "[petsc]")
 {
-  // The block sizes are checked before the matrix is used
-  auto set = la::petsc::Matrix::set_fn(nullptr, ADD_VALUES);
-  const std::vector<std::int32_t> dofs = {0};
-  const std::vector<PetscScalar> x(2);
-  CHECK_THROWS_AS(set(dofs, 2, dofs, 1, x), std::invalid_argument);
-  CHECK_THROWS_AS(set(dofs, 1, dofs, 2, x), std::invalid_argument);
+  init_petsc();
+
+  // n is a multiple of all the block sizes
+  constexpr int n = 6;
+  auto create = [](int bs, bool scalar_maps)
+  {
+    auto map = std::make_shared<common::IndexMap>(MPI_COMM_SELF, n / bs);
+    la::SparsityPattern sp(MPI_COMM_SELF, {map, map}, {bs, bs});
+    for (std::int32_t i = 0; i < n / bs; ++i)
+      for (std::int32_t j = 0; j < n / bs; ++j)
+        sp.insert(i, j);
+    sp.finalize();
+
+    Mat A = la::petsc::create_matrix(MPI_COMM_SELF, sp);
+    if (scalar_maps)
+    {
+      // Reverse the numbering, which does not preserve blocks
+      std::vector<PetscInt> idx(n);
+      std::iota(idx.rbegin(), idx.rend(), 0);
+      ISLocalToGlobalMapping l2g = nullptr;
+      CHECK(ISLocalToGlobalMappingCreate(MPI_COMM_SELF, 1, n, idx.data(),
+                                         PETSC_COPY_VALUES, &l2g)
+            == 0);
+      CHECK(MatSetLocalToGlobalMapping(A, l2g, l2g) == 0);
+      CHECK(ISLocalToGlobalMappingDestroy(&l2g) == 0);
+    }
+    return A;
+  };
+
+  // Add x to the last and first row blocks and the last column block,
+  // and compare with the same entries computed by scalar index. Assembly
+  // drops unused entries from the pattern, so use a new matrix each time.
+  auto check = [&create](int bs, bool scalar_maps, auto bs0, auto bs1)
+  {
+    CAPTURE(bs, scalar_maps, bs0 + 0, bs1 + 0);
+    Mat A = create(bs, scalar_maps);
+
+    const std::vector<std::int32_t> rows = {n / bs0 - 1, 0};
+    const std::vector<std::int32_t> cols = {n / bs1 - 1};
+    std::vector<PetscScalar> x(rows.size() * bs0 * bs1);
+    std::iota(x.begin(), x.end(), 1);
+
+    std::vector<PetscScalar> expected(n * n, 0);
+    for (std::size_t i = 0; i < rows.size(); ++i)
+    {
+      for (int k0 = 0; k0 < bs0; ++k0)
+      {
+        for (int k1 = 0; k1 < bs1; ++k1)
+        {
+          const int r = rows[i] * bs0 + k0;
+          const int c = cols[0] * bs1 + k1;
+          const int pos = scalar_maps ? (n - 1 - r) * n + n - 1 - c : r * n + c;
+          expected[pos] += x[(i * bs0 + k0) * bs1 + k1];
+        }
+      }
+    }
+
+    auto add = la::petsc::Matrix::set_fn(A, ADD_VALUES);
+    CHECK(add(rows, bs0, cols, bs1, x) == 0);
+    CHECK(MatAssemblyBegin(A, MAT_FINAL_ASSEMBLY) == 0);
+    CHECK(MatAssemblyEnd(A, MAT_FINAL_ASSEMBLY) == 0);
+
+    std::vector<PetscInt> idx(n);
+    std::iota(idx.begin(), idx.end(), 0);
+    std::vector<PetscScalar> values(n * n);
+    CHECK(MatGetValues(A, n, idx.data(), n, idx.data(), values.data()) == 0);
+    CHECK(values == expected);
+    CHECK(MatDestroy(&A) == 0);
+  };
+
+  for (int bs : {1, 2, 3})
+  {
+    for (bool scalar_maps : {false, true})
+    {
+      for (int bs0 : {1, 2, 3})
+        for (int bs1 : {1, 2, 3})
+          check(bs, scalar_maps, bs0, bs1);
+
+      // Compile-time block sizes
+      using One = std::integral_constant<int, 1>;
+      using Two = std::integral_constant<int, 2>;
+      check(bs, scalar_maps, One{}, One{});
+      check(bs, scalar_maps, Two{}, Two{});
+      check(bs, scalar_maps, Two{}, One{});
+    }
+  }
 }
-#endif
 
 TEST_CASE("PETSc wrappers manage reference counts", "[petsc]")
 {
