@@ -218,7 +218,7 @@ def test_collapse_blocked_subspace(cell_type, degree) -> None:
     assert V.dofmap.bs == gdim
 
     def f(x):
-        return np.sin(x[:gdim] + x[::-1][:gdim])
+        return np.sin(x[:gdim])
 
     v = Function(V)
     v.interpolate(f)
