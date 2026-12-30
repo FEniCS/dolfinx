@@ -8,6 +8,13 @@ import dolfinx
 import ufl
 
 
+def test_real_function_space_invalid_num_threads() -> None:
+    mesh = dolfinx.mesh.create_unit_square(MPI.COMM_WORLD, 2, 2)
+    el = basix.ufl.real_element(mesh.basix_cell(), dtype=mesh.geometry.x.dtype)
+    with pytest.raises(ValueError, match="num_threads must be >= 1"):
+        dolfinx.fem.functionspace(mesh, el, num_threads=0)
+
+
 @pytest.mark.parametrize("L", [0.1, 0.2, 0.3])
 @pytest.mark.parametrize("H", [1.3, 0.8, 0.2])
 @pytest.mark.parametrize(

@@ -29,27 +29,26 @@ def build_elastic_nullspace(V, dtype):
     # Create list of vectors for null space
     ns = [la.vector(V.dofmap.index_map, V.dofmap.index_map_bs) for i in range(dim)]
 
-    basis = [x.array for x in ns]
-    dofs = [V.sub(i).dofmap.list.flatten() for i in range(gdim)]
+    # Transposed views, so that basis[k][i] is component i of mode k and
+    # x[i] coordinate i, at every node
+    basis = [v.array.reshape(-1, gdim).T for v in ns]
+    x = V.tabulate_dof_coordinates().T
 
     # Build translational null space basis
     for i in range(gdim):
-        basis[i][dofs[i]] = 1.0
+        basis[i][i] = 1.0
 
     # Build rotational null space basis
-    x = V.tabulate_dof_coordinates()
-    dofs_block = V.dofmap.list.flatten()
-    x0, x1, x2 = x[dofs_block, 0], x[dofs_block, 1], x[dofs_block, 2]
     if gdim == 2:
-        basis[2][dofs[0]] = -x1
-        basis[2][dofs[1]] = x0
-    elif gdim == 3:
-        basis[3][dofs[0]] = -x1
-        basis[3][dofs[1]] = x0
-        basis[4][dofs[0]] = x2
-        basis[4][dofs[2]] = -x0
-        basis[5][dofs[2]] = x1
-        basis[5][dofs[1]] = -x2
+        basis[2][0] = -x[1]
+        basis[2][1] = x[0]
+    else:
+        basis[3][0] = -x[1]
+        basis[3][1] = x[0]
+        basis[4][0] = x[2]
+        basis[4][2] = -x[0]
+        basis[5][1] = -x[2]
+        basis[5][2] = x[1]
 
     return ns
 
@@ -125,3 +124,19 @@ def test_nullspace_check(gdim, degree, dtype) -> None:
     eps = np.sqrt(np.finfo(dtype).eps)
     for x in nullspace:
         assert np.isclose(np.linalg.norm(As * nullspace[0].array), 0, atol=eps)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64, np.complex64, np.complex128])
+def test_orthonormalize_random(dtype) -> None:
+    """Test orthonormalisation of random vectors, with complex entries for complex types."""
+    mesh = create_unit_square(MPI.COMM_WORLD, 9, 7)
+    imap = functionspace(mesh, ("Lagrange", 2)).dofmap.index_map
+    rng = np.random.default_rng(MPI.COMM_WORLD.rank)
+    basis = [la.vector(imap, 1, dtype=dtype) for _ in range(5)]
+    for b in basis:
+        b.array[:] = rng.random(b.array.size)
+        if np.issubdtype(dtype, np.complexfloating):
+            b.array[:] += 1j * rng.random(b.array.size)
+    la.orthonormalize(basis)
+    # is_orthonormal compares squared errors, so machine epsilon is loose
+    assert la.is_orthonormal(basis, eps=np.finfo(dtype).eps)

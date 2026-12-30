@@ -846,8 +846,6 @@ def _assemble_matrix_single(
     diag: npt.NDArray | float | complex,
     constants: npt.NDArray,
     coeffs: dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray],
-    *,
-    unrolled: bool,
 ) -> None:
     """Assemble one form and set its constrained diagonal.
 
@@ -860,7 +858,6 @@ def _assemble_matrix_single(
         constants,
         coeffs,
         dof_markers,
-        unrolled,
     )
     V0, V1 = a.function_spaces
     if V0._cpp_object is V1._cpp_object:
@@ -890,7 +887,6 @@ def _assemble_matrix_blocked(
         def sub_matrix(i, j):
             yield A.getNestSubMatrix(i, j)
 
-        unrolled = False
     else:
         is0, is1 = index_sets
 
@@ -901,8 +897,6 @@ def _assemble_matrix_blocked(
                 yield Asub
             finally:
                 A.restoreLocalSubMatrix(is0[i], is1[j], Asub)
-
-        unrolled = True
 
     for i, (a_row, const_row, coeff_row) in enumerate(zip(a, constants, coeffs, strict=True)):
         for j, (a_block, const, coeff) in enumerate(zip(a_row, const_row, coeff_row, strict=True)):
@@ -917,7 +911,6 @@ def _assemble_matrix_blocked(
                         diag_data.values[i],
                         const,
                         coeff,
-                        unrolled=unrolled,
                     )
             elif i == j and bc_data.row_markers[i].size > 0:
                 raise ValueError(
@@ -981,7 +974,6 @@ def _assemble_matrix_petsc(
             diag_data.values[0],
             constants,  # type: ignore[arg-type]
             coeffs,  # type: ignore[arg-type]
-            unrolled=False,
         )
         return A
 
