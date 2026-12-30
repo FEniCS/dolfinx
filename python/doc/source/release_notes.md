@@ -59,6 +59,26 @@ threads.
 
 [#4778](https://github.com/FEniCS/dolfinx/pull/4778).
 
+### Threaded function space creation and collapse
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells) and [Jørgen S.
+Dokken](https://github.com/jorgensd)
+
+`functionspace`, `create_dofmaps`, `FunctionSpace.collapse` and
+`Function.collapse` accept an optional `num_threads`, as do the
+corresponding C++ functions. Collapsing uses the threads only when the
+collapsed dofmap has a block structure that the parent does not, e.g.
+for a vector-valued subspace of a mixed space. The results do not depend
+on the number of threads.
+
+**Breaking changes**
+
+- The C++ functions `fem::create_dofmap` and `fem::create_dofmaps` have a
+  new required argument, `num_threads`. Pass `1` for the previous
+  behaviour.
+
+[#4812](https://github.com/FEniCS/dolfinx/pull/4812).
+
 ### Faster and more robust GJK distance computations
 
 **Authors**: [Garth N. Wells](https://github.com/garth-wells)
