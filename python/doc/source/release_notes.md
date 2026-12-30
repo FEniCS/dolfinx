@@ -97,6 +97,17 @@ coordinate type.
 
 [#4771](https://github.com/FEniCS/dolfinx/pull/4771).
 
+### Faster dof reordering
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+Building the graph used to reorder dofs, e.g. when collapsing a blocked
+subspace, is faster with one thread and uses multiple threads when
+`num_threads` is passed to `fem::build_dofmap_data` in C++. The dof
+numbering is unchanged.
+
+[#4839](https://github.com/FEniCS/dolfinx/pull/4839).
+
 ### Threaded reverse Cuthill-McKee reordering
 
 **Authors**: [Garth N. Wells](https://github.com/garth-wells)
