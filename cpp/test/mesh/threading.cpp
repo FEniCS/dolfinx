@@ -450,7 +450,7 @@ TEST_CASE("Threaded cell centroids match serial", "[mesh][threading]")
     }
   }
 
-  const std::vector<double> serial = mesh::impl::compute_cell_centroids(
+  const auto serial = mesh::impl::compute_cell_centroids(
       MPI_COMM_SELF, std::span<const int>(num_vertices), cells, MPI_COMM_SELF,
       std::span<const double>(x), 3, 1);
   // The compiler can fuse multiply-adds differently in the reference loop.

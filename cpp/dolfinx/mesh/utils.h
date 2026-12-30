@@ -1218,7 +1218,7 @@ inline void mpi_check(MPI_Comm comm, std::string_view op_name,
 /// cell, with the cells of each cell type concatenated in the order
 /// they appear in `cells`.
 template <std::floating_point T, typename P>
-std::vector<double>
+common::uninit_vector<double>
 cell_centroids_local(std::span<const int> num_vertices_per_cell,
                      const std::vector<std::span<const std::int64_t>>& cells,
                      const P& node_to_pos, std::span<const T> coords, int gdim,
@@ -1227,7 +1227,9 @@ cell_centroids_local(std::span<const int> num_vertices_per_cell,
   std::size_t num_cells = 0;
   for (std::size_t i = 0; i < cells.size(); ++i)
     num_cells += cells[i].size() / num_vertices_per_cell[i];
-  std::vector<double> centroid(gdim * num_cells, 0);
+
+  // Not initialised here. Each thread sets the entries for its cells.
+  common::uninit_vector<double> centroid(gdim * num_cells);
 
   std::size_t c0 = 0;
   for (std::size_t i = 0; i < cells.size(); ++i)
@@ -1242,15 +1244,17 @@ cell_centroids_local(std::span<const int> num_vertices_per_cell,
                            [cells_i, centroid_i, &node_to_pos, coords, nv, w,
                             gdim](std::size_t c_0, std::size_t c_1)
                            {
+                             std::vector<std::size_t> pos(nv);
                              for (std::size_t c = c_0; c < c_1; ++c)
                              {
                                for (int v = 0; v < nv; ++v)
+                                 pos[v] = node_to_pos(cells_i[nv * c + v]);
+                               for (int d = 0; d < gdim; ++d)
                                {
-                                 const std::size_t pos
-                                     = node_to_pos(cells_i[nv * c + v]);
-                                 for (int d = 0; d < gdim; ++d)
-                                   centroid_i[gdim * c + d]
-                                       += w * coords[gdim * pos + d];
+                                 double sum = 0;
+                                 for (int v = 0; v < nv; ++v)
+                                   sum += w * coords[gdim * pos[v] + d];
+                                 centroid_i[gdim * c + d] = sum;
                                }
                              }
                            });
@@ -1287,7 +1291,7 @@ cell_centroids_local(std::span<const int> num_vertices_per_cell,
 /// cell, with the cells of each cell type concatenated in the order
 /// they appear in `cells`.
 template <std::floating_point T>
-std::vector<double> compute_cell_centroids(
+common::uninit_vector<double> compute_cell_centroids(
     MPI_Comm comm, std::span<const int> num_vertices_per_cell,
     const std::vector<std::span<const std::int64_t>>& cells, MPI_Comm commg,
     std::span<const T> x, int gdim, int num_threads)
@@ -1416,7 +1420,7 @@ partition_cells(MPI_Comm comm, MPI_Comm commt,
     // Geometric data can be distributed on ranks that do not participate in
     // topology partitioning. Gather cell centroids collectively over `comm`
     // so that every rank in `commg` participates in the coordinate exchange.
-    std::vector<double> centroid;
+    common::uninit_vector<double> centroid;
     const bool needs_centroids
         = std::holds_alternative<graph::geom_partition_fn>(partitioner.fn)
           or std::holds_alternative<graph::hybrid_partition_fn>(partitioner.fn);
@@ -1762,7 +1766,7 @@ Mesh<typename std::remove_reference_t<typename U::value_type>> create_mesh(
   // on every rank, so an empty function skips the collective exchange
   // everywhere; impl::reorder_cells then throws, and the failure is
   // made comm-wide by try_locally/mpi_check below.
-  std::vector<double> cell_centroids;
+  common::uninit_vector<double> cell_centroids;
   if (const graph::reorder_geom_fn* fn
       = std::get_if<graph::reorder_geom_fn>(&reorder_fn);
       fn and *fn)

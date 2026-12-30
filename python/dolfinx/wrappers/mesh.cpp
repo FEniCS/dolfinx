@@ -440,10 +440,9 @@ void mesh(nb::module_& m)
                                [](dolfinx::mesh::CellType c)
                                { return dolfinx::mesh::num_cell_vertices(c); });
         const int gdim = static_cast<int>(x.shape(1));
-        std::vector<double> centroid
-            = dolfinx::mesh::impl::compute_cell_centroids(
-                comm.get(), num_vertices_per_cell, cells, commg.get(),
-                std::span<const double>(x.data(), x.size()), gdim, 1);
+        auto centroid = dolfinx::mesh::impl::compute_cell_centroids(
+            comm.get(), num_vertices_per_cell, cells, commg.get(),
+            std::span<const double>(x.data(), x.size()), gdim, 1);
         std::array<std::size_t, 2> cshape
             = {centroid.size() / static_cast<std::size_t>(gdim),
                static_cast<std::size_t>(gdim)};
