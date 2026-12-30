@@ -583,9 +583,9 @@ y_pml = ufl.as_vector((x[0], pml_coordinates(x[1], alpha, k0, l_dom, l_pml)))
 
 def create_eps_mu(
     pml: ufl.core.expr.Expr,
-    eps_bkg: float | ufl.tensors.ListTensor,
-    mu_bkg: float | ufl.tensors.ListTensor,
-) -> tuple[ufl.tensors.ComponentTensor, ufl.tensors.ComponentTensor]:
+    eps_bkg: float | ufl.core.expr.Expr,
+    mu_bkg: float | ufl.core.expr.Expr,
+) -> tuple[ufl.core.expr.Expr, ufl.core.expr.Expr]:
     """Permittivity and permeability tensors in the PML region."""
     J = ufl.grad(pml)
 
