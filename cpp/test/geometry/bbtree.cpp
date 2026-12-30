@@ -8,12 +8,12 @@
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <dolfinx/geometry/BoundingBoxTree.h>
 #include <dolfinx/mesh/Mesh.h>
 #include <dolfinx/mesh/cell_types.h>
 #include <dolfinx/mesh/generation.h>
-#include <dolfinx/mesh/utils.h>
 #include <mpi.h>
 #include <optional>
 #include <span>
@@ -82,11 +82,7 @@ TEMPLATE_TEST_CASE("Threaded bounding box tree", "[geometry][threading]", float,
     check_threads(mesh, tdim, 0.01);
   }
 
-  SECTION("facets")
-  {
-    mesh.topology_mutable()->create_entities(tdim - 1);
-    check_threads(mesh, tdim - 1, 0.0);
-  }
+  SECTION("facets") { check_threads(mesh, tdim - 1, 0.0); }
 
   SECTION("subset of cells")
   {
@@ -95,7 +91,7 @@ TEMPLATE_TEST_CASE("Threaded bounding box tree", "[geometry][threading]", float,
     std::vector<std::int32_t> cells;
     for (std::int32_t c = 0; c < num_cells; c += 3)
       cells.push_back(c);
-    check_threads(mesh, tdim, 0.0, std::span<const std::int32_t>(cells));
+    check_threads(mesh, tdim, 0.0, cells);
   }
 
   SECTION("perturbed")
@@ -105,7 +101,7 @@ TEMPLATE_TEST_CASE("Threaded bounding box tree", "[geometry][threading]", float,
   }
 }
 
-TEMPLATE_TEST_CASE("Threaded bounding box tree, small meshes",
+TEMPLATE_TEST_CASE("Threaded bounding box tree, other meshes",
                    "[geometry][threading]", float, double)
 {
   using T = TestType;
@@ -128,15 +124,9 @@ TEMPLATE_TEST_CASE("Threaded bounding box tree, small meshes",
 
     // One entity, and no entities
     std::vector<std::int32_t> one{2};
-    check_threads(mesh, 3, 0.0, std::span<const std::int32_t>(one));
+    check_threads(mesh, 3, 0.0, one);
     check_threads(mesh, 3, 0.0, std::span<const std::int32_t>());
-  }
 
-  SECTION("invalid thread count")
-  {
-    mesh::Mesh<T> mesh
-        = mesh::create_box<T>(MPI_COMM_SELF, {{{0, 0, 0}, {1, 1, 1}}},
-                              {1, 1, 1}, mesh::CellType::tetrahedron);
     REQUIRE_THROWS_AS(
         geometry::BoundingBoxTree<T>(mesh, 3, 0.0, std::nullopt, 0),
         std::invalid_argument);

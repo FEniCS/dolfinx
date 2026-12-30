@@ -49,13 +49,6 @@ struct default_init_allocator : std::allocator<V>
   {
     ::new (static_cast<void*>(p)) U;
   }
-
-  /// Construct an element from arguments.
-  template <typename U, typename... Args>
-  void construct(U* p, Args&&... args)
-  {
-    ::new (static_cast<void*>(p)) U(std::forward<Args>(args)...);
-  }
 };
 
 /// Vector whose `resize` does not initialise trivial elements.
@@ -106,8 +99,8 @@ void compute_leaf_bboxes(const mesh::Mesh<T>& mesh, int dim,
         = mesh::entities_to_geometry(mesh, dim, block, false);
     for (std::size_t i = 0; i < block.size(); ++i)
     {
-      std::span<const std::int32_t> nodes(xdofs.data() + i * shape[1],
-                                          shape[1]);
+      std::span<const std::int32_t> nodes
+          = std::span(xdofs).subspan(i * shape[1], shape[1]);
       std::array<T, 6> b;
       std::copy_n(std::next(xg.begin(), 3 * nodes.front()), 3, b.begin());
       std::copy_n(std::next(xg.begin(), 3 * nodes.front()), 3,
@@ -123,8 +116,8 @@ void compute_leaf_bboxes(const mesh::Mesh<T>& mesh, int dim,
 
       for (std::size_t j = 0; j < 3; ++j)
       {
-        b[j] = b[j] - padding;
-        b[3 + j] = b[3 + j] + padding;
+        b[j] -= padding;
+        b[3 + j] += padding;
       }
       leaves[b0 + i] = {b, block[i]};
     }
@@ -153,7 +146,7 @@ std::array<T, 6> compute_bbox_of_bboxes(std::span<const LeafBox<T>> leaf_bboxes)
 //------------------------------------------------------------------------------
 /// @brief Build the subtree over `leaf_bboxes` into nodes `[node0, node0
 /// + 2 * leaf_bboxes.size() - 1)`, in post-order: the left subtree,
-/// the right subtree, then the root.
+/// the right subtree, then the root, which is the last node.
 ///
 /// With `num_threads > 1`, the two subtrees of a split are built
 /// concurrently, each with half of the threads. Every split is the
@@ -166,12 +159,11 @@ std::array<T, 6> compute_bbox_of_bboxes(std::span<const LeafBox<T>> leaf_bboxes)
 /// @param[out] bbox_coordinates Box of each node.
 /// @param[in] node0 First node of the subtree.
 /// @param[in] num_threads Number of threads to use.
-/// @return Index of the root node of the subtree.
 template <std::floating_point T>
-std::int32_t _build_from_leaf(std::span<LeafBox<T>> leaf_bboxes,
-                              std::span<std::int32_t> bboxes,
-                              std::span<T> bbox_coordinates, std::int32_t node0,
-                              int num_threads)
+void _build_from_leaf(std::span<LeafBox<T>> leaf_bboxes,
+                      std::span<std::int32_t> bboxes,
+                      std::span<T> bbox_coordinates, std::int32_t node0,
+                      int num_threads)
 {
   if (leaf_bboxes.size() == 1)
   {
@@ -180,13 +172,13 @@ std::int32_t _build_from_leaf(std::span<LeafBox<T>> leaf_bboxes,
     bboxes[2 * node0] = entity_index;
     bboxes[2 * node0 + 1] = entity_index;
     std::ranges::copy(b, std::next(bbox_coordinates.begin(), 6 * node0));
-    return node0;
+    return;
   }
 
   // Threads are not worth starting for small subtrees
-  constexpr std::size_t min_leaves_per_thread = 1 << 14;
-  num_threads = std::min<std::size_t>(
-      num_threads, leaf_bboxes.size() / min_leaves_per_thread + 1);
+  constexpr std::int64_t min_leaves_per_thread = 1 << 13;
+  num_threads = common::num_sub_ranges(leaf_bboxes.size(), num_threads,
+                                       min_leaves_per_thread);
 
   // Compute bounding box of all bounding boxes
   std::array<T, 6> b;
@@ -196,24 +188,16 @@ std::int32_t _build_from_leaf(std::span<LeafBox<T>> leaf_bboxes,
   {
     // Min and max are exact, so combining partial boxes in any order
     // gives the serial box
-    std::vector<std::array<T, 6>> b_t(
+    std::vector<LeafBox<T>> b_t(
         common::num_sub_ranges(leaf_bboxes.size(), num_threads));
     common::for_each_range(
         leaf_bboxes.size(), num_threads,
         [leaf_bboxes, &b_t](int t, std::int64_t i0, std::int64_t i1)
         {
-          b_t[t] = compute_bbox_of_bboxes<T>(
-              std::span<const LeafBox<T>>(leaf_bboxes.subspan(i0, i1 - i0)));
+          b_t[t].box
+              = compute_bbox_of_bboxes<T>(leaf_bboxes.subspan(i0, i1 - i0));
         });
-    b = b_t.front();
-    for (const std::array<T, 6>& bt : b_t)
-    {
-      for (std::size_t j = 0; j < 3; ++j)
-      {
-        b[j] = std::min(b[j], bt[j]);
-        b[3 + j] = std::max(b[3 + j], bt[3 + j]);
-      }
-    }
+    b = compute_bbox_of_bboxes<T>(b_t);
   }
 
   // Sort bounding boxes along longest axis
@@ -223,7 +207,8 @@ std::int32_t _build_from_leaf(std::span<LeafBox<T>> leaf_bboxes,
   const std::size_t axis = std::ranges::distance(
       b_diff.begin(), std::max_element(b_diff.begin(), b_diff.end()));
 
-  auto middle = std::next(leaf_bboxes.begin(), leaf_bboxes.size() / 2);
+  const std::size_t part = leaf_bboxes.size() / 2;
+  auto middle = std::next(leaf_bboxes.begin(), part);
   std::nth_element(leaf_bboxes.begin(), middle, leaf_bboxes.end(),
                    [axis](auto& p0, auto& p1) -> bool
                    {
@@ -233,43 +218,32 @@ std::int32_t _build_from_leaf(std::span<LeafBox<T>> leaf_bboxes,
                    });
 
   // Split bounding boxes into two groups and build each. A subtree with
-  // n leaves has 2n - 1 nodes.
-  const std::size_t part = leaf_bboxes.size() / 2;
-  const std::array<std::int32_t, 2> child_node0{
-      node0, node0 + 2 * static_cast<std::int32_t>(part) - 1};
-  const std::array<int, 2> child_threads{num_threads / 2,
-                                         num_threads - num_threads / 2};
-  std::array<std::int32_t, 2> child;
-  auto build_child = [leaf_bboxes, part, bboxes, bbox_coordinates, &child_node0,
-                      &child_threads, &child](int c)
-  {
-    std::span<LeafBox<T>> leaves_c
-        = c == 0 ? leaf_bboxes.first(part)
-                 : leaf_bboxes.last(leaf_bboxes.size() - part);
-    child[c] = _build_from_leaf(leaves_c, bboxes, bbox_coordinates,
-                                child_node0[c], std::max(child_threads[c], 1));
-  };
-  if (num_threads == 1)
-  {
-    build_child(0);
-    build_child(1);
-  }
-  else
-  {
-    common::for_each_range(2, 2,
-                           [&build_child](std::int64_t c0, std::int64_t c1)
-                           {
-                             for (std::int64_t c = c0; c < c1; ++c)
-                               build_child(c);
-                           });
-  }
+  // n leaves has 2n - 1 nodes. The minimum range size is 1, as each item
+  // is a whole subtree.
+  const std::int32_t node1 = node0 + 2 * part - 1;
+  common::for_each_range(
+      2, num_threads,
+      [leaf_bboxes, bboxes, bbox_coordinates, part, node0, node1,
+       num_threads](std::int64_t c0, std::int64_t c1)
+      {
+        if (c0 == 0)
+        {
+          _build_from_leaf(leaf_bboxes.first(part), bboxes, bbox_coordinates,
+                           node0, std::max(num_threads / 2, 1));
+        }
+        if (c1 == 2)
+        {
+          _build_from_leaf(leaf_bboxes.subspan(part), bboxes, bbox_coordinates,
+                           node1, num_threads - num_threads / 2);
+        }
+      },
+      1);
 
-  // Store bounding box data. The root of the subtree is its last node.
+  // Store bounding box data: the root of each child, then the box
   const std::int32_t node = node0 + 2 * leaf_bboxes.size() - 2;
-  bboxes[2 * node] = child[0];
-  bboxes[2 * node + 1] = child[1];
+  bboxes[2 * node] = node1 - 1;
+  bboxes[2 * node + 1] = node - 1;
   std::ranges::copy(b, std::next(bbox_coordinates.begin(), 6 * node));
-  return node;
 }
 //-----------------------------------------------------------------------------
 /// @brief Build a bounding box tree from leaf boxes.
@@ -393,7 +367,7 @@ public:
       throw std::invalid_argument("num_threads must be >= 1.");
 
     // Initialize entities of given dimension if they don't exist
-    mesh.topology_mutable()->create_entities(tdim);
+    mesh.topology_mutable()->create_entities(tdim, num_threads);
 
     // Get input entities. If not provided, get all local entities of the given
     // dimension (including ghosts)
@@ -415,16 +389,13 @@ public:
           "equal to the topological dimension of the mesh");
     }
 
-    mesh.topology_mutable()->create_connectivity(tdim, mesh.topology()->dim());
+    mesh.topology_mutable()->create_connectivity(tdim, mesh.topology()->dim(),
+                                                 num_threads);
 
     // Create bounding boxes for all mesh entities (leaves)
-    // Threads are not worth starting for a few thousand entities
-    constexpr std::size_t min_entities_per_thread = 4096;
-    const int leaf_threads = std::min<std::size_t>(
-        num_threads, entities_span.size() / min_entities_per_thread + 1);
     impl_bb::uninit_vector<impl_bb::LeafBox<T>> leaf_bboxes(
         entities_span.size());
-    common::for_each_range(entities_span.size(), leaf_threads,
+    common::for_each_range(entities_span.size(), num_threads,
                            [&mesh, tdim, entities_span, padding,
                             &leaf_bboxes](std::int64_t i0, std::int64_t i1)
                            {
