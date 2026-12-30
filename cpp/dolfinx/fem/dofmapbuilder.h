@@ -42,7 +42,7 @@ build_dofmap_data(MPI_Comm comm, const mesh::Topology& topology,
                   const std::vector<ElementDofLayout>& element_dof_layouts,
                   const std::function<std::vector<int>(
                       const graph::AdjacencyList<std::int32_t>&)>& reorder_fn,
-                  int num_threads = 1);
+                  int num_threads);
 
 /// @brief Build a dofmap on a real element, i.e. a single constant dof shared
 /// by all cells.

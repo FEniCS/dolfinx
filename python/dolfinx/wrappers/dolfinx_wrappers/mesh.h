@@ -547,7 +547,7 @@ void declare_mesh(nb::module_& m, std::string_view type)
             topology, elements,
             std::span<const std::int64_t>(nodes.data(), nodes.size()),
             std::span<const std::int64_t>(xdofs.data(), xdofs.size()),
-            std::span<const T>(x.data(), x.size()), dim);
+            std::span<const T>(x.data(), x.size()), dim, nullptr, 1);
       },
       nb::arg("topology"), nb::arg("elements"), nb::arg("nodes"),
       nb::arg("xdofs"), nb::arg("x"), nb::arg("dim"));

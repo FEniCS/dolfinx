@@ -257,7 +257,7 @@ std::pair<DofMap, std::vector<std::int32_t>> DofMap::collapse(
       // Create new element dof layout and reset parent
       ElementDofLayout collapsed_dof_layout = layout.copy();
       auto [_index_map, bs, dofmaps] = build_dofmap_data(
-          dofmap_comm, topology, {collapsed_dof_layout}, reorder_fn);
+          dofmap_comm, topology, {collapsed_dof_layout}, reorder_fn, 1);
       auto index_map
           = std::make_shared<common::IndexMap>(std::move(_index_map));
       return DofMap(layout, index_map, bs, std::move(dofmaps.front()), bs);

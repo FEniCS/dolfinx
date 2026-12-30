@@ -69,7 +69,7 @@ namespace impl
 /// @param[in] num_threads Number of threads. Must be >= 1.
 template <typename T>
 void reorder_list(std::span<T> list, std::span<const std::int32_t> nodemap,
-                  int num_threads = 1)
+                  int num_threads)
 {
   if (nodemap.empty())
     return;

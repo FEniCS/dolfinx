@@ -57,7 +57,7 @@ void fem(nb::module_& m)
         if (topology.entity_types(topology.dim()).size() != 1)
           throw std::invalid_argument("Mixed topology unsupported.");
         auto [map, bs, dofmap] = dolfinx::fem::build_dofmap_data(
-            comm.get(), topology, {layout}, nullptr);
+            comm.get(), topology, {layout}, nullptr, 1);
         return std::tuple(std::move(map), bs, std::move(dofmap));
       },
       nb::arg("comm"), nb::arg("topology"), nb::arg("layout"),

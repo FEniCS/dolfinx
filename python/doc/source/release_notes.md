@@ -54,6 +54,23 @@ the number of threads.
 - In C++, `graph::reorder_rcm` takes a required `num_threads` argument.
   In Python, `graph.reorder_rcm` accepts an optional `num_threads`.
 
+### Explicit thread counts in lower-level C++ functions
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+**Breaking changes**
+
+- The following C++ functions require a `num_threads` argument. Pass `1`
+  to use one thread.
+
+  - `fem::build_dofmap_data`
+  - `graph::build::distribute`, `graph::build::compute_local_to_global`
+    and `graph::build::compute_local_to_local`
+  - `mesh::compute_connectivity`
+  - `mesh::create_geometry`, which also requires `reorder_fn`. Pass
+    `nullptr`, the previous default, to skip the reordering.
+  - `sort_by_perm` for column-major data
+
 ### Intel macOS wheels
 
 DOLFINx has stopped building wheels for Intel Macs (`macosx_x86_64`).
