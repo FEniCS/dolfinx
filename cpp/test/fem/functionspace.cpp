@@ -73,21 +73,11 @@ TEST_CASE("Collapsed dofmap is not a view", "[functionspace]")
   auto mesh
       = std::make_shared<mesh::Mesh<double>>(mesh::create_rectangle<double>(
           MPI_COMM_SELF, {{{0, 0}, {1, 1}}}, {2, 2}, mesh::CellType::triangle));
-  auto P1 = basix::create_element<double>(
-      basix::element::family::P, basix::cell::type::triangle, 1,
-      basix::element::lagrange_variant::unset,
-      basix::element::dpc_variant::unset, false);
+  const fem::FunctionSpace<double> W
+      = fem::create_functionspace<double>(mesh, create_mixed_element());
 
-  // Mixed (vector P1, P1) element. The dofmap is rebuilt when collapsing
-  // the vector sub-space, and extracted when collapsing the scalar one.
-  using element_ptr = std::shared_ptr<const fem::FiniteElement<double>>;
-  const std::vector<element_ptr> elements{
-      std::make_shared<const fem::FiniteElement<double>>(
-          P1, 2, std::vector<std::size_t>{2}),
-      std::make_shared<const fem::FiniteElement<double>>(P1, 2)};
-  const fem::FunctionSpace<double> W = fem::create_functionspace<double>(
-      mesh, std::make_shared<const fem::FiniteElement<double>>(elements));
-
+  // The dofmap is rebuilt when collapsing the vector sub-space, and
+  // extracted when collapsing the scalar one
   for (int i : {0, 1})
   {
     const fem::FunctionSpace<double> V = W.sub({i});
