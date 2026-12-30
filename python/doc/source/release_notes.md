@@ -239,6 +239,8 @@ Python wrappers by `dolfinx.has_debug_wrappers`.
   of degree 3 or higher. Use `dolfinx.fem.functionspace` and its `dofmap`
   instead.
 
+[#4848](https://github.com/FEniCS/dolfinx/pull/4848).
+
 ## v0.12.0
 
 Since v0.11.0 we have merged 371 pull requests into DOLFINx, with contributions from 17 people.
