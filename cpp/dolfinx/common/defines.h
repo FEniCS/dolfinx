@@ -21,7 +21,12 @@ consteval std::string_view ufcx_signature() { return UFCX_SIGNATURE; }
 /// not known)
 consteval std::string_view git_commit_hash() { return DOLFINX_GIT_COMMIT_HASH; }
 
-/// Return true if assertions are enabled in the linked DOLFINx library.
+/// Return true if the linked DOLFINx library was compiled in debugging
+/// mode, i.e., with assertions on.
+///
+/// @note Compiled into the library, rather than `consteval`, because the
+/// caller's `NDEBUG` setting can differ from the library's. Checks in
+/// header (template) code follow the caller's `NDEBUG` instead.
 bool has_debug();
 
 /// Return true if DOLFINx is compiled with PETSc

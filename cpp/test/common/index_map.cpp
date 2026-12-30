@@ -419,10 +419,12 @@ void test_index_map_preconditions()
   CHECK(submap.size_local() == 1);
   CHECK(submap_to_map == valid_indices);
   CHECK_FALSE(owners_changed);
+}
 
-  if (!dolfinx::has_debug())
-    return;
-
+// Preconditions that the library checks only when it is compiled with
+// assertions on.
+void test_index_map_debug_preconditions()
+{
   const int mpi_size = dolfinx::MPI::size(MPI_COMM_WORLD);
   const int owner = (dolfinx::MPI::rank(MPI_COMM_WORLD) + 1) % mpi_size;
   const std::vector<std::int64_t> ghosts = {0};
@@ -462,6 +464,7 @@ void test_index_map_preconditions()
     }
   }
 
+  const common::IndexMap map(MPI_COMM_WORLD, 1);
   const std::vector<std::int32_t> duplicate_indices = {0, 0};
   const std::vector<std::int32_t> out_of_range_indices = {1};
   CHECK_THROWS_AS(common::create_sub_index_map(map, duplicate_indices),
@@ -669,6 +672,8 @@ TEST_CASE("IndexMap stats", "[index_map_stats]")
 TEST_CASE("IndexMap preconditions", "[index_map_preconditions]")
 {
   CHECK_NOTHROW(test_index_map_preconditions());
+  if (dolfinx::has_debug())
+    CHECK_NOTHROW(test_index_map_debug_preconditions());
 }
 
 TEST_CASE("Compute owned IndexMap indices", "[index_map_owned_indices]")
