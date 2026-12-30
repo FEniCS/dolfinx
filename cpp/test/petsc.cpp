@@ -143,7 +143,7 @@ TEST_CASE("PETSc insertion for any matrix and data block sizes", "[petsc]")
     }
 
     auto add = la::petsc::Matrix::set_fn(A, ADD_VALUES);
-    CHECK(add(rows, bs0, cols, bs1, x) == 0);
+    add(rows, bs0, cols, bs1, x);
     CHECK(MatAssemblyBegin(A, MAT_FINAL_ASSEMBLY) == 0);
     CHECK(MatAssemblyEnd(A, MAT_FINAL_ASSEMBLY) == 0);
 

@@ -49,7 +49,8 @@ concept BlockSize = std::same_as<std::remove_cvref_t<T>, int>
 /// indices, the row data block size, process-local column block
 /// indices, the column data block size, and a row-major array of values
 /// of shape `(rows.size() * bs0, cols.size() * bs1)`. Block sizes
-/// satisfy BlockSize.
+/// satisfy BlockSize. Any return value is ignored; report errors by
+/// throwing an exception.
 template <class U, class T>
 concept MatSet
     = std::invocable<U, std::span<const std::int32_t>, int,
