@@ -596,7 +596,8 @@ def set_bc_diagonal(
 class MatrixInsertionCallback(typing.Protocol):
     """Callback that inserts an element matrix into a matrix.
 
-    Called with positional arguments. See :func:`assemble_matrix_fn`.
+    Called with positional arguments. Raise an exception to report an
+    error. See :func:`assemble_matrix_fn`.
 
     Args:
         rows: Process-local row block indices.
@@ -604,9 +605,6 @@ class MatrixInsertionCallback(typing.Protocol):
         cols: Process-local column block indices.
         bs1: Column block size.
         vals: Values, with shape ``(len(rows) * bs0, len(cols) * bs1)``.
-
-    Returns:
-        ``0`` on success.
     """
 
     def __call__(
@@ -617,7 +615,7 @@ class MatrixInsertionCallback(typing.Protocol):
         bs1: int,
         vals: npt.NDArray,
         /,
-    ) -> int:
+    ) -> None:
         """Insert an element matrix."""
         ...
 

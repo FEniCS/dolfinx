@@ -123,8 +123,12 @@ public:
   /// returned subspace should be stored by the caller to avoid repeated
   /// re-computation of the subspace.
   ///
-  /// @param[in] component Subspace component.
+  /// @param[in] component Subspace index at each level, e.g.
+  /// `W.sub({0, 1})` is the same subspace as `W.sub({0}).sub({1})`.
   /// @return A subspace.
+  /// @throws std::invalid_argument If `component` is empty, or has more
+  /// levels than the element.
+  /// @throws std::out_of_range If a subspace index is out of range.
   FunctionSpace sub(const std::vector<int>& component) const
   {
     assert(_mesh);
