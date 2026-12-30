@@ -323,7 +323,8 @@ void graph(nb::module_& m)
       "always supplied, regardless of ghost_mode. Pass the result as "
       "create_mesh's partitioner argument.");
 
-  m.def("reorder_rcm", &dolfinx::graph::reorder_rcm, nb::arg("graph"));
+  m.def("reorder_rcm", &dolfinx::graph::reorder_rcm, nb::arg("graph"),
+        nb::arg("num_threads"));
 
   nb::class_<GeometricReorderer>(
       m, "GeometricReorderer",

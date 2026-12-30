@@ -35,6 +35,18 @@ TEST_CASE("num_sub_ranges", "[threading]")
   CHECK(num_sub_ranges(10, 4, 1) == 4);
 }
 
+TEST_CASE("fetch_add wraps signed counters", "[threading]")
+{
+  const bool atomic = GENERATE(false, true);
+  constexpr auto max = std::numeric_limits<std::int32_t>::max();
+  constexpr auto min = std::numeric_limits<std::int32_t>::min();
+  std::int32_t x = max;
+  CHECK(dolfinx::common::fetch_add(x, 1, atomic) == max);
+  CHECK(x == min);
+  CHECK(dolfinx::common::fetch_add(x, -1, atomic) == min);
+  CHECK(x == max);
+}
+
 TEST_CASE("for_each_range covers the range once", "[threading]")
 {
   const std::int64_t n = GENERATE(0, 1, 2, 7, 1000,

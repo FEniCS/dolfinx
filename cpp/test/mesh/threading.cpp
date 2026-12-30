@@ -32,6 +32,7 @@
 #include <dolfinx/mesh/Mesh.h>
 #include <dolfinx/mesh/Topology.h>
 #include <dolfinx/mesh/cell_types.h>
+#include <dolfinx/mesh/generation.h>
 #include <dolfinx/mesh/graphbuild.h>
 #include <dolfinx/mesh/utils.h>
 #include <memory>
@@ -176,6 +177,33 @@ TEST_CASE("Threaded mesh creation matches serial", "[mesh][threading]")
   }
 }
 
+TEST_CASE("Threaded connectivity includes ghost vertices", "[mesh][threading]")
+{
+  MPI_Comm comm = MPI_COMM_WORLD;
+  if (dolfinx::MPI::size(comm) == 1)
+    SKIP("Requires a distributed mesh");
+
+  mesh::Mesh<double> m = mesh::create_box<double>(
+      comm, {{{0, 0, 0}, {1, 1, 1}}}, {20, 20, 20}, mesh::CellType::tetrahedron,
+      {}, mesh::GhostMode::shared_facet);
+  mesh::Topology& serial = *m.topology_mutable();
+  serial.create_entities(1);
+  serial.create_entities(2);
+
+  // Both computations start from the same numbered entities.
+  mesh::Topology threaded(serial);
+  serial.create_connectivity(1, 2, 1);
+  threaded.create_connectivity(1, 2, 4);
+  for (auto [d0, d1] : {std::pair{1, 2}, std::pair{2, 1}})
+  {
+    auto ref = serial.connectivity(d0, d1);
+    auto actual = threaded.connectivity(d0, d1);
+    REQUIRE(ref);
+    REQUIRE(actual);
+    CHECK(*actual == *ref);
+  }
+}
+
 TEST_CASE("Mesh creation rejects num_threads < 1", "[mesh][threading]")
 {
   MPI_Comm comm = MPI_COMM_WORLD;
@@ -214,7 +242,7 @@ TEST_CASE("Cell reordering uses the graph of retained cells",
         num_dropped * mesh::num_cell_vertices(cell_type));
     const auto [graph, facets, facet_width, attached_cells]
         = mesh::build_local_dual_graph(types, {retained}, 2, 1);
-    const std::vector<std::int32_t> remap = graph::reorder_rcm(graph);
+    const std::vector<std::int32_t> remap = graph::reorder_rcm(graph, 1);
     const graph::reorder_graph_fn reorder
         = [&graph, &remap](const graph::AdjacencyList<std::int32_t>& actual)
     {

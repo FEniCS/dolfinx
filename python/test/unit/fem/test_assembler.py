@@ -280,7 +280,7 @@ def test_assemble_non_square_block_sizes(block_mode, vector_test) -> None:
     x.array[:num_owned] = f.x.array[:num_owned]
     x.scatter_forward()
     y = A.to_scipy() @ x.array
-    tol = float(100 * np.finfo(default_scalar_type()).eps)
+    tol = float(100 * np.finfo(default_real_type).eps)
     np.testing.assert_allclose(y, b.array[: y.size], rtol=tol, atol=tol)
 
 
@@ -1339,7 +1339,7 @@ class TestPETScAssemblers:
 
         constants = pack_constants(J)
         coeffs = pack_coefficients(J)
-        tol = float(100 * np.finfo(default_scalar_type()).eps)
+        tol = float(100 * np.finfo(default_real_type).eps)
         for c in [(None, None), (None, coeffs), (constants, None), (constants, coeffs)]:
             A = petsc_assemble_matrix(J, constants=c[0], coeffs=c[1], kind=kind)
             A.assemble()

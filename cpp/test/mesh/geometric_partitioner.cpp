@@ -306,7 +306,9 @@ TEST_CASE("Default RCM cell reordering", "[geometric_partitioner]")
       MPI_COMM_SELF, MPI_COMM_SELF, std::span<const std::int64_t>(cells),
       element, MPI_COMM_SELF, x, {4, 2}, graph::Partitioner{},
       mesh::GhostMode::none, 2, 1);
-  const graph::Reorder reorder = graph::reorder_graph_fn(graph::reorder_rcm);
+  const graph::Reorder reorder
+      = graph::reorder_graph_fn([](const graph::AdjacencyList<std::int32_t>& g)
+                                { return graph::reorder_rcm(g, 1); });
   mesh::Mesh<double> msh_rcm = mesh::create_mesh(
       MPI_COMM_SELF, MPI_COMM_SELF, std::span<const std::int64_t>(cells),
       element, MPI_COMM_SELF, x, {4, 2}, graph::Partitioner{},

@@ -240,7 +240,10 @@ std::pair<DofMap, std::vector<std::int32_t>> DofMap::collapse(
 {
   logger().debug("DofMap::collapse");
   if (!reorder_fn)
-    reorder_fn = graph::reorder_rcm;
+  {
+    reorder_fn = [](const graph::AdjacencyList<std::int32_t>& g)
+    { return graph::reorder_rcm(g, 1); };
+  }
   // Create new dofmap
   auto create_subdofmap
       = [](MPI_Comm dofmap_comm, auto index_map_bs, auto& layout,

@@ -31,7 +31,36 @@ from dolfinx.la import Vector
 if not dolfinx.has_petsc4py:
     raise RuntimeError("DOLFINx has not been built with petsc4py support.")
 
-__all__ = ["assign", "create_vector", "create_vector_wrap", "set_diagonal"]
+if typing.TYPE_CHECKING:
+    from dolfinx.la._petsc_kernels import cffi_utils, ctypes_utils, numba_utils
+
+__all__ = [
+    "assign",
+    "cffi_utils",
+    "create_vector",
+    "create_vector_wrap",
+    "ctypes_utils",
+    "numba_utils",
+    "set_diagonal",
+]
+
+# Loaded on first access: the class bodies load the PETSc library and
+# try to import Numba
+_KERNEL_BINDINGS = ("cffi_utils", "ctypes_utils", "numba_utils")
+
+
+def __getattr__(name: str) -> typing.Any:
+    """Import the PETSc C-function bindings on first access."""
+    if name in _KERNEL_BINDINGS:
+        import dolfinx.la._petsc_kernels
+
+        return getattr(dolfinx.la._petsc_kernels, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    """List module attributes, including the lazily loaded bindings."""
+    return sorted(set(globals()) | set(_KERNEL_BINDINGS))
 
 
 def _ghost_update(

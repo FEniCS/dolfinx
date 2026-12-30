@@ -368,14 +368,19 @@ class Topology:
         """Return the MPI communicator associated with the topology."""
         return self._cpp_object.comm
 
-    def create_connectivity(self, d0: int, d1: int) -> None:
+    def create_connectivity(self, d0: int, d1: int, num_threads: int = 1) -> None:
         """Build entity connectivity ``d0 -> d1``.
+
+        Entities of dimension ``d0`` and ``d1`` are created if they do
+        not exist.
 
         Args:
             d0: Dimension of entities connectivity is from.
             d1: Dimension of entities connectivity is to.
+            num_threads: Number of threads to use. Must be >= 1. The
+                result does not depend on it.
         """
-        self._cpp_object.create_connectivity(d0, d1)
+        self._cpp_object.create_connectivity(d0, d1, num_threads)
 
     def create_entities(self, dim: int, num_threads: int = 1) -> bool:
         """Create entities of given topological dimension.
@@ -1396,7 +1401,7 @@ def _create_mesh_coordinate_element(
 ) -> tuple[_CoordinateElement, ufl.Mesh | None]:
     """Create a coordinate element and UFL domain from a mesh element."""
     if isinstance(e, ufl.domain.Mesh):
-        e_ufl = e.ufl_coordinate_element()
+        e_ufl = typing.cast(basix.ufl._ElementBase, e.ufl_coordinate_element())
         return _coordinate_element_from_basix(e_ufl.basix_element), e
     if isinstance(e, basix.finite_element.FiniteElement):
         cmap = _coordinate_element_from_basix(e)
