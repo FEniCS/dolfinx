@@ -66,8 +66,10 @@ Dokken](https://github.com/jorgensd)
 
 `functionspace`, `create_dofmaps`, `FunctionSpace.collapse` and
 `Function.collapse` accept an optional `num_threads`, as do the
-corresponding C++ functions. The results do not depend on the number of
-threads.
+corresponding C++ functions. Collapsing uses the threads only when the
+collapsed dofmap has a block structure that the parent does not, e.g.
+for a vector-valued subspace of a mixed space. The results do not depend
+on the number of threads.
 
 [#4812](https://github.com/FEniCS/dolfinx/pull/4812).
 

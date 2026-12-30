@@ -700,10 +700,9 @@ class Function(ufl.Coefficient, Generic[Scalar]):
         """Create a collapsed version of this Function.
 
         Args:
-            num_threads: Number of threads to use. Must be >= 1.
-                Used only when the collapsed dofmap is rebuilt to have a
-                block structure, e.g. for a vector-valued subspace of a
-                mixed space; otherwise the collapse is serial.
+            num_threads: Number of threads to use. Must be >= 1. See
+                :meth:`FunctionSpace.collapse` for when the threads are
+                used.
         """
         u_collapsed = self._cpp_object.collapse(num_threads)
         V_collapsed = FunctionSpace(
