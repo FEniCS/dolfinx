@@ -14,6 +14,7 @@ import basix
 from basix.ufl import element, mixed_element
 from dolfinx import default_real_type
 from dolfinx.fem import Function, FunctionSpace, functionspace
+from dolfinx.graph import partitioner as graph_partitioner
 from dolfinx.mesh import create_mesh, create_unit_cube
 from ufl import Cell, Mesh, TestFunction, TrialFunction, grad
 
@@ -182,9 +183,19 @@ def test_clone(W) -> None:
 @pytest.mark.parametrize("num_threads", [2, 4])
 def test_threads(num_threads: int) -> None:
     """Thread count does not change created or collapsed dofmaps."""
+    # Partition once: repeated partitioner calls can produce different
+    # partitions
+    destinations = None
+
+    def partitioner(*args):
+        nonlocal destinations
+        if destinations is None:
+            destinations = graph_partitioner()(*args)
+        return destinations
+
     spaces = []
     for n in (1, num_threads):
-        msh = create_unit_cube(MPI.COMM_WORLD, 20, 20, 20)
+        msh = create_unit_cube(MPI.COMM_WORLD, 20, 20, 20, partitioner=partitioner)
         P2 = element(
             "Lagrange", msh.basix_cell(), 2, shape=(msh.geometry.dim,), dtype=default_real_type
         )
