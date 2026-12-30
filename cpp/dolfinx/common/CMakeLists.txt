@@ -22,6 +22,7 @@ target_sources(
         TimeLogger.h
         Timer.h
         defines.h
+        dispatch.h
         dolfinx_common.h
         dolfinx_doc.h
         local_range.h

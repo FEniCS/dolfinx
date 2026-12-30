@@ -18,6 +18,7 @@
 #include <concepts>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
+#include <dolfinx/common/dispatch.h>
 #include <dolfinx/common/math.h>
 #include <dolfinx/la/utils.h>
 #include <dolfinx/mesh/Mesh.h>
@@ -463,33 +464,6 @@ void discrete_gradient(mesh::Topology& topology,
   }
 }
 
-namespace impl
-{
-/// @brief Call `f` with the row and column block sizes as compile-time
-/// constants for the mixed pairs (2, 1), (1, 2), (3, 1) and (1, 3), and
-/// otherwise as dispatch_bs does.
-/// @param[in] bs0 Row block size.
-/// @param[in] bs1 Column block size.
-/// @param[in] f Callable taking the two block sizes.
-template <typename F>
-void dispatch_bs_pairs(int bs0, int bs1, F&& f)
-{
-  using One = std::integral_constant<int, 1>;
-  using Two = std::integral_constant<int, 2>;
-  using Three = std::integral_constant<int, 3>;
-  if (bs0 == 2 and bs1 == 1)
-    f(Two{}, One{});
-  else if (bs0 == 1 and bs1 == 2)
-    f(One{}, Two{});
-  else if (bs0 == 3 and bs1 == 1)
-    f(Three{}, One{});
-  else if (bs0 == 1 and bs1 == 3)
-    f(One{}, Three{});
-  else
-    dispatch_bs(bs0, bs1, f);
-}
-} // namespace impl
-
 /// @brief Assemble an interpolation operator matrix.
 ///
 /// The interpolation operator \f$A\f$ interpolates a function in the
@@ -832,7 +806,7 @@ void interpolation_matrix(const FunctionSpace<U>& V0,
       }
     }
     // Specialise the block sizes for the insertion only
-    impl::dispatch_bs_pairs(
+    common::impl::dispatch_bs_mixed(
         row_bs, col_bs,
         [&mat_add, rows = dofmap1->cell_dofs(c), cols = dofmap0->cell_dofs(c),
          &Ab](auto bs0, auto bs1) { mat_add(rows, bs0, cols, bs1, Ab); });

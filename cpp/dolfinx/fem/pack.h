@@ -19,6 +19,7 @@
 #include <cassert>
 #include <concepts>
 #include <cstdint>
+#include <dolfinx/common/dispatch.h>
 #include <dolfinx/mesh/EntityMap.h>
 #include <dolfinx/mesh/Mesh.h>
 #include <dolfinx/mesh/Topology.h>
@@ -30,7 +31,6 @@
 #include <ranges>
 #include <span>
 #include <stdexcept>
-#include <type_traits>
 #include <vector>
 
 /// @file pack.h
@@ -159,21 +159,7 @@ void pack_coefficient_entity(std::span<T> c, int cstride,
     }
   };
 
-  switch (bs)
-  {
-  case 1:
-    pack_for_bs(std::integral_constant<int, 1>());
-    break;
-  case 2:
-    pack_for_bs(std::integral_constant<int, 2>());
-    break;
-  case 3:
-    pack_for_bs(std::integral_constant<int, 3>());
-    break;
-  default:
-    pack_for_bs(bs);
-    break;
-  }
+  common::impl::dispatch_bs(bs, pack_for_bs);
 }
 } // namespace impl
 
