@@ -210,6 +210,11 @@ def test_threads() -> None:
             np.testing.assert_array_equal(X1.dofmap.index_map.ghosts, X0.dofmap.index_map.ghosts)
         np.testing.assert_array_equal(dofs1[0], dofs0[0])
 
+    # Blocked and scalar subspaces are collapsed differently
+    for i in range(W0.num_sub_spaces):
+        with pytest.raises(ValueError):
+            W0.sub(i).collapse(num_threads=0)
+
 
 def test_collapse(W, V) -> None:
     with pytest.raises(ValueError):

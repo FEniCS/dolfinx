@@ -240,6 +240,9 @@ std::pair<DofMap, std::vector<std::int32_t>> DofMap::collapse(
     int num_threads) const
 {
   logger().debug("DofMap::collapse");
+  if (num_threads < 1)
+    throw std::invalid_argument("num_threads must be >= 1.");
+
   if (!reorder_fn)
   {
     reorder_fn = [num_threads](const graph::AdjacencyList<std::int32_t>& g)
