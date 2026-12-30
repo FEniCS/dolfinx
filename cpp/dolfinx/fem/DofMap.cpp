@@ -63,13 +63,10 @@ fem::DofMap build_blocked_dofmap(
   {
     const std::vector<std::uint32_t>& cell_info
         = topology.get_cell_permutation_info();
-    const int num_dofs = layout.num_dofs();
-    const std::int32_t num_cells = dofmaps.front().size() / num_dofs;
-    for (std::int32_t c = 0; c < num_cells; ++c)
-    {
-      permute_inv(std::span(dofmaps.front().data() + c * num_dofs, num_dofs),
-                  cell_info[c]);
-    }
+    const std::size_t num_dofs = layout.num_dofs();
+    std::span<std::int32_t> dofs(dofmaps.front());
+    for (std::size_t c = 0; c < dofs.size() / num_dofs; ++c)
+      permute_inv(dofs.subspan(c * num_dofs, num_dofs), cell_info[c]);
   }
 
   // Collapsed dofmap is not a view, so discard the parent data
