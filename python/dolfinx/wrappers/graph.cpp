@@ -323,7 +323,8 @@ void graph(nb::module_& m)
       "always supplied, regardless of ghost_mode. Pass the result as "
       "create_mesh's partitioner argument.");
 
-  m.def("reorder_rcm", &dolfinx::graph::reorder_rcm, nb::arg("graph"));
+  m.def("reorder_rcm", &dolfinx::graph::reorder_rcm, nb::arg("graph"),
+        nb::arg("num_threads"));
 
   nb::class_<GeometricReorderer>(
       m, "GeometricReorderer",
@@ -350,15 +351,16 @@ void graph(nb::module_& m)
       "distribute",
       [](const MPICommWrapper comm,
          nb::ndarray<const std::int64_t, nb::ndim<2>, nb::c_contig> list,
-         const dolfinx::graph::AdjacencyList<std::int32_t>& destinations)
+         const dolfinx::graph::AdjacencyList<std::int32_t>& destinations,
+         int num_threads)
       {
         std::size_t shape1 = list.shape(1);
         auto [recv, src, orig_idx, ghost_owners]
             = dolfinx::graph::build::distribute(
                 comm.get(),
                 std::span<const std::int64_t>(list.data(), list.size()),
-                {static_cast<std::size_t>(list.shape(0)), shape1},
-                destinations);
+                {static_cast<std::size_t>(list.shape(0)), shape1}, destinations,
+                num_threads);
         std::size_t num_recv = shape1 > 0 ? recv.size() / shape1 : 0;
         return std::make_tuple(as_nbarray(std::move(recv), {num_recv, shape1}),
                                as_nbarray(std::move(src)),
@@ -366,6 +368,7 @@ void graph(nb::module_& m)
                                as_nbarray(std::move(ghost_owners)));
       },
       nb::arg("comm"), nb::arg("list"), nb::arg("destinations"),
+      nb::arg("num_threads"),
       "Distribute rows of a fixed-degree array (e.g. mesh cells, shape "
       "(num_nodes, degree)) to destination ranks, using a scalable "
       "neighbourhood exchange. `destinations` gives the destination "

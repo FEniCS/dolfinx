@@ -10,12 +10,14 @@
 #include "cell_types.h"
 #include "graphbuild.h"
 #include <algorithm>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/log.h>
 #include <dolfinx/common/math.h>
 #include <dolfinx/common/sort.h>
+#include <dolfinx/common/threading.h>
 #include <dolfinx/fem/ElementDofLayout.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <dolfinx/graph/partition.h>
@@ -42,7 +44,8 @@ std::vector<std::int64_t> mesh::impl::reorder_cells(
     const std::vector<std::vector<int>>& ghost_owners,
     std::vector<std::vector<std::int64_t>>& cells,
     std::vector<std::span<std::int64_t>>& cells_v,
-    std::vector<std::vector<std::int64_t>>& original_idx, int num_threads)
+    std::vector<std::vector<std::int64_t>>& original_idx,
+    std::optional<LocalDualGraph> local_dual_graph, int num_threads)
 {
   // Build local dual graph for owned cells to (i) get list of vertices
   // on the process boundary and (ii) apply re-ordering to cells for
@@ -67,22 +70,34 @@ std::vector<std::int64_t> mesh::impl::reorder_cells(
 
     // Build local dual graph for cell type, from the owned (non-ghost)
     // cells only
-    auto [graph, unmatched_facets, max_v, _facet_attached_cells]
-        = build_local_dual_graph(std::vector{celltypes[i]},
-                                 std::vector{cells_v_owned},
-                                 max_facet_to_cell_links, num_threads);
+    auto [graph, unmatched_facets, max_v]
+        = [&local_dual_graph, &celltypes, i, cells_v_owned,
+           max_facet_to_cell_links, num_threads]()
+    {
+      if (local_dual_graph)
+      {
+        assert(celltypes.size() == 1);
+        return std::move(*local_dual_graph);
+      }
+      auto [local, unmatched, facet_width, attached_cells]
+          = build_local_dual_graph(std::span(celltypes).subspan(i, 1),
+                                   {cells_v_owned}, max_facet_to_cell_links,
+                                   num_threads);
+      return LocalDualGraph{std::move(local), std::move(unmatched),
+                            facet_width};
+    }();
 
     // Store unmatched_facets for current cell type
     facets.emplace_back(std::move(unmatched_facets), max_v);
 
     // Compute graph reordering.
     const std::vector<std::int32_t> remap = std::visit(
-        [cell_centroids, gdim, cell_offset, num_owned_cells,
-         &graph](const auto& fn) -> std::vector<std::int32_t>
+        [cell_centroids, gdim, cell_offset, num_owned_cells, &graph,
+         num_threads](const auto& fn) -> std::vector<std::int32_t>
         {
           using F = std::decay_t<decltype(fn)>;
           if constexpr (std::is_same_v<F, graph::reorder_graph_fn>)
-            return fn ? fn(graph) : graph::reorder_rcm(graph);
+            return fn ? fn(graph) : graph::reorder_rcm(graph, num_threads);
           else
           {
             if (!fn)
@@ -96,6 +111,7 @@ std::vector<std::int64_t> mesh::impl::reorder_cells(
           }
         },
         reorder_fn);
+    graph = graph::AdjacencyList<std::int32_t>(0); // Free memory
 
     // Validate that the reordering function returned a permutation of
     // [0, num_owned_cells), since remap is used as one below (both as a
@@ -122,27 +138,21 @@ std::vector<std::int64_t> mesh::impl::reorder_cells(
 
     cell_offset += gdim * num_owned_cells;
 
-    // Update 'original' indices
-    const std::vector<std::int64_t>& orig_idx = original_idx[i];
-    std::vector<std::int64_t> _original_idx(orig_idx.size());
-    std::copy_n(orig_idx.rbegin(), ghost_owners[i].size(),
-                _original_idx.rbegin());
-    {
-      for (std::size_t j = 0; j < remap.size(); ++j)
-        _original_idx[remap[j]] = orig_idx[j];
-    }
-    original_idx[i] = _original_idx;
+    // Update 'original' indices of the owned cells
+    impl::reorder_list(std::span(original_idx[i].data(), remap.size()), remap,
+                       num_threads);
 
     // Reorder cells. `cells_v[i]` aliases `cells[i]` for 'P1
     // geometry', where the two reorderings are the same operation on
     // the same buffer.
     impl::reorder_list(
-        std::span(cells_v[i].data(), remap.size() * num_cell_vertices), remap);
+        std::span(cells_v[i].data(), remap.size() * num_cell_vertices), remap,
+        num_threads);
     if (cells_v[i].data() != cells[i].data())
     {
       impl::reorder_list(
           std::span(cells[i].data(), remap.size() * doflayouts[i].num_dofs()),
-          remap);
+          remap, num_threads);
     }
   }
 
@@ -194,10 +204,7 @@ std::vector<std::int64_t> mesh::impl::reorder_cells(
     }
 
     // Compute row permutation
-    std::vector<std::span<const std::int64_t>> facets0_view(facets0.begin(),
-                                                            facets0.end());
-    const std::vector<std::int32_t> perm = dolfinx::sort_by_perm(
-        std::span<std::span<const std::int64_t>>(facets0_view));
+    const std::vector<std::int32_t> perm = dolfinx::sort_by_perm(facets0);
 
     // For facets in facets0 that appear only once, store the facet
     // vertices
@@ -304,8 +311,12 @@ bool mesh::is_vertex_dof_layout(CellType cell_type,
 }
 //-----------------------------------------------------------------------------
 std::vector<std::int32_t> mesh::exterior_facet_indices(const Topology& topology,
-                                                       int facet_type_idx)
+                                                       int facet_type_idx,
+                                                       int num_threads)
 {
+  if (num_threads < 1)
+    throw std::invalid_argument("num_threads must be >= 1.");
+
   const int tdim = topology.dim();
   if (facet_type_idx < 0
       or static_cast<std::size_t>(facet_type_idx)
@@ -330,25 +341,27 @@ std::vector<std::int32_t> mesh::exterior_facet_indices(const Topology& topology,
         "Facet to cell connectivity has not been computed.");
   }
 
-  // Find all owned facets (not ghost) with only one attached cell
+  // Owned facets (not ghost) with only one attached cell, less those on
+  // an internal inter-process boundary (sorted)
   auto facet_map = topology.index_maps(tdim - 1).at(facet_type_idx);
-  std::vector<std::int32_t> facets;
-  for (std::int32_t f = 0; f < facet_map->size_local(); ++f)
-  {
-    std::int32_t num_cells = 0;
-    for (const auto& c : f_to_c)
-      num_cells += c->num_links(f);
-    if (num_cells == 1)
-      facets.push_back(f);
-  }
-
-  // Remove facets on internal inter-process boundary
-  std::vector<std::int32_t> ext_facets;
-  std::ranges::set_difference(facets,
-                              topology.interprocess_facets(facet_type_idx),
-                              std::back_inserter(ext_facets));
-
-  return ext_facets;
+  std::span<const std::int32_t> interprocess
+      = topology.interprocess_facets(facet_type_idx);
+  return common::collect<std::int32_t>(
+      facet_map->size_local(), num_threads,
+      [&f_to_c, interprocess](std::int32_t f0, std::int32_t f1,
+                              std::vector<std::int32_t>& facets)
+      {
+        for (std::int32_t f = f0; f < f1; ++f)
+        {
+          std::int32_t num_cells = 0;
+          for (const auto& c : f_to_c)
+            num_cells += c->num_links(f);
+          if (num_cells == 1 and !std::ranges::binary_search(interprocess, f))
+          {
+            facets.push_back(f);
+          }
+        }
+      });
 }
 //------------------------------------------------------------------------------
 std::vector<std::int32_t> mesh::exterior_facet_indices(const Topology& topology)
@@ -365,8 +378,11 @@ std::vector<std::int32_t> mesh::exterior_facet_indices(const Topology& topology)
 std::vector<std::int32_t>
 mesh::compute_incident_entities(const Topology& topology,
                                 std::span<const std::int32_t> entities, int d0,
-                                int d1)
+                                int d1, int num_threads)
 {
+  if (num_threads < 1)
+    throw std::invalid_argument("num_threads must be >= 1.");
+
   // index_map(d0)/index_map(d1) throw std::out_of_range if entities of
   // that dimension have not been created; d1's map is otherwise unused
   // here.
@@ -381,19 +397,14 @@ mesh::compute_incident_entities(const Topology& topology,
   }
 
   const std::int32_t num_entities0 = map0->size_local() + map0->num_ghosts();
-  std::vector<std::int32_t> entities1;
-  for (std::int32_t entity : entities)
+  if (auto [emin, emax] = common::parallel_minmax(entities, num_threads);
+      !entities.empty() and (emin < 0 or emax >= num_entities0))
   {
-    if (entity < 0 or entity >= num_entities0)
-      throw std::out_of_range("Entity index out of range.");
-    auto e = e0_to_e1->links(entity);
-    entities1.insert(entities1.end(), e.begin(), e.end());
+    throw std::out_of_range("Entity index out of range.");
   }
 
-  std::ranges::sort(entities1);
-  auto [unique_end, range_end] = std::ranges::unique(entities1);
-  entities1.erase(unique_end, range_end);
-
-  return entities1;
+  const std::vector<std::int32_t> entities1
+      = impl::collect_links(*e0_to_e1, entities, num_threads);
+  return dolfinx::sorted_union<std::int32_t>({entities1}, num_threads);
 }
 //-----------------------------------------------------------------------------

@@ -280,7 +280,7 @@ def test_assemble_non_square_block_sizes(block_mode, vector_test) -> None:
     x.array[:num_owned] = f.x.array[:num_owned]
     x.scatter_forward()
     y = A.to_scipy() @ x.array
-    tol = float(100 * np.finfo(default_scalar_type()).eps)
+    tol = float(100 * np.finfo(default_real_type).eps)
     np.testing.assert_allclose(y, b.array[: y.size], rtol=tol, atol=tol)
 
 
@@ -1339,7 +1339,7 @@ class TestPETScAssemblers:
 
         constants = pack_constants(J)
         coeffs = pack_coefficients(J)
-        tol = float(100 * np.finfo(default_scalar_type()).eps)
+        tol = float(100 * np.finfo(default_real_type).eps)
         for c in [(None, None), (None, coeffs), (constants, None), (constants, coeffs)]:
             A = petsc_assemble_matrix(J, constants=c[0], coeffs=c[1], kind=kind)
             A.assemble()
@@ -1669,7 +1669,7 @@ def test_lambda_assembler() -> None:
     cdata = []
     vdata = []
 
-    def mat_insert(rows, cols, vals):
+    def mat_insert(rows, bs0, cols, bs1, vals):
         vdata.append(list(vals))
         rdata.append(list(np.repeat(rows, len(cols))))
         cdata.append(list(np.tile(cols, len(rows))))
@@ -1683,6 +1683,31 @@ def test_lambda_assembler() -> None:
     v = np.ones(mat.shape[1])
     s = MPI.COMM_WORLD.allreduce(mat.dot(v).sum(), MPI.SUM)
     assert np.isclose(s, 1.0)
+
+
+@pytest.mark.parametrize("bs0, bs1", [(2, 2), (3, 3), (2, 1), (1, 2)])
+def test_assemble_matrix_fn_blocked(bs0, bs1) -> None:
+    """The callback is passed the data block sizes and matching values."""
+    mesh = create_unit_square(MPI.COMM_WORLD, 5, 5)
+    V0 = functionspace(mesh, ("Lagrange", 1, (bs0,)))
+    V1 = functionspace(mesh, ("Lagrange", 1, (bs1,)))
+    v, u = ufl.TestFunction(V0), ufl.TrialFunction(V1)
+    c = ufl.as_matrix([[i + 2 * j + 1 for j in range(bs1)] for i in range(bs0)])
+    a = form(inner(c * u, v) * dx)
+
+    A = fem.create_matrix(a)
+
+    def insert(rows, row_bs, cols, col_bs, vals):
+        assert (row_bs, col_bs) == (bs0, bs1)
+        assert vals.shape == (len(rows) * bs0, len(cols) * bs1)
+        A.add(rows, row_bs, cols, col_bs, vals)
+        return 0
+
+    fem.assemble_matrix_fn(insert, a)
+    B = fem.create_matrix(a)
+    fem.assemble_matrix(B, a)
+    assert B.squared_norm() > 0
+    np.testing.assert_allclose(A.data, B.data)
 
 
 @pytest.mark.xfail_win32_complex

@@ -11,7 +11,6 @@
 #include "utils.h"
 #include <algorithm>
 #include <array>
-#include <boost/sort/sort.hpp>
 #include <boost/unordered/unordered_flat_map.hpp>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
@@ -67,51 +66,42 @@ determine_sharing_ranks(MPI_Comm comm, std::span<const std::int64_t> indices,
     global_range += 1;
   }
 
-  // Build {dest, pos} list, and sort
-  std::vector<std::array<int, 2>> dest_to_index;
-  {
-    int size = dolfinx::MPI::size(comm);
-    dest_to_index.reserve(indices.size());
-    for (auto idx : indices)
-    {
-      int r = dolfinx::MPI::index_owner(size, idx, global_range);
-      dest_to_index.push_back({r, static_cast<int>(dest_to_index.size())});
-    }
-    if (num_threads > 1)
-    {
-      boost::sort::block_indirect_sort(dest_to_index.begin(),
-                                       dest_to_index.end(), num_threads);
-    }
-    else
-    {
-      // Grouping below depends only on the dest rank (element 0), so a
-      // radix sort keyed on that element alone (rather than a
-      // comparison sort of the whole pair) avoids comparisons against
-      // the position column, which never breaks a tie the grouping
-      // relies on.
-      dolfinx::radix_sort(dest_to_index, [](const auto& e) { return e[0]; });
-    }
-  }
-
-  // Build list of neighbour dest ranks and count number of indices to
-  // send to each post office
+  // Pack the indices into the send buffer, stably grouped by
+  // destination rank (post office), and build the list of destination
+  // ranks and the number of indices sent to each. Each sub-range needs a
+  // table of `size` counts, so threads are used only if the tables are
+  // no larger than the index list.
+  const int size = dolfinx::MPI::size(comm);
+  const int nt = static_cast<std::size_t>(num_threads) * size <= indices.size()
+                     ? num_threads
+                     : 1;
+  std::vector<int> send_buffer0(indices.size());
+  const std::vector<std::int32_t> count = common::counting_scatter(
+      indices.size(), size, nt,
+      [indices, size, global_range](std::int64_t i0, std::int64_t i1,
+                                    std::span<std::int32_t> c)
+      {
+        for (std::int64_t i = i0; i < i1; ++i)
+          ++c[dolfinx::MPI::index_owner(size, indices[i], global_range)];
+      },
+      [indices, size, global_range, &send_buffer0](
+          std::int64_t i0, std::int64_t i1, std::span<std::int32_t> pos)
+      {
+        for (std::int64_t i = i0; i < i1; ++i)
+        {
+          const int r
+              = dolfinx::MPI::index_owner(size, indices[i], global_range);
+          send_buffer0[pos[r]++] = static_cast<int>(indices[i]);
+        }
+      });
   std::vector<int> dest;
   std::vector<std::int32_t> num_items_per_dest0;
+  for (int r = 0; r < size; ++r)
   {
-    auto it = dest_to_index.begin();
-    while (it != dest_to_index.end())
+    if (count[r] > 0)
     {
-      // Store global rank and find iterator to next global rank
-      dest.push_back(it->front());
-      auto it1 = std::ranges::find_if(it, dest_to_index.end(),
-                                      [r = dest.back()](auto& idx)
-                                      { return idx[0] != r; });
-
-      // Store number of items for current rank
-      num_items_per_dest0.push_back(std::ranges::distance(it, it1));
-
-      // Advance iterator
-      it = it1;
+      dest.push_back(r);
+      num_items_per_dest0.push_back(count[r]);
     }
   }
 
@@ -145,12 +135,6 @@ determine_sharing_ranks(MPI_Comm comm, std::span<const std::int64_t> indices,
   std::vector<std::int32_t> recv_disp0(num_items_recv0.size() + 1, 0);
   std::partial_sum(num_items_recv0.begin(), num_items_recv0.end(),
                    std::next(recv_disp0.begin()));
-
-  // Pack send buffer
-  std::vector<int> send_buffer0;
-  send_buffer0.reserve(send_disp0.back());
-  for (auto idx : dest_to_index)
-    send_buffer0.push_back(static_cast<int>(indices[idx[1]]));
 
   // Send/receive global indices
   std::vector<int> recv_buffer0(recv_disp0.back());
@@ -328,47 +312,11 @@ std::array<std::vector<std::int64_t>, 2> vertex_ownership_groups(
   common::Timer timer("Topology: determine vertex ownership groups (owned, "
                       "undetermined, unowned)");
 
-  // Build set of 'local' cell vertices (attached to an owned cell)
-  std::vector<std::int64_t> local_vertex_set;
-  local_vertex_set.reserve(
-      std::accumulate(cells_owned.begin(), cells_owned.end(), 0,
-                      [](std::size_t s, auto& v) { return s + v.size(); }));
-  for (auto c : cells_owned)
-    local_vertex_set.insert(local_vertex_set.end(), c.begin(), c.end());
-
-  {
-    if (num_threads > 1)
-    {
-      boost::sort::block_indirect_sort(local_vertex_set.begin(),
-                                       local_vertex_set.end(), num_threads);
-    }
-    else
-      dolfinx::radix_sort(local_vertex_set);
-
-    auto [unique_end, range_end] = std::ranges::unique(local_vertex_set);
-    local_vertex_set.erase(unique_end, range_end);
-  }
-
-  // Build set of ghost cell vertices (attached to a ghost cell)
-  std::vector<std::int64_t> ghost_vertex_set;
-  ghost_vertex_set.reserve(
-      std::accumulate(cells_ghost.begin(), cells_ghost.end(), 0,
-                      [](std::size_t s, auto& v) { return s + v.size(); }));
-  for (auto c : cells_ghost)
-    ghost_vertex_set.insert(ghost_vertex_set.end(), c.begin(), c.end());
-
-  {
-    if (num_threads > 1)
-    {
-      boost::sort::block_indirect_sort(ghost_vertex_set.begin(),
-                                       ghost_vertex_set.end(), num_threads);
-    }
-    else
-      dolfinx::radix_sort(ghost_vertex_set);
-
-    auto [unique_end, range_end] = std::ranges::unique(ghost_vertex_set);
-    ghost_vertex_set.erase(unique_end, range_end);
-  }
+  // Sorted vertices attached to an owned cell, and to a ghost cell
+  const std::vector<std::int64_t> local_vertex_set
+      = dolfinx::sorted_union(cells_owned, num_threads);
+  const std::vector<std::int64_t> ghost_vertex_set
+      = dolfinx::sorted_union(cells_ghost, num_threads);
 
   // Build difference 1: Vertices attached only to owned cells, and
   // therefore owned by this rank
@@ -851,10 +799,10 @@ Topology::Topology(
     std::shared_ptr<const common::IndexMap> vertex_map,
     std::vector<std::shared_ptr<const common::IndexMap>> cell_maps,
     std::vector<std::shared_ptr<graph::AdjacencyList<std::int32_t>>> cells,
-    const std::optional<std::vector<std::vector<std::int64_t>>>& original_index,
+    std::optional<std::vector<std::vector<std::int64_t>>> original_index,
     int num_threads)
     : original_cell_index(original_index
-                              ? *original_index
+                              ? std::move(*original_index)
                               : std::vector<std::vector<std::int64_t>>()),
       _entity_types(build_entity_types(cell_types))
 {
@@ -1110,11 +1058,11 @@ bool Topology::create_entities(int dim, int num_threads)
   return true;
 }
 //-----------------------------------------------------------------------------
-void Topology::create_connectivity(int d0, int d1)
+void Topology::create_connectivity(int d0, int d1, int num_threads)
 {
   // Make sure entities exist
-  this->create_entities(d0);
-  this->create_entities(d1);
+  this->create_entities(d0, num_threads);
+  this->create_entities(d1, num_threads);
 
   // Get the number of different entity types in each dimension
   int num_d0 = this->entity_types(d0).size();
@@ -1126,7 +1074,8 @@ void Topology::create_connectivity(int d0, int d1)
     for (int i1 = 0; i1 < num_d1; ++i1)
     {
       // Compute connectivity
-      auto [c_d0_d1, c_d1_d0] = compute_connectivity(*this, {d0, i0}, {d1, i1});
+      auto [c_d0_d1, c_d1_d0]
+          = compute_connectivity(*this, {d0, i0}, {d1, i1}, num_threads);
 
       // NOTE: that to compute the (d0, d1) connections is it sometimes
       // necessary to compute the (d1, d0) connections. We store the
@@ -1209,10 +1158,11 @@ MPI_Comm Topology::comm() const
   return it->second->comm();
 }
 //-----------------------------------------------------------------------------
+/// @cond
 std::pair<Topology, std::vector<std::int64_t>> mesh::impl::create_topology(
     MPI_Comm comm, const std::vector<CellType>& cell_types,
     std::vector<std::span<const std::int64_t>> cells,
-    std::vector<std::span<const std::int64_t>> original_cell_index,
+    std::vector<std::vector<std::int64_t>> original_cell_index,
     std::vector<std::span<const int>> ghost_owners,
     std::span<const std::int64_t> boundary_vertices, int num_threads)
 {
@@ -1598,21 +1548,17 @@ std::pair<Topology, std::vector<std::int64_t>> mesh::impl::create_topology(
                                       num_cell_vertices(cell_types[i]))));
   }
 
-  // Save original cell index
-  std::vector<std::vector<std::int64_t>> orig_index;
-  std::ranges::transform(
-      original_cell_index, std::back_inserter(orig_index), [](auto idx)
-      { return std::vector<std::int64_t>(idx.begin(), idx.end()); });
-
   // Input global vertex indices, sorted (`global_to_local_vertices` is
   // sorted on its first entry)
   std::vector<std::int64_t> input_vertex_index(global_to_local_vertices.size());
   std::ranges::transform(global_to_local_vertices, input_vertex_index.begin(),
                          [](auto& e) { return e.first; });
 
-  return {Topology(cell_types, index_map_v, index_map_c, cells_c, orig_index),
+  return {Topology(cell_types, index_map_v, index_map_c, cells_c,
+                   std::move(original_cell_index)),
           std::move(input_vertex_index)};
 }
+/// @endcond
 //-----------------------------------------------------------------------------
 Topology mesh::create_topology(
     MPI_Comm comm, const std::vector<CellType>& cell_types,
@@ -1621,9 +1567,14 @@ Topology mesh::create_topology(
     std::vector<std::span<const int>> ghost_owners,
     std::span<const std::int64_t> boundary_vertices, int num_threads)
 {
-  return impl::create_topology(
-             comm, cell_types, std::move(cells), std::move(original_cell_index),
-             std::move(ghost_owners), boundary_vertices, num_threads)
+  std::vector<std::vector<std::int64_t>> original_cell_index_v;
+  original_cell_index_v.reserve(original_cell_index.size());
+  for (std::span<const std::int64_t> idx : original_cell_index)
+    original_cell_index_v.emplace_back(idx.begin(), idx.end());
+  return impl::create_topology(comm, cell_types, std::move(cells),
+                               std::move(original_cell_index_v),
+                               std::move(ghost_owners), boundary_vertices,
+                               num_threads)
       .first;
 }
 //-----------------------------------------------------------------------------
