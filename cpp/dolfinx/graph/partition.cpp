@@ -636,6 +636,8 @@ graph::build::compute_local_to_global(std::span<const std::int64_t> global,
   common::Timer timer(
       "Compute-local-to-global links for global/local adjacency list");
 
+  if (num_threads < 1)
+    throw std::invalid_argument("num_threads must be >= 1.");
   if (global.empty() and local.empty())
     return std::vector<std::int64_t>();
   if (global.size() != local.size())
@@ -680,7 +682,7 @@ std::vector<std::int32_t> graph::build::compute_local_to_local(
   std::vector<std::int32_t> perm;
   if (!std::ranges::is_sorted(local1_to_global))
   {
-    perm = dolfinx::sort_by_perm(local1_to_global, 1);
+    perm = dolfinx::sort_by_perm(std::array{local1_to_global}, num_threads);
     sorted_global_storage.resize(perm.size());
     std::ranges::transform(perm, sorted_global_storage.begin(),
                            [local1_to_global](std::int32_t p)

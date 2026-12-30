@@ -253,6 +253,7 @@ compute_ghost_indices(MPI_Comm comm,
 /// @param[in] global Adjacency list with global link indices.
 /// @param[in] local Adjacency list with local, contiguous link indices.
 /// @param[in] num_threads Number of threads to use. Must be >= 1.
+/// @throws std::invalid_argument If `num_threads < 1`.
 /// @return Map from local index to global index, which if applied to
 /// the local adjacency list indices would yield the global adjacency
 /// list.
@@ -268,6 +269,7 @@ compute_local_to_global(std::span<const std::int64_t> global,
 /// @param[in] local1_to_global Map from local1 indices to global
 /// indices
 /// @param[in] num_threads Number of threads to use. Must be >= 1.
+/// @throws std::invalid_argument If `num_threads < 1`.
 /// @return Map from local0 indices to local1 indices
 std::vector<std::int32_t>
 compute_local_to_local(std::span<const std::int64_t> local0_to_global,

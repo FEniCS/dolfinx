@@ -10,10 +10,12 @@
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/graph/AdjacencyList.h>
+#include <dolfinx/graph/partition.h>
 #include <dolfinx/graph/partitioners.h>
 #include <dolfinx/graph/utils.h>
 #include <mpi.h>
 #include <numeric>
+#include <random>
 #include <stdexcept>
 #include <vector>
 
@@ -138,5 +140,35 @@ TEST_CASE("Invalid destination rank arguments", "[graph]")
       std::invalid_argument);
   CHECK_THROWS_AS(graph::compute_destination_ranks(
                       MPI_COMM_SELF, graph, node_disp, std::vector<int>{}),
+                  std::invalid_argument);
+}
+
+TEST_CASE("Local-to-local map from unsorted global indices", "[graph]")
+{
+  // Enough indices to use several threads
+  std::vector<std::int64_t> global0(50'000);
+  std::iota(global0.begin(), global0.end(), 10);
+  std::vector<std::int64_t> global1 = global0;
+  std::mt19937 engine;
+  std::ranges::shuffle(global0, engine);
+  std::ranges::shuffle(global1, engine);
+
+  for (int num_threads : {1, 2, 7})
+  {
+    const std::vector<std::int32_t> map
+        = graph::build::compute_local_to_local(global0, global1, num_threads);
+    CHECK(std::ranges::equal(map, global0, {}, [&global1](std::int32_t i)
+                             { return global1[i]; }));
+  }
+}
+
+TEST_CASE("Local index maps reject num_threads < 1", "[graph]")
+{
+  // Includes empty input, e.g. a rank with no cells
+  const std::vector<std::int64_t> global;
+  const std::vector<std::int32_t> local;
+  CHECK_THROWS_AS(graph::build::compute_local_to_global(global, local, 0),
+                  std::invalid_argument);
+  CHECK_THROWS_AS(graph::build::compute_local_to_local(global, global, 0),
                   std::invalid_argument);
 }

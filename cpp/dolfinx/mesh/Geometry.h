@@ -231,7 +231,8 @@ Geometry(std::shared_ptr<const common::IndexMap>, U&&,
 /// rank than the caller.
 /// @param[in] dim Geometric dimension (1, 2, or 3).
 /// @param[in] reorder_fn Function for re-ordering the degree-of-freedom
-/// map associated with the geometry data.
+/// map associated with the geometry data. If empty (`nullptr`), no graph
+/// reordering is applied.
 /// @param[in] num_threads Number of threads to use. Must be >= 1.
 /// @pre `nodes` must be sorted.
 /// @pre If the coordinate element needs DOF permutations, i.e.
