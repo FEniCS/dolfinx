@@ -296,7 +296,9 @@ def interpolate_geometry(
     Args:
         msh: Input mesh.
         cmap: Coordinate element for the new geometry.
-        num_threads: Number of threads to use. Must be >= 1.
+        num_threads: Number of threads to use to create the new geometry
+            dofmap. Must be >= 1. The new coordinates are computed on
+            one thread.
 
     Returns:
         A new mesh with geometry in ``cmap``.

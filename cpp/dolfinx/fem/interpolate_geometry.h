@@ -22,7 +22,6 @@
 #include <dolfinx/mesh/cell_types.h>
 #include <functional>
 #include <memory>
-#include <numeric>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -55,6 +54,8 @@ namespace dolfinx::fem
 /// degrees-of-freedom associated with sub-entities of a cell, so
 /// functions that extract the geometry of a sub-entity, e.g.
 /// mesh::entities_to_geometry, do not support it.
+/// @note `num_threads` is used to create the new geometry dofmap. The
+/// new coordinates are computed on one thread.
 template <std::floating_point T>
 mesh::Mesh<T> interpolate_geometry(
     std::shared_ptr<mesh::Mesh<T>> mesh, const CoordinateElement<T>& new_cmap,
@@ -102,12 +103,7 @@ mesh::Mesh<T> interpolate_geometry(
 
   // Build input_global_indices as the local-to-global of the new geometry
   // dofs.
-  const std::int32_t num_nodes
-      = new_imap->size_local() + new_imap->num_ghosts();
-  std::vector<std::int32_t> local(num_nodes);
-  std::iota(local.begin(), local.end(), 0);
-  std::vector<std::int64_t> igi(num_nodes);
-  new_imap->local_to_global(local, igi);
+  std::vector<std::int64_t> igi = new_imap->global_indices();
 
   std::vector<std::vector<std::int32_t>> dofmaps;
   dofmaps.emplace_back(std::move(dofmap_flat));

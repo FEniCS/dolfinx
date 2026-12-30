@@ -84,7 +84,9 @@ on the number of threads.
 **Authors**: [Garth N. Wells](https://github.com/garth-wells)
 
 `interpolate_geometry` accepts an optional `num_threads`, in C++ and
-Python. The result does not depend on the number of threads.
+Python. The threads are used to create the new geometry dofmap; the new
+coordinates are computed on one thread. The result does not depend on
+the number of threads.
 
 [#4842](https://github.com/FEniCS/dolfinx/pull/4842).
 
