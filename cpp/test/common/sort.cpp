@@ -228,7 +228,7 @@ TEMPLATE_TEST_CASE("Test column-major argsort", "[sort]", std::int16_t,
   }
   std::vector<std::span<const T>> x(cols.begin(), cols.end());
 
-  std::vector<std::int32_t> ref(shape0);
+  dolfinx::common::uninit_vector<std::int32_t> ref(shape0);
   std::iota(ref.begin(), ref.end(), 0);
   std::ranges::stable_sort(ref,
                            [&cols](std::int32_t a, std::int32_t b)
@@ -275,7 +275,7 @@ TEMPLATE_TEST_CASE("Test column-major argsort (wide first column)", "[sort]",
                           { return static_cast<T>(dist(engine)); });
   }
 
-  std::vector<std::int32_t> ref(shape0);
+  dolfinx::common::uninit_vector<std::int32_t> ref(shape0);
   std::iota(ref.begin(), ref.end(), 0);
   std::ranges::stable_sort(ref,
                            [&cols](std::int32_t a, std::int32_t b)

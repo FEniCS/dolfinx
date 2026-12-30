@@ -356,14 +356,15 @@ void counting_sort(const R& rows, std::span<std::int32_t> out,
 /// @pre `width < x.front().size()`, or common::num_sub_ranges of
 /// `x.front().size()` and `num_threads` is greater than one.
 template <typename S>
-std::vector<std::int32_t> banded_sort(std::span<const S> x,
-                                      typename S::value_type x0_min,
-                                      std::uint64_t width, int num_threads)
+common::uninit_vector<std::int32_t>
+banded_sort(std::span<const S> x, typename S::value_type x0_min,
+            std::uint64_t width, int num_threads)
 {
   const S x0 = x.front();
   const std::size_t n = x0.size();
   const int num_ranges = common::num_sub_ranges(n, num_threads);
-  std::vector<std::int32_t> perm(n);
+  // Not initialised here. Each thread sets the entries of its groups.
+  common::uninit_vector<std::int32_t> perm(n);
   if (num_ranges == 1)
   {
     counting_sort(
@@ -467,7 +468,8 @@ template <std::ranges::input_range R>
   requires std::ranges::contiguous_range<std::ranges::range_reference_t<R>>
            and std::integral<
                std::ranges::range_value_t<std::ranges::range_reference_t<R>>>
-std::vector<std::int32_t> sort_by_perm(const R& x, int num_threads = 1)
+common::uninit_vector<std::int32_t> sort_by_perm(const R& x,
+                                                 int num_threads = 1)
 {
   using T = std::ranges::range_value_t<std::ranges::range_reference_t<R>>;
   if (num_threads < 1)
@@ -484,7 +486,7 @@ std::vector<std::int32_t> sort_by_perm(const R& x, int num_threads = 1)
   if (width < shape0 or common::num_sub_ranges(shape0, num_threads) > 1)
     return sort_impl::banded_sort(std::span(cols), x0_min, width, num_threads);
 
-  std::vector<std::int32_t> perm(shape0);
+  common::uninit_vector<std::int32_t> perm(shape0);
   std::iota(perm.begin(), perm.end(), 0);
   sort_impl::radix_sort_rows(std::span(perm), std::span(cols));
 

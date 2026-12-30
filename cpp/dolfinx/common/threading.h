@@ -375,14 +375,15 @@ parallel_minmax(const R& values, int num_threads)
 ///
 /// @param[in] chunks Buffers to join, e.g. one per sub-range of
 /// common::for_each_range. A single buffer is moved into the result;
-/// otherwise each buffer is released once joined.
+/// otherwise each buffer is released once joined. Use
+/// common::uninit_vector buffers to avoid zero-filling the result.
 /// @param[in] num_threads Maximum number of threads to use. Must be
 /// >= 1.
 /// @return The buffers, joined end to end.
-template <typename T>
+template <typename T, typename A>
   requires(!std::same_as<T, bool>)
-std::vector<T> concatenate(std::vector<std::vector<T>>&& chunks,
-                           int num_threads)
+std::vector<T, A> concatenate(std::vector<std::vector<T, A>>&& chunks,
+                              int num_threads)
 {
   if (chunks.size() == 1)
     return std::move(chunks.front());
@@ -391,16 +392,16 @@ std::vector<T> concatenate(std::vector<std::vector<T>>&& chunks,
   for (std::size_t i = 0; i < chunks.size(); ++i)
     offsets[i + 1] = offsets[i] + chunks[i].size();
 
-  std::vector<T> joined;
+  std::vector<T, A> joined;
   num_threads = num_sub_ranges(offsets.back(), num_threads);
   if (num_threads == 1)
   {
     // Append, to avoid initialising the entries before the copy
     joined.reserve(offsets.back());
-    for (std::vector<T>& c : chunks)
+    for (std::vector<T, A>& c : chunks)
     {
       joined.insert(joined.end(), c.begin(), c.end());
-      c = std::vector<T>();
+      c = std::vector<T, A>();
     }
     return joined;
   }
@@ -414,7 +415,7 @@ std::vector<T> concatenate(std::vector<std::vector<T>>&& chunks,
         for (std::size_t i = i0; i < i1; ++i)
         {
           std::ranges::copy(chunks[i], std::next(joined.begin(), offsets[i]));
-          chunks[i] = std::vector<T>();
+          chunks[i] = std::vector<T, A>();
         }
       },
       1);
