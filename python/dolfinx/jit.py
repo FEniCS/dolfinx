@@ -7,10 +7,12 @@
 """Just-in-time (JIT) compilation using FFCx."""
 
 import builtins
+import ctypes
 import functools
 import json
 import os
 import sys
+import sysconfig
 import typing
 from collections.abc import Callable
 from pathlib import Path
@@ -37,19 +39,38 @@ DOLFINX_DEFAULT_JIT_OPTIONS: dict[str, tuple[_JITOptionValue, str]] = {
     "timeout": (10, "Timeout for JIT compilation"),
 }
 
-if sys.platform.startswith("win32"):
-    DOLFINX_DEFAULT_JIT_OPTIONS["cffi_extra_compile_args"] = (
-        ["-O2"],
-        "Extra C compiler arguments to pass to CFFI",
-    )
-else:
-    # -ffp-contract=fast permits fused multiply-add (FMA) instructions
-    # where the target CPU supports them. It must be set explicitly
-    # because GCC disables contraction for ISO C, e.g. -std=c17.
-    DOLFINX_DEFAULT_JIT_OPTIONS["cffi_extra_compile_args"] = (
-        ["-O2", "-g0", "-ffp-contract=fast"],
-        "Extra C compiler arguments to pass to CFFI",
-    )
+
+def _default_compile_args() -> list[str]:
+    """Return default C compiler flags that permit FMA instructions.
+
+    The x86-64 baseline has no fused multiply-add (FMA) instructions, so
+    on x86-64 the flags also target the CPU of the machine.
+    """
+    if sys.platform.startswith("win32"):
+        args = ["-O2", "-fp:contract"]
+        # MSVC has no equivalent of -march=native, so check for AVX2.
+        # -arch:AVX2 also enables FMA. The check is false on Arm64, where
+        # FMA is in the baseline.
+        PF_AVX2_INSTRUCTIONS_AVAILABLE = 40
+        if ctypes.windll.kernel32.IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE):
+            args.append("-arch:AVX2")
+        return args
+
+    # Contraction must be requested because GCC disables it for ISO C,
+    # e.g. -std=c17.
+    args = ["-O2", "-g0", "-ffp-contract=fast"]
+    # Exclude other platforms: Arm64 has FMA in the baseline, and
+    # -march=native fails for macOS universal2 builds and with GCC on
+    # POWER.
+    if sysconfig.get_platform().endswith("x86_64"):
+        args.append("-march=native")
+    return args
+
+
+DOLFINX_DEFAULT_JIT_OPTIONS["cffi_extra_compile_args"] = (
+    _default_compile_args(),
+    "Extra C compiler arguments to pass to CFFI",
+)
 
 
 def mpi_jit_decorator(
@@ -225,6 +246,13 @@ def ffcx_jit(
         { "cffi_extra_compile_args":
             ["-O2", "-march=native", "-ffp-contract=fast"],
           "cffi_verbose": true }
+
+    Note::
+        On x86-64, the default compiler flags target the CPU of the
+        machine that compiles the kernel. If machines with different CPUs
+        share a JIT cache, set ``cffi_extra_compile_args`` to flags that
+        all of them support, or use a separate ``cache_dir`` for each CPU
+        type.
 
     Note::
         The contents of the ``dolfinx_options.json`` files are cached

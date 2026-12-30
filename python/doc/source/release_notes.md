@@ -58,12 +58,19 @@ the number of threads.
 
 **Authors**: [Garth N. Wells](https://github.com/garth-wells)
 
-On Linux and macOS, the default JIT compiler flags include
-`-ffp-contract=fast`, which permits fused multiply-add (FMA)
-instructions where the target CPU supports them. Results can differ in
-the last bits. The x86-64 baseline has no FMA instructions, so on x86-64
-also select a CPU target, e.g. with `-march=native`. Setting
-`cffi_extra_compile_args` replaces the default flags.
+The default JIT compiler flags permit fused multiply-add (FMA)
+instructions, so results can differ in the last bits:
+
+- On Linux and macOS, the defaults include `-ffp-contract=fast`, and on
+  x86-64 also `-march=native`.
+- On Windows, the defaults include `-fp:contract`, and also `-arch:AVX2`
+  if the CPU supports AVX2.
+
+On x86-64, a cached kernel may not run on a different CPU. If machines
+with different CPUs share a JIT cache, e.g. in a cluster home directory,
+set `cffi_extra_compile_args` to flags that all of them support, or use a
+separate `cache_dir` for each CPU type. Setting `cffi_extra_compile_args`
+replaces the default flags.
 
 ### Intel macOS wheels
 
