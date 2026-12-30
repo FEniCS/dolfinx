@@ -66,6 +66,13 @@ ElementDofLayout create_element_dof_layout(const fem::FiniteElement<T>& element,
                           sub_doflayout);
 }
 
+/// @brief Create the mesh entities that have dofs.
+/// @param[in,out] topology Mesh topology to create the entities in.
+/// @param[in] layout Dof layout on an element.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
+void create_dof_entities(mesh::Topology& topology,
+                         const ElementDofLayout& layout, int num_threads);
+
 /// @brief Create a dof map on mesh
 /// @param[in] comm MPI communicator
 /// @param[in] layout Dof layout on an element
@@ -76,9 +83,13 @@ ElementDofLayout create_element_dof_layout(const fem::FiniteElement<T>& element,
 /// dofmap. If empty, the dofmap is not reordered.
 /// @param[in] num_threads Number of threads to use. Must be >= 1.
 /// @return A new dof map
+/// @note The mesh entities that have dofs must have been created, see
+/// fem::create_dof_entities. If `permute_inv` is set, the cell
+/// permutations must also have been created, see
+/// mesh::Topology::create_cell_permutations.
 DofMap
 create_dofmap(MPI_Comm comm, const ElementDofLayout& layout,
-              mesh::Topology& topology,
+              const mesh::Topology& topology,
               const std::function<void(std::span<std::int32_t>, std::uint32_t)>&
                   permute_inv,
               const std::function<std::vector<int>(
@@ -97,9 +108,13 @@ create_dofmap(MPI_Comm comm, const ElementDofLayout& layout,
 /// @return The list of new dof maps
 /// @note The number of layouts must match the number of cell types in the
 /// topology
+/// @note The mesh entities that have dofs must have been created, see
+/// fem::create_dof_entities. If `permute_inv` is set, the cell
+/// permutations must also have been created, see
+/// mesh::Topology::create_cell_permutations.
 std::vector<DofMap> create_dofmaps(
     MPI_Comm comm, const std::vector<ElementDofLayout>& layouts,
-    mesh::Topology& topology,
+    const mesh::Topology& topology,
     const std::function<void(std::span<std::int32_t>, std::uint32_t)>&
         permute_inv,
     const std::function<std::vector<int>(
@@ -131,6 +146,11 @@ FunctionSpace<T> create_functionspace(
 
   // Create element dof layout
   fem::ElementDofLayout layout = fem::create_element_dof_layout(*e);
+
+  // Create the topology data that the dofmap needs
+  fem::create_dof_entities(*mesh->topology(), layout, num_threads);
+  if (e->needs_dof_permutations())
+    mesh->topology()->create_cell_permutations(num_threads);
 
   // Create a dofmap
   std::function<void(std::span<std::int32_t>, std::uint32_t)> permute_inv

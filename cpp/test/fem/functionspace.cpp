@@ -89,6 +89,31 @@ TEST_CASE("Collapsed dofmap is not a view", "[functionspace]")
   }
 }
 
+TEST_CASE("Dofmap creation requires topology data", "[functionspace]")
+{
+  mesh::Mesh<double> mesh = mesh::create_rectangle<double>(
+      MPI_COMM_SELF, {{{0, 0}, {1, 1}}}, {2, 2}, mesh::CellType::triangle);
+  const fem::FiniteElement<double> e(
+      basix::element::create_lagrange<double>(
+          basix::cell::type::triangle, 3,
+          basix::element::lagrange_variant::gll_warped, false),
+      2);
+  REQUIRE(e.needs_dof_permutations());
+  const fem::ElementDofLayout layout = fem::create_element_dof_layout(e);
+  auto create = [&mesh, &e, &layout]()
+  {
+    return fem::create_dofmap(mesh.comm(), layout, *mesh.topology(),
+                              e.dof_permutation_fn(true, true), nullptr, 1);
+  };
+
+  // Edges, then cell permutations, are missing
+  CHECK_THROWS_AS(create(), std::runtime_error);
+  fem::create_dof_entities(*mesh.topology(), layout, 1);
+  CHECK_THROWS_AS(create(), std::runtime_error);
+  mesh.topology()->create_cell_permutations();
+  CHECK(create().map().extent(1) == 10);
+}
+
 TEST_CASE("Threaded dofmap data matches serial", "[functionspace]")
 {
   mesh::Mesh<double> mesh = mesh::create_box<double>(

@@ -6,7 +6,7 @@
 
 #include "DofMap.h"
 #include "ElementDofLayout.h"
-#include "dofmapbuilder.h"
+#include "functionspace_factory.h"
 #include "utils.h"
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
@@ -42,37 +42,6 @@ void reject_owner_change([[maybe_unused]] const common::IndexMap& map,
   if (changed_any)
     throw std::runtime_error("Index owner change detected.");
 #endif
-}
-//-----------------------------------------------------------------------------
-// Build and re-order a new DofMap with the block structure of the
-// element layout.
-fem::DofMap build_blocked_dofmap(
-    MPI_Comm comm, const mesh::Topology& topology,
-    const ElementDofLayout& layout,
-    const std::function<void(std::span<std::int32_t>, std::uint32_t)>&
-        permute_inv,
-    const std::function<std::vector<int>(
-        const graph::AdjacencyList<std::int32_t>&)>& reorder_fn,
-    int num_threads)
-{
-  auto [index_map, bs, dofmaps]
-      = build_dofmap_data(comm, topology, {layout}, reorder_fn, num_threads);
-
-  // Un-permute the dofs on each cell, as in fem::create_dofmaps
-  if (permute_inv)
-  {
-    const std::vector<std::uint32_t>& cell_info
-        = topology.get_cell_permutation_info();
-    const std::size_t num_dofs = layout.num_dofs();
-    std::span<std::int32_t> dofs(dofmaps.front());
-    for (std::size_t c = 0; c < dofs.size() / num_dofs; ++c)
-      permute_inv(dofs.subspan(c * num_dofs, num_dofs), cell_info[c]);
-  }
-
-  // Collapsed dofmap is not a view, so discard the parent data
-  return DofMap(layout.copy(),
-                std::make_shared<common::IndexMap>(std::move(index_map)), bs,
-                std::move(dofmaps.front()), bs);
 }
 //-----------------------------------------------------------------------------
 // Build a collapsed DofMap from a dofmap view. Extracts dofs and
@@ -280,11 +249,13 @@ std::pair<DofMap, std::vector<std::int32_t>> DofMap::collapse(
   }
 
   // Rebuild if the sub-map has a block structure that the parent does
-  // not have, otherwise extract the dofs without re-ordering
+  // not have, otherwise extract the dofs without re-ordering. The
+  // rebuilt dofmap is not a view, so copy the layout without its parent
+  // data.
   DofMap dofmap_new
       = index_map_bs() == 1 and _element_dof_layout.block_size() > 1
-            ? build_blocked_dofmap(comm, topology, _element_dof_layout,
-                                   permute_inv, reorder_fn, num_threads)
+            ? create_dofmap(comm, _element_dof_layout.copy(), topology,
+                            permute_inv, reorder_fn, num_threads)
             : build_collapsed_dofmap(*this);
 
   // Build map from collapsed dof index to original dof index

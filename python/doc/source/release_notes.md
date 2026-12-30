@@ -157,6 +157,12 @@ pair, were silently wrong. Versions 0.2.0 to 0.12.0 are affected.
 - The C++ function `fem::DofMap::collapse` has a new required argument,
   `permute_inv`, after `topology`. Pass `nullptr` if the element does not
   permute its dofs. `FunctionSpace::collapse` is unchanged.
+- The C++ functions `fem::create_dofmap` and `fem::create_dofmaps` take a
+  `const` topology and no longer create the mesh entities and cell
+  permutations that they need. Call the new `fem::create_dof_entities`
+  first, and `mesh::Topology::create_cell_permutations` if the element
+  permutes its dofs. `fem::create_functionspace` and the Python interface
+  are unchanged.
 
 [#4840](https://github.com/FEniCS/dolfinx/pull/4840).
 
