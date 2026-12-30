@@ -750,6 +750,9 @@ def functionspace(
     Returns:
         A function space.
     """
+    if num_threads < 1:
+        raise ValueError("num_threads must be >= 1.")
+
     # Create UFL element
     dtype = mesh.geometry.x.dtype
     ufl_e: basix.ufl._ElementBase
