@@ -150,7 +150,7 @@ Wells](https://github.com/garth-wells)
 Collapsing a vector-valued subspace of a mixed space gave a wrong dofmap when
 the element permutes its dofs, e.g. Lagrange elements of degree 3 or higher.
 Functions in the collapsed space, such as the velocity of a P3–P2 Taylor–Hood
-pair, were silently wrong.
+pair, were silently wrong. Versions 0.2.0 to 0.12.0 are affected.
 
 **Breaking changes**
 
