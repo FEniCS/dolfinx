@@ -228,6 +228,17 @@ Python wrappers by `dolfinx.has_debug_wrappers`.
   the wrappers. Use `dolfinx.has_debug_wrappers` for this.
 - In C++, `dolfinx::has_debug` is no longer `consteval`.
 
+### Removed low-level dofmap binding
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+**Breaking changes**
+
+- `dolfinx.cpp.fem.build_dofmap` is removed. It did not correct the dof
+  ordering on each cell for elements that need it, e.g. Lagrange elements
+  of degree 3 or higher. Use `dolfinx.fem.functionspace` and its `dofmap`
+  instead.
+
 ## v0.12.0
 
 Since v0.11.0 we have merged 371 pull requests into DOLFINx, with contributions from 17 people.
