@@ -185,14 +185,15 @@ reorder_owned(const std::vector<dofmap_t>& dofmaps, std::int32_t owned_size,
   std::vector<std::int32_t> edges = common::collect<std::int32_t>(
       owned_size, num_threads,
       [&dofmaps, &node_to_cells, &original_to_contiguous, &offsets, owned_size](
-          std::int64_t n0, std::int64_t n1, std::vector<std::int32_t>& values)
+          std::int32_t n0, std::int32_t n1, std::vector<std::int32_t>& values)
       {
-        // marker[i] == n if node i has been visited from node n
-        std::vector<std::int32_t> marker(owned_size, -1);
+        // Mark only nodes in this range. Deduplicate other neighbours
+        // after sorting each row.
+        std::vector<std::int32_t> marker(n1 - n0, -1);
         for (std::int32_t n = n0; n < n1; ++n)
         {
           const std::size_t start = values.size();
-          marker[n] = n;
+          marker[n - n0] = n;
           for (std::size_t k = 0; k < dofmaps.size(); ++k)
           {
             const std::int32_t width = dofmaps[k].width;
@@ -204,16 +205,25 @@ reorder_owned(const std::vector<dofmap_t>& dofmaps, std::int32_t owned_size,
               for (std::int32_t dof : dofs)
               {
                 const std::int32_t node = original_to_contiguous[dof];
-                if (node < owned_size and marker[node] != n)
+                if (node >= n0 and node < n1)
                 {
-                  marker[node] = n;
-                  values.push_back(node);
+                  std::int32_t& stamp = marker[node - n0];
+                  if (stamp == n)
+                    continue;
+                  stamp = n;
                 }
+                else if (node >= owned_size)
+                  continue;
+                values.push_back(node);
               }
             }
           }
 
-          std::ranges::sort(values.begin() + start, values.end());
+          auto row
+              = std::ranges::subrange(values.begin() + start, values.end());
+          std::ranges::sort(row);
+          if (!row.empty() and (row.front() < n0 or row.back() >= n1))
+            values.erase(std::ranges::unique(row).begin(), values.end());
           offsets[n + 1] = values.size() - start;
         }
       });
