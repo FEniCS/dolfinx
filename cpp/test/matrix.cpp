@@ -38,6 +38,14 @@ using namespace dolfinx;
 
 namespace
 {
+// Matrix insertion callbacks must return void
+template <typename R>
+using insert_fn
+    = R (*)(std::span<const std::int32_t>, int, std::span<const std::int32_t>,
+            int, std::span<const double>);
+static_assert(la::MatSet<insert_fn<void>, double>);
+static_assert(!la::MatSet<insert_fn<int>, double>);
+
 /// @brief Create a matrix operator
 /// @param comm The communicator to builf the matrix on
 /// @return The assembled matrix

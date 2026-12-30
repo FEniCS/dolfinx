@@ -139,7 +139,8 @@ A `fem.assemble_matrix_fn` callback is now called as
 `(len(rows) * bs0, len(cols) * bs1)`. The shape was
 `(len(rows), len(cols))`, which was wrong for block sizes greater than 1.
 Matrix insertion callbacks, in C++ and in Python, should report errors by
-throwing or raising an exception; any return value is ignored.
+throwing or raising an exception. A C++ callback must return `void`; the return
+value of a Python callback is ignored.
 `la::petsc::Matrix::set_fn` callbacks now also throw on a PETSc error in Release
 builds.
 `fem.petsc.assemble_matrix` now assembles a form correctly into a matrix with

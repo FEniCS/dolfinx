@@ -172,6 +172,41 @@ TEST_CASE("PETSc insertion for any matrix and data block sizes", "[petsc]")
   }
 }
 
+TEST_CASE("PETSc insertion outside the sparsity pattern throws", "[petsc]")
+{
+  init_petsc();
+
+  // Block diagonal matrix with 2x2 blocks
+  constexpr int bs = 2;
+  auto map = std::make_shared<common::IndexMap>(MPI_COMM_SELF, 2);
+  la::SparsityPattern sp(MPI_COMM_SELF, {map, map}, {bs, bs});
+  sp.insert(0, 0);
+  sp.insert(1, 1);
+  sp.finalize();
+
+  // Add to a full row of (data) blocks
+  auto insert = [&sp](int data_bs)
+  {
+    CAPTURE(data_bs);
+    Mat A = la::petsc::create_matrix(MPI_COMM_SELF, sp);
+    const std::vector<std::int32_t> rows{0};
+    std::vector<std::int32_t> cols(2 * bs / data_bs);
+    std::iota(cols.begin(), cols.end(), 0);
+    const std::vector<PetscScalar> x(data_bs * 2 * bs, 1);
+    CHECK_THROWS_AS(dolfinx_test::without_petsc_traceback(
+                        [A, data_bs, &rows, &cols, &x]
+                        {
+                          la::petsc::Matrix::set_fn(A, ADD_VALUES)(
+                              rows, data_bs, cols, data_bs, x);
+                        }),
+                    std::runtime_error);
+    CHECK(MatDestroy(&A) == 0);
+  };
+
+  insert(bs); // MatSetValuesBlockedLocal
+  insert(1);  // MatSetValuesLocal
+}
+
 TEST_CASE("PETSc wrappers manage reference counts", "[petsc]")
 {
   init_petsc();
