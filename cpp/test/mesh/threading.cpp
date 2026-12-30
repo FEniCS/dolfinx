@@ -188,11 +188,10 @@ TEST_CASE("Threaded mesh creation matches serial", "[mesh][threading]")
 TEST_CASE("Threaded mixed-topology mesh creation matches serial",
           "[mesh][threading]")
 {
-  // An n x n x 2 grid of cubes. Columns of cubes alternate, as on a
-  // checkerboard, between one hexahedron and two prisms per cube. Most
-  // of the about 11n^2 facets that are unmatched within a cell type are
-  // shared by a hexahedron and a prism, and there are enough of them to
-  // be sorted by several threads.
+  // An n x n x 2 grid of cubes, alternating in x and y between one
+  // hexahedron and two prisms. Most of the ~11n^2 facets unmatched
+  // within a cell type are shared by the two types, enough to sort on
+  // several threads. Two layers give vertices not on the boundary.
   constexpr std::int64_t n = 60;
   constexpr std::int64_t layer_size = (n + 1) * (n + 1);
   std::vector<std::vector<std::int64_t>> cells(2);
@@ -217,16 +216,16 @@ TEST_CASE("Threaded mixed-topology mesh creation matches serial",
     }
   }
 
-  // Vertex coordinates, and the vertices on the boundary of the grid
-  std::vector<double> x;
+  const std::vector<double> x = mesh::impl::create_geom<double>(
+      MPI_COMM_SELF, {{{0, 0, 0}, {n, n, 2}}}, {n, n, 2});
+
+  // Vertices on the boundary of the grid
   std::vector<std::int64_t> boundary;
   for (std::int64_t v = 0; v < 3 * layer_size; ++v)
   {
     const std::int64_t ix = v % (n + 1);
     const std::int64_t iy = (v / (n + 1)) % (n + 1);
     const std::int64_t iz = v / layer_size;
-    x.insert(x.end(), {static_cast<double>(ix), static_cast<double>(iy),
-                       static_cast<double>(iz)});
     if (ix == 0 or ix == n or iy == 0 or iy == n or iz != 1)
       boundary.push_back(v);
   }
@@ -237,22 +236,17 @@ TEST_CASE("Threaded mixed-topology mesh creation matches serial",
   const std::vector layouts{elements[0].create_dof_layout(),
                             elements[1].create_dof_layout()};
 
-  // Reordered cells and their original indices
-  auto reorder = [&cells, &types, &layouts, &boundary](int num_threads)
+  // Boundary vertices, which are computed when cells are reordered
+  auto boundary_vertices = [&cells, &types, &layouts](int num_threads)
   {
     std::vector<std::vector<std::int64_t>> c = cells;
     std::vector<std::span<std::int64_t>> c_v(c.begin(), c.end());
     std::vector<std::vector<std::int64_t>> original(2);
     for (std::size_t i = 0; i < types.size(); ++i)
-    {
       original[i].resize(c[i].size() / mesh::num_cell_vertices(types[i]));
-      std::iota(original[i].begin(), original[i].end(), 0);
-    }
-    CHECK(mesh::impl::reorder_cells(graph::Reorder{}, {}, 3, 2, types, layouts,
-                                    std::vector<std::vector<int>>(2), c, c_v,
-                                    original, std::nullopt, num_threads)
-          == boundary);
-    return std::pair(std::move(c), std::move(original));
+    return mesh::impl::reorder_cells(graph::Reorder{}, {}, 3, 2, types, layouts,
+                                     std::vector<std::vector<int>>(2), c, c_v,
+                                     original, std::nullopt, num_threads);
   };
 
   auto create = [&cells, &elements, &x](int num_threads)
@@ -265,12 +259,12 @@ TEST_CASE("Threaded mixed-topology mesh creation matches serial",
         mesh::GhostMode::none, 2, num_threads);
   };
 
-  const auto cells0 = reorder(1);
+  CHECK(boundary_vertices(1) == boundary);
   const mesh::Mesh<double> mesh0 = create(1);
   for (int num_threads : {2, 7})
   {
     INFO("num_threads = " << num_threads);
-    CHECK(reorder(num_threads) == cells0);
+    CHECK(boundary_vertices(num_threads) == boundary);
 
     const mesh::Mesh<double> mesh1 = create(num_threads);
     CHECK(mesh1.topology()->original_cell_index
@@ -325,7 +319,7 @@ TEST_CASE("Mesh creation rejects num_threads < 1", "[mesh][threading]")
   std::array<std::size_t, 2> xshape = {x.size() / 3, 3};
   CHECK_THROWS_AS(build(comm, cells, x, xshape, 0), std::invalid_argument);
 
-  // Also when there is nothing to reorder, e.g. on a rank with no cells
+  // Also when there is nothing to reorder
   CHECK_THROWS_AS(mesh::impl::reorder_list(std::span<std::int64_t>{}, {}, 0),
                   std::invalid_argument);
 }

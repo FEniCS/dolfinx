@@ -165,10 +165,8 @@ TEST_CASE("Local-to-local map from unsorted global indices", "[graph]")
 TEST_CASE("Local index maps reject num_threads < 1", "[graph]")
 {
   // Includes empty input, e.g. a rank with no cells
-  const std::vector<std::int64_t> global;
-  const std::vector<std::int32_t> local;
-  CHECK_THROWS_AS(graph::build::compute_local_to_global(global, local, 0),
+  CHECK_THROWS_AS(graph::build::compute_local_to_global({}, {}, 0),
                   std::invalid_argument);
-  CHECK_THROWS_AS(graph::build::compute_local_to_local(global, global, 0),
+  CHECK_THROWS_AS(graph::build::compute_local_to_local({}, {}, 0),
                   std::invalid_argument);
 }
