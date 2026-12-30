@@ -397,21 +397,14 @@ mesh::compute_incident_entities(const Topology& topology,
   }
 
   const std::int32_t num_entities0 = map0->size_local() + map0->num_ghosts();
-  const std::vector<std::int32_t> entities1 = common::collect<std::int32_t>(
-      entities.size(), num_threads,
-      [entities, &e0_to_e1, num_entities0](std::size_t i0, std::size_t i1,
-                                           std::vector<std::int32_t>& links)
-      {
-        for (std::int32_t entity : entities.subspan(i0, i1 - i0))
-        {
-          if (entity < 0 or entity >= num_entities0)
-            throw std::out_of_range("Entity index out of range.");
-          std::span<const std::int32_t> e = e0_to_e1->links(entity);
-          links.insert(links.end(), e.begin(), e.end());
-        }
-      });
+  if (auto [emin, emax] = common::parallel_minmax(entities, num_threads);
+      !entities.empty() and (emin < 0 or emax >= num_entities0))
+  {
+    throw std::out_of_range("Entity index out of range.");
+  }
 
-  return dolfinx::sorted_union(
-      std::vector{std::span<const std::int32_t>(entities1)}, num_threads);
+  const std::vector<std::int32_t> entities1
+      = impl::collect_links(*e0_to_e1, entities, num_threads);
+  return dolfinx::sorted_union<std::int32_t>({entities1}, num_threads);
 }
 //-----------------------------------------------------------------------------

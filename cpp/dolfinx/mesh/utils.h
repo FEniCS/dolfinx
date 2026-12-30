@@ -93,6 +93,29 @@ void reorder_list(std::span<T> list, std::span<const std::int32_t> nodemap,
       });
 }
 
+/// @brief Collect the links of a list of nodes.
+/// @param[in] graph Graph to read the links from.
+/// @param[in] nodes Nodes of `graph` to collect the links of.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
+/// @return Links of each node in `nodes`, concatenated in `nodes` order.
+/// Repeated links are kept.
+inline std::vector<std::int32_t>
+collect_links(const graph::AdjacencyList<std::int32_t>& graph,
+              std::span<const std::int32_t> nodes, int num_threads)
+{
+  return common::collect<std::int32_t>(
+      nodes.size(), num_threads,
+      [&graph, nodes](std::size_t i0, std::size_t i1,
+                      std::vector<std::int32_t>& links)
+      {
+        for (std::int32_t node : nodes.subspan(i0, i1 - i0))
+        {
+          std::span<const std::int32_t> l = graph.links(node);
+          links.insert(links.end(), l.begin(), l.end());
+        }
+      });
+}
+
 /// @brief Compute the coordinates of the vertices of boundary facets,
 /// and the entities of a given type attached to the facets.
 ///
@@ -121,9 +144,6 @@ compute_vertex_coords_boundary(
     const mesh::Mesh<T>& mesh, int dim, int entity_type_idx,
     const std::vector<std::vector<std::int32_t>>& facets, int num_threads)
 {
-  if (num_threads < 1)
-    throw std::invalid_argument("num_threads must be >= 1.");
-
   auto topology = mesh.topology();
   assert(topology);
   const int tdim = topology->dim();
@@ -151,18 +171,7 @@ compute_vertex_coords_boundary(
       auto f_to_e
           = topology->connectivity({tdim - 1, i}, {dim, entity_type_idx});
       assert(f_to_e);
-      const std::span<const std::int32_t> facets_i(facets[i]);
-      links.push_back(common::collect<std::int32_t>(
-          facets_i.size(), num_threads,
-          [facets_i, &f_to_e](std::size_t i0, std::size_t i1,
-                              std::vector<std::int32_t>& l)
-          {
-            for (std::int32_t f : facets_i.subspan(i0, i1 - i0))
-            {
-              std::span<const std::int32_t> e = f_to_e->links(f);
-              l.insert(l.end(), e.begin(), e.end());
-            }
-          }));
+      links.push_back(collect_links(*f_to_e, facets[i], num_threads));
     }
     entities = dolfinx::sorted_union(
         std::vector<std::span<const std::int32_t>>(links.begin(), links.end()),
@@ -655,9 +664,6 @@ template <std::floating_point T>
 std::pair<std::vector<T>, std::array<std::size_t, 2>>
 compute_vertex_coords(const mesh::Mesh<T>& mesh, int num_threads)
 {
-  if (num_threads < 1)
-    throw std::invalid_argument("num_threads must be >= 1.");
-
   auto topology = mesh.topology();
   assert(topology);
   const int tdim = topology->dim();
@@ -668,9 +674,8 @@ compute_vertex_coords(const mesh::Mesh<T>& mesh, int num_threads)
   const std::int32_t num_vertices = topology->index_map(0)->size_local()
                                     + topology->index_map(0)->num_ghosts();
   std::vector<std::int32_t> vertex_to_node(num_vertices);
-  for (int cell_type_idx = 0,
-           num_cell_types = topology->entity_types(tdim).size();
-       cell_type_idx < num_cell_types; ++cell_type_idx)
+  const int num_cell_types = topology->entity_types(tdim).size();
+  for (int cell_type_idx = 0; cell_type_idx < num_cell_types; ++cell_type_idx)
   {
     auto x_dofmap = mesh.geometry().dofmaps().at(cell_type_idx);
     auto c_to_v = topology->connectivity({tdim, cell_type_idx}, {0, 0});
@@ -1181,7 +1186,7 @@ inline void mpi_check(MPI_Comm comm, std::string_view op_name,
 /// @brief Compute the centroid of each cell from vertex coordinates
 /// already available locally.
 ///
-/// Serial -- performs no communication. Used by ::compute_cell_centroids
+/// Performs no communication. Used by ::compute_cell_centroids
 /// once the vertex coordinates it needs have been gathered.
 ///
 /// @note The returned centroids are always `double`, regardless of `T`,
@@ -1219,9 +1224,10 @@ cell_centroids_local(std::span<const int> num_vertices_per_cell,
     const int nv = num_vertices_per_cell[i];
     const double w = 1.0 / nv;
     std::span<const std::int64_t> cells_i = cells[i];
+    const std::size_t num_cells_i = cells_i.size() / nv;
     std::span<double> centroid_i(centroid.data() + gdim * c0,
-                                 gdim * (cells_i.size() / nv));
-    common::for_each_range(cells_i.size() / nv, num_threads,
+                                 gdim * num_cells_i);
+    common::for_each_range(num_cells_i, num_threads,
                            [cells_i, centroid_i, &node_to_pos, coords, nv, w,
                             gdim](std::size_t c_0, std::size_t c_1)
                            {
@@ -1238,7 +1244,7 @@ cell_centroids_local(std::span<const int> num_vertices_per_cell,
                              }
                            });
 
-    c0 += cells_i.size() / nv;
+    c0 += num_cells_i;
   }
 
   return centroid;
@@ -1275,9 +1281,6 @@ std::vector<double> compute_cell_centroids(
     const std::vector<std::span<const std::int64_t>>& cells, MPI_Comm commg,
     std::span<const T> x, int gdim, int num_threads)
 {
-  if (num_threads < 1)
-    throw std::invalid_argument("num_threads must be >= 1.");
-
   // Vertices of the cells on this rank, sorted and with duplicates
   // removed, and the coordinates for them
   const std::vector<std::int64_t> nodes

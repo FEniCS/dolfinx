@@ -379,9 +379,14 @@ TEMPLATE_TEST_CASE("Test sorted_union", "[sort]", std::int32_t, std::int64_t)
   using T = TestType;
 
   // (value range, total number of values). A range no wider than the
-  // number of values uses the marking path; the others sort.
-  auto [range, size] = GENERATE(table<T, std::size_t>(
-      {{10, 1000}, {1000, 1000}, {5000, 1000}, {1, 3}, {7, 0}}));
+  // number of values uses the marking path; the others sort. The largest
+  // cases have enough values for each step to use several threads.
+  auto [range, size] = GENERATE(table<T, std::size_t>({{1000, 1000},
+                                                       {5000, 1000},
+                                                       {1, 3},
+                                                       {7, 0},
+                                                       {100'000, 400'000},
+                                                       {10'000'000, 400'000}}));
 
   // Values in [-range / 2, range / 2), split over three lists, one empty
   std::mt19937 engine;

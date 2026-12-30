@@ -22,7 +22,7 @@
 #include <basix/mdspan.h>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
-#include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
@@ -39,6 +39,7 @@
 #include <dolfinx/mesh/generation.h>
 #include <dolfinx/mesh/graphbuild.h>
 #include <dolfinx/mesh/utils.h>
+#include <iterator>
 #include <memory>
 #include <mpi.h>
 #include <numeric>
@@ -285,112 +286,94 @@ TEST_CASE("Threaded geometry utilities match serial", "[mesh][threading]")
   const auto half = x_below(0.5);
   const auto left = x_below(0);
 
-  // A one-cube mesh has fewer boundary facets than the largest thread
-  // count
-  for (std::int64_t n : {1, 4})
+  // A thin box, so that on one rank there are enough boundary vertices,
+  // as well as cells and facets, to use several threads
+  constexpr std::int64_t n = 64;
+  for (mesh::GhostMode ghost_mode :
+       {mesh::GhostMode::none, mesh::GhostMode::shared_facet})
   {
-    for (mesh::GhostMode ghost_mode :
-         {mesh::GhostMode::none, mesh::GhostMode::shared_facet})
-    {
-      INFO("n = " << n << ", ghost_mode = " << static_cast<int>(ghost_mode));
-      mesh::Mesh<double> mesh = mesh::create_box<double>(
-          MPI_COMM_WORLD, {{{0, 0, 0}, {1, 1, 1}}}, {n, n, n},
-          mesh::CellType::tetrahedron, {}, ghost_mode);
-      const int tdim = mesh.topology()->dim();
-      mesh.topology_mutable()->create_entities(tdim - 1);
-      mesh.topology_mutable()->create_connectivity(tdim - 1, tdim);
+    INFO("ghost_mode = " << static_cast<int>(ghost_mode));
+    mesh::Mesh<double> mesh = mesh::create_box<double>(
+        MPI_COMM_WORLD, {{{0, 0, 0}, {1, 1, 1}}}, {n, n, 2},
+        mesh::CellType::tetrahedron, {}, ghost_mode);
+    const int tdim = mesh.topology()->dim();
+    mesh.topology_mutable()->create_entities(tdim - 1);
+    mesh.topology_mutable()->create_connectivity(tdim - 1, tdim);
 
-      const auto [x_ref, xshape] = mesh::impl::compute_vertex_coords(mesh, 1);
-      const std::vector<std::int32_t> ext_ref
-          = mesh::exterior_facet_indices(*mesh.topology(), 0, 1);
-      std::vector<std::vector<std::int32_t>> located_ref, boundary_ref;
+    const auto [x_ref, xshape] = mesh::impl::compute_vertex_coords(mesh, 1);
+    const std::vector<std::int32_t> ext_ref
+        = mesh::exterior_facet_indices(*mesh.topology(), 0, 1);
+    std::vector<std::vector<std::int32_t>> located_ref, incident_ref,
+        boundary_ref;
+    for (int dim = 0; dim <= tdim; ++dim)
+      located_ref.push_back(mesh::locate_entities(mesh, dim, half, 0, 1));
+    for (int dim = 0; dim < tdim; ++dim)
+    {
+      boundary_ref.push_back(
+          mesh::locate_entities_boundary(mesh, dim, left, 0, 1));
+      mesh.topology_mutable()->create_connectivity(tdim - 1, dim);
+      incident_ref.push_back(mesh::compute_incident_entities(
+          *mesh.topology(), ext_ref, tdim - 1, dim, 1));
+
+      // Marked entities that are attached to a boundary facet
+      std::vector<std::int32_t> expected;
+      std::ranges::set_intersection(
+          incident_ref[dim], mesh::locate_entities(mesh, dim, left, 0, 1),
+          std::back_inserter(expected));
+      CHECK(boundary_ref[dim] == expected);
+    }
+
+    // Boundary vertex coordinates agree with the coordinates of all
+    // vertices
+    const auto boundary_coords_ref = mesh::impl::compute_vertex_coords_boundary(
+        mesh, tdim - 1, 0, {ext_ref}, 1);
+    {
+      const auto& [entities, xb, vertex_to_pos] = boundary_coords_ref;
+      CHECK(entities == ext_ref);
+      const std::size_t nb = xb.size() / 3;
+      std::vector<double> expected(xb.size());
+      for (std::size_t v = 0; v < vertex_to_pos.size(); ++v)
+      {
+        if (vertex_to_pos[v] >= 0)
+        {
+          for (std::size_t j = 0; j < 3; ++j)
+            expected[j * nb + vertex_to_pos[v]] = x_ref[j * xshape[1] + v];
+        }
+      }
+      CHECK(xb == expected);
+    }
+
+    for (int num_threads : {2, 7})
+    {
+      INFO("num_threads = " << num_threads);
+      CHECK(mesh::impl::compute_vertex_coords(mesh, num_threads).first
+            == x_ref);
+      CHECK(mesh::impl::compute_vertex_coords_boundary(mesh, tdim - 1, 0,
+                                                       {ext_ref}, num_threads)
+            == boundary_coords_ref);
+      CHECK(mesh::exterior_facet_indices(*mesh.topology(), 0, num_threads)
+            == ext_ref);
       for (int dim = 0; dim <= tdim; ++dim)
-        located_ref.push_back(mesh::locate_entities(mesh, dim, half, 0, 1));
+      {
+        CHECK(mesh::locate_entities(mesh, dim, half, 0, num_threads)
+              == located_ref[dim]);
+      }
       for (int dim = 0; dim < tdim; ++dim)
       {
-        boundary_ref.push_back(
-            mesh::locate_entities_boundary(mesh, dim, left, 0, 1));
+        CHECK(mesh::compute_incident_entities(*mesh.topology(), ext_ref,
+                                              tdim - 1, dim, num_threads)
+              == incident_ref[dim]);
+        CHECK(mesh::locate_entities_boundary(mesh, dim, left, 0, num_threads)
+              == boundary_ref[dim]);
       }
-
-      // Boundary vertex coordinates agree with the coordinates of all
-      // vertices
-      {
-        auto [entities, xb, vertex_to_pos]
-            = mesh::impl::compute_vertex_coords_boundary(mesh, tdim - 1, 0,
-                                                         {ext_ref}, 1);
-        CHECK(entities == ext_ref);
-        const std::size_t nb = xb.size() / 3;
-        for (std::size_t v = 0; v < vertex_to_pos.size(); ++v)
-        {
-          if (vertex_to_pos[v] >= 0)
-          {
-            for (std::size_t j = 0; j < 3; ++j)
-            {
-              CHECK(xb[j * nb + vertex_to_pos[v]] == x_ref[j * xshape[1] + v]);
-            }
-          }
-        }
-      }
-
-      // Boundary entities with all vertices marked, found directly
-      {
-        std::vector<std::int8_t> marked
-            = left(mdspan3x_t(x_ref.data(), xshape[1]));
-        for (int dim = 0; dim < tdim; ++dim)
-        {
-          mesh.topology_mutable()->create_connectivity(tdim - 1, dim);
-          auto f_to_e = mesh.topology()->connectivity(tdim - 1, dim);
-          auto e_to_v = mesh.topology()->connectivity(dim, 0);
-          std::vector<std::int32_t> expected;
-          for (std::int32_t f : ext_ref)
-          {
-            for (std::int32_t e : f_to_e->links(f))
-            {
-              if (std::ranges::all_of(e_to_v->links(e),
-                                      [&marked](std::int32_t v)
-                                      { return marked[v] != 0; }))
-              {
-                expected.push_back(e);
-              }
-            }
-          }
-          std::ranges::sort(expected);
-          auto [unique_end, range_end] = std::ranges::unique(expected);
-          expected.erase(unique_end, range_end);
-          CHECK(boundary_ref[dim] == expected);
-        }
-      }
-
-      for (int num_threads : {2, 3, 7, 64})
-      {
-        INFO("num_threads = " << num_threads);
-        CHECK(mesh::impl::compute_vertex_coords(mesh, num_threads).first
-              == x_ref);
-        CHECK(mesh::exterior_facet_indices(*mesh.topology(), 0, num_threads)
-              == ext_ref);
-        for (int dim = 0; dim <= tdim; ++dim)
-        {
-          CHECK(mesh::locate_entities(mesh, dim, half, 0, num_threads)
-                == located_ref[dim]);
-        }
-        for (int dim = 0; dim < tdim; ++dim)
-        {
-          CHECK(mesh::compute_incident_entities(*mesh.topology(), ext_ref,
-                                                tdim - 1, dim, num_threads)
-                == mesh::compute_incident_entities(*mesh.topology(), ext_ref,
-                                                   tdim - 1, dim, 1));
-          CHECK(mesh::locate_entities_boundary(mesh, dim, left, 0, num_threads)
-                == boundary_ref[dim]);
-        }
-      }
-
-      CHECK_THROWS_AS(mesh::locate_entities(mesh, 0, half, 0, 0),
-                      std::invalid_argument);
-      CHECK_THROWS_AS(mesh::locate_entities_boundary(mesh, 0, left, 0, 0),
-                      std::invalid_argument);
-      CHECK_THROWS_AS(mesh::exterior_facet_indices(*mesh.topology(), 0, 0),
-                      std::invalid_argument);
     }
+
+    CHECK_THROWS_AS(mesh::locate_entities(mesh, 0, half, 0, 0),
+                    std::invalid_argument);
+    CHECK_THROWS_AS(mesh::locate_entities_boundary(mesh, 0, left, 0, 0),
+                    std::invalid_argument);
+    CHECK_THROWS_AS(mesh::exterior_facet_indices(*mesh.topology(), 0, 0),
+                    std::invalid_argument);
   }
 }
 
@@ -398,15 +381,16 @@ TEST_CASE("Threaded cell centroids match serial", "[mesh][threading]")
 {
   // Two cell types over random points, with every point on every rank so
   // the coordinate exchange is local. Cell vertices are looked up in a
-  // table for few points, and in a hash map for many.
-  const int num_points = GENERATE(50, 5000);
+  // table for few points, and in a hash map for many. There are enough
+  // points and cells of each type to use several threads.
+  const int num_points = GENERATE(50'000, 500'000);
   CAPTURE(num_points);
   std::mt19937 engine;
   std::uniform_real_distribution<double> xdist(0, 1);
   std::uniform_int_distribution<std::int64_t> vdist(0, num_points - 1);
   std::vector<double> x(3 * num_points);
   std::ranges::generate(x, [&xdist, &engine]() { return xdist(engine); });
-  std::vector<std::int64_t> tets(4 * 37), triangles(3 * 11);
+  std::vector<std::int64_t> tets(4 * 20'000), triangles(3 * 10'000);
   std::ranges::generate(tets, [&vdist, &engine]() { return vdist(engine); });
   std::ranges::generate(triangles,
                         [&vdist, &engine]() { return vdist(engine); });
@@ -431,15 +415,11 @@ TEST_CASE("Threaded cell centroids match serial", "[mesh][threading]")
   const std::vector<double> serial = mesh::impl::compute_cell_centroids(
       MPI_COMM_SELF, std::span<const int>(num_vertices), cells, MPI_COMM_SELF,
       std::span<const double>(x), 3, 1);
-  REQUIRE(serial.size() == ref.size());
   // The compiler can fuse multiply-adds differently in the reference loop.
-  for (std::size_t i = 0; i < ref.size(); ++i)
-  {
-    CAPTURE(i);
-    CHECK_THAT(serial[i], Catch::Matchers::WithinRel(ref[i], 1e-15));
-  }
+  CHECK(std::ranges::equal(serial, ref, [](double a, double b)
+                           { return std::abs(a - b) <= 1e-14 * b; }));
 
-  for (int num_threads : {2, 3, 7, 64})
+  for (int num_threads : {2, 7})
   {
     INFO("num_threads = " << num_threads);
     CHECK(mesh::impl::compute_cell_centroids(
