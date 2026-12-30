@@ -71,6 +71,8 @@ the number of threads.
     `nullptr`, the previous default, to skip the reordering.
   - `sort_by_perm` for column-major data
 
+[#4834](https://github.com/FEniCS/dolfinx/pull/4834).
+
 ### Intel macOS wheels
 
 DOLFINx has stopped building wheels for Intel Macs (`macosx_x86_64`).
