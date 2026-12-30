@@ -11,7 +11,6 @@
 
 #include "Vector.h"
 #include "utils.h"
-#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstddef>
@@ -19,7 +18,6 @@
 #include <dolfinx/common/petsc.h>
 #include <dolfinx/common/types.h>
 #include <functional>
-#include <iterator>
 #include <optional>
 #include <petscksp.h>
 #include <petscmat.h>

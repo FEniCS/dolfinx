@@ -20,6 +20,7 @@
 #include <dolfinx/common/Timer.h>
 #include <dolfinx/common/log.h>
 #include <format>
+#include <iterator>
 #include <numeric>
 #include <ranges>
 #include <stdexcept>
@@ -546,14 +547,14 @@ std::array<PetscInt, 2> petsc::Matrix::blocked_insertion_sizes(Mat A)
                        "MatGetLocalToGlobalMapping");
   for (std::size_t i = 0; i < maps.size(); ++i)
   {
-    PetscInt map_bs = bs[i];
     if (maps[i])
     {
+      PetscInt map_bs = -1;
       common::petsc::check(ISLocalToGlobalMappingGetBlockSize(maps[i], &map_bs),
                            "ISLocalToGlobalMappingGetBlockSize");
+      if (map_bs != bs[i])
+        return {-1, -1};
     }
-    if (map_bs != bs[i])
-      return {-1, -1};
   }
 
   return bs;

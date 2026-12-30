@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import functools
 import typing
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 
 import numpy as np
 import numpy.typing as npt
@@ -593,8 +593,37 @@ def set_bc_diagonal(
     la.set_diagonal(A, rows, diagonal, insert_mode)
 
 
+class MatrixInsertionCallback(typing.Protocol):
+    """Callback that inserts an element matrix into a matrix.
+
+    Called with positional arguments. See :func:`assemble_matrix_fn`.
+
+    Args:
+        rows: Process-local row block indices.
+        bs0: Row block size.
+        cols: Process-local column block indices.
+        bs1: Column block size.
+        vals: Values, with shape ``(len(rows) * bs0, len(cols) * bs1)``.
+
+    Returns:
+        ``0`` on success.
+    """
+
+    def __call__(
+        self,
+        rows: npt.NDArray[np.int32],
+        bs0: int,
+        cols: npt.NDArray[np.int32],
+        bs1: int,
+        vals: npt.NDArray,
+        /,
+    ) -> int:
+        """Insert an element matrix."""
+        ...
+
+
 def assemble_matrix_fn(
-    fn: Callable[[npt.NDArray[np.int32], int, npt.NDArray[np.int32], int, npt.NDArray], int],
+    fn: MatrixInsertionCallback,
     a: Form,
     bcs: Sequence[DirichletBC] | None = None,
 ) -> None:
@@ -608,11 +637,8 @@ def assemble_matrix_fn(
 
     Args:
         fn: Called as ``fn(rows, bs0, cols, bs1, vals)`` for each
-            contribution. ``rows`` and ``cols`` are block indices,
-            ``bs0`` and ``bs1`` are the test and trial dofmap block
-            sizes, and ``vals`` has shape
-            ``(len(rows) * bs0, len(cols) * bs1)``. Return ``0`` on
-            success.
+            contribution. The block sizes are those of the test and
+            trial dofmaps. See :class:`MatrixInsertionCallback`.
         a: Bilinear form to assemble.
         bcs: Boundary conditions that affect the assembled matrix. Rows
             and columns constrained by a boundary condition are zeroed.

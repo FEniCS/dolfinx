@@ -1700,7 +1700,7 @@ def test_assemble_matrix_fn_blocked(bs0, bs1) -> None:
     def insert(rows, row_bs, cols, col_bs, vals):
         assert (row_bs, col_bs) == (bs0, bs1)
         assert vals.shape == (len(rows) * bs0, len(cols) * bs1)
-        A.add(rows, row_bs, cols, col_bs, vals.flatten())
+        A.add(rows, row_bs, cols, col_bs, vals)
         return 0
 
     fem.assemble_matrix_fn(insert, a)

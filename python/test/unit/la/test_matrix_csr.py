@@ -13,7 +13,7 @@ import pytest
 
 import ufl
 from dolfinx import fem
-from dolfinx.common import has_debug, index_map
+from dolfinx.common import has_debug_wrappers, index_map
 from dolfinx.la import BlockMode, InsertMode, matrix_csr, set_diagonal, sparsity_pattern
 from dolfinx.mesh import GhostMode, create_unit_square
 
@@ -370,6 +370,27 @@ def test_insert_large_block(block_mode) -> None:
 
 
 @pytest.mark.parametrize("op", ["add", "set"])
+def test_insert_values_shape(op) -> None:
+    """Values may be flat or have the shape of the inserted entries."""
+    rows = np.array([2], dtype=np.int32)
+    cols = np.array([2], dtype=np.int32)
+    x = np.arange(1, 9, dtype=np.float64).reshape(2, 4)
+
+    # The matrix has one 4x4 block, and x covers its first two rows
+    expected = np.concatenate([x.ravel(), np.zeros(8)])
+    for values in (x, np.asfortranarray(x), x.ravel()):
+        A = matrix_csr(create_test_sparsity(3, 4))
+        getattr(A, op)(rows, 2, cols, 4, values)
+        np.testing.assert_array_equal(A.data, expected)
+
+    A = matrix_csr(create_test_sparsity(3, 4))
+    for values in (x.T, x.reshape(1, 8), x.reshape(1, 2, 4)):
+        with pytest.raises(ValueError, match="x must be a flat array or have shape"):
+            getattr(A, op)(rows, 2, cols, 4, values)
+    assert not np.any(A.data)
+
+
+@pytest.mark.parametrize("op", ["add", "set"])
 def test_insert_block_size_overflow(op) -> None:
     A = matrix_csr(create_test_sparsity(6, 1))
     indices = np.zeros(4, dtype=np.int32)
@@ -393,7 +414,7 @@ def test_insert_column_block_out_of_range(op) -> None:
     assert not np.any(A.data)
 
 
-@pytest.mark.skipif(not has_debug, reason="Index checks are debug-only")
+@pytest.mark.skipif(not has_debug_wrappers, reason="Index checks are debug-only")
 @pytest.mark.parametrize("op", ["add", "set"])
 @pytest.mark.parametrize("row", [-1, 2, 1431655766])
 def test_insert_row_block_out_of_range(op, row) -> None:
@@ -406,7 +427,7 @@ def test_insert_row_block_out_of_range(op, row) -> None:
     assert not np.any(A.data)
 
 
-@pytest.mark.skipif(not has_debug, reason="Index checks are debug-only")
+@pytest.mark.skipif(not has_debug_wrappers, reason="Index checks are debug-only")
 @pytest.mark.parametrize("op", ["add", "set"])
 def test_insert_negative_column(op) -> None:
     A = matrix_csr(create_test_sparsity(6, 1))

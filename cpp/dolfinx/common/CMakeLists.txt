@@ -5,6 +5,7 @@ target_sources(
     MPI.cpp
     Table.cpp
     TimeLogger.cpp
+    defines.cpp
     log.cpp
     petsc.cpp
     timing.cpp

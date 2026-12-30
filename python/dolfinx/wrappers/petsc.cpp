@@ -12,10 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <dolfinx/common/IndexMap.h>
-#include <dolfinx/common/petsc.h>
-#include <dolfinx/fem/DofMap.h>
 #include <dolfinx/fem/Form.h>
-#include <dolfinx/fem/FunctionSpace.h>
 #include <dolfinx/fem/assembler.h>
 #include <dolfinx/fem/petsc.h>
 #include <dolfinx/la/SparsityPattern.h>

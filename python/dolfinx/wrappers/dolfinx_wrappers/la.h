@@ -60,13 +60,14 @@ enum class PyInsertMode : std::uint8_t
 /// @param[in] bs0 Data row block size.
 /// @param[in] cols Data block column indices.
 /// @param[in] bs1 Data column block size.
-/// @param[in] x Row-major values to insert.
+/// @param[in] x Values to insert, as a flat row-major array or with
+/// shape `(rows.size() * bs0, cols.size() * bs1)`.
 template <bool Add, typename T>
 void insert_matrix_values(
     dolfinx::la::MatrixCSR<T>& A,
     nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig> rows, int bs0,
     nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig> cols, int bs1,
-    nb::ndarray<const T, nb::ndim<1>, nb::c_contig> x)
+    nb::ndarray<const T, nb::c_contig> x)
 {
   if (bs0 < 1 or bs1 < 1)
     throw std::invalid_argument("Block sizes must be positive.");
@@ -79,6 +80,14 @@ void insert_matrix_values(
   {
     throw std::invalid_argument(
         "x size must equal rows size * bs0 * cols size * bs1.");
+  }
+  // Catch, e.g., a transposed array, which has the correct size
+  if (x.ndim() != 1
+      and (x.ndim() != 2 or x.shape(0) != num_rows * bs0
+           or x.shape(1) != num_cols * bs1))
+  {
+    throw std::invalid_argument("x must be a flat array or have shape (rows "
+                                "size * bs0, cols size * bs1).");
   }
 
   const std::span x_span(x.data(), x.size());
