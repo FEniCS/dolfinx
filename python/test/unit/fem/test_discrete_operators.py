@@ -431,6 +431,17 @@ def test_interpolation_matrix(dtype, cell_type, p, q, from_lagrange) -> None:
     assert np.allclose(w_vec.x.array, w.x.array, atol=atol)
 
 
+def test_interpolation_matrix_subspace() -> None:
+    """Test that a subspace of a blocked space is rejected."""
+    from dolfinx.fem import interpolation_matrix
+
+    mesh = create_unit_square(MPI.COMM_WORLD, 3, 3)
+    V = functionspace(mesh, ("Lagrange", 1, (2,)))
+    W = functionspace(mesh, ("Lagrange", 1))
+    with pytest.raises(ValueError, match="incompatible with the parent index map"):
+        interpolation_matrix(W, V.sub(0))
+
+
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("bs", [4, 10])
 def test_interpolation_matrix_runtime_block_size(dtype, bs) -> None:

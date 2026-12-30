@@ -38,6 +38,14 @@ using namespace dolfinx;
 
 namespace
 {
+// Matrix insertion callbacks must return void
+template <typename R>
+using insert_fn
+    = R (*)(std::span<const std::int32_t>, int, std::span<const std::int32_t>,
+            int, std::span<const double>);
+static_assert(la::MatSet<insert_fn<void>, double>);
+static_assert(!la::MatSet<insert_fn<int>, double>);
+
 /// @brief Create a matrix operator
 /// @param comm The communicator to builf the matrix on
 /// @return The assembled matrix
@@ -111,7 +119,26 @@ void test_matrix_apply()
 
   // Assemble matrix
   la::MatrixCSR<double> A(sp);
-  fem::assemble_matrix(A.mat_add_values(), *a, {});
+  auto add = A.mat_add_values();
+  int num_calls = 0;
+  int num_static = 0;
+  auto mat_add = [&add, &num_calls,
+                  &num_static](std::span<const std::int32_t> rows, auto bs0,
+                               std::span<const std::int32_t> cols, auto bs1,
+                               std::span<const double> data)
+  {
+    using One = std::integral_constant<int, 1>;
+    ++num_calls;
+    if constexpr (std::same_as<decltype(bs0), One>
+                  and std::same_as<decltype(bs1), One>)
+    {
+      ++num_static;
+    }
+    add(rows, bs0, cols, bs1, data);
+  };
+  fem::assemble_matrix(mat_add, *a, {});
+  CHECK(num_calls > 0);
+  CHECK(num_static == num_calls);
   A.scatter_rev();
   CHECK((V->dofmap()->index_map->size_local() == A.num_owned_rows()));
 
@@ -371,18 +398,17 @@ void test_matrix()
 
   using T = float;
   la::MatrixCSR<T> A(p);
-  A.add(std::vector<decltype(A)::value_type>{1}, std::vector{0}, std::vector{0},
-        1, 1);
-  A.add(std::vector<decltype(A)::value_type>{2.3}, std::vector{4},
-        std::vector{5}, 1, 1);
+  A.add(std::vector{0}, 1, std::vector{0}, 1,
+        std::vector<decltype(A)::value_type>{1});
+  A.add(std::vector{4}, 1, std::vector{5}, 1,
+        std::vector<decltype(A)::value_type>{2.3});
 
 #ifndef NDEBUG
-  CHECK_THROWS_WITH(A.add(std::vector<T>{1},
-                          std::vector<std::int32_t>{A.num_all_rows()},
-                          std::vector<std::int32_t>{0}, 1, 1),
+  CHECK_THROWS_WITH(A.add(std::vector<std::int32_t>{A.num_all_rows()}, 1,
+                          std::vector<std::int32_t>{0}, 1, std::vector<T>{1}),
                     "Local row out of range");
-  CHECK_THROWS_WITH(A.add(std::vector<T>{1}, std::vector<std::int32_t>{-1},
-                          std::vector<std::int32_t>{0}, 1, 1),
+  CHECK_THROWS_WITH(A.add(std::vector<std::int32_t>{-1}, 1,
+                          std::vector<std::int32_t>{0}, 1, std::vector<T>{1}),
                     "Local row out of range");
 
   // Non-blocked insertion into a blocked matrix checks the block row,
@@ -394,15 +420,15 @@ void test_matrix()
               std::array<std::int32_t, 1>{0});
     p1.finalize();
     la::MatrixCSR<T> B(p1);
-    CHECK_THROWS_WITH(B.add(std::vector<T>{1},
-                            std::vector<std::int32_t>{2 * B.num_all_rows()},
-                            std::vector<std::int32_t>{0}, 1, 1),
+    CHECK_THROWS_WITH(B.add(std::vector<std::int32_t>{2 * B.num_all_rows()}, 1,
+                            std::vector<std::int32_t>{0}, 1, std::vector<T>{1}),
                       "Local row out of range");
-    CHECK_THROWS_WITH(B.add(std::vector<T>{1}, std::vector<std::int32_t>{-1},
-                            std::vector<std::int32_t>{0}, 1, 1),
+    CHECK_THROWS_WITH(B.add(std::vector<std::int32_t>{-1}, 1,
+                            std::vector<std::int32_t>{0}, 1, std::vector<T>{1}),
                       "Local row out of range");
-    CHECK_THROWS_WITH(B.add(std::vector<T>{1}, std::vector<std::int32_t>{0},
-                            std::vector<std::int32_t>{-1}, 1, 1),
+    CHECK_THROWS_WITH(B.add(std::vector<std::int32_t>{0}, 1,
+                            std::vector<std::int32_t>{-1}, 1,
+                            std::vector<T>{1}),
                       "Entry not in sparsity");
   }
 
@@ -419,18 +445,18 @@ void test_matrix()
     const std::vector<T> x{1, 2, 3, 4};
 
     // Last block row is incomplete: 5 rows is not a multiple of 2
-    CHECK_THROWS_WITH((B.add(x, std::vector<std::int32_t>{2},
-                             std::vector<std::int32_t>{0}, 2, 2)),
+    CHECK_THROWS_WITH((B.add(std::vector<std::int32_t>{2}, 2,
+                             std::vector<std::int32_t>{0}, 2, x)),
                       "Local row out of range");
 
     // Column 1 is missing, column 2 follows column 0
-    CHECK_THROWS_WITH((B.add(x, std::vector<std::int32_t>{0},
-                             std::vector<std::int32_t>{0}, 2, 2)),
+    CHECK_THROWS_WITH((B.add(std::vector<std::int32_t>{0}, 2,
+                             std::vector<std::int32_t>{0}, 2, x)),
                       "Entry not in sparsity");
 
     // Column 3 is missing, column 2 ends the row
-    CHECK_THROWS_WITH((B.add(x, std::vector<std::int32_t>{0},
-                             std::vector<std::int32_t>{1}, 2, 2)),
+    CHECK_THROWS_WITH((B.add(std::vector<std::int32_t>{0}, 2,
+                             std::vector<std::int32_t>{1}, 2, x)),
                       "Entry not in sparsity");
   }
 #endif
@@ -706,24 +732,24 @@ TEST_CASE("Insert mismatched CSR data blocks", "[la_matrix]")
   using Three = std::integral_constant<int, 3>;
   constexpr std::array<std::int32_t, 1> rows{1}, col0{0}, col1{1};
   constexpr std::array<double, 3> values{1, 2, 3};
-  A.mat_add_values(One{}, Three{})(rows, col0, values);
+  A.mat_add_values()(rows, One{}, col0, Three{}, values);
   constexpr std::array<double, 12> expected{0, 0, 0, 1, 2, 3, 0, 0, 0, 0, 0, 0};
   CHECK(std::ranges::equal(A.values(), expected));
 
   // Data block 1 starts at scalar column 2 and spans both matrix blocks.
   constexpr std::array<double, 2> crossing{4, 5};
   constexpr std::array<double, 12> added{0, 0, 0, 1, 2, 7, 0, 0, 0, 5, 0, 0};
-  A.mat_add_values(1, 2)(rows, col1, crossing);
+  A.mat_add_values()(rows, 1, col1, 2, crossing);
   CHECK(std::ranges::equal(A.values(), added));
 
   constexpr std::array<double, 12> assigned{0, 0, 0, 1, 2, 4, 0, 0, 0, 5, 0, 0};
-  A.mat_set_values(One{}, Two{})(rows, col1, crossing);
+  A.mat_set_values()(rows, One{}, col1, Two{}, crossing);
   CHECK(std::ranges::equal(A.values(), assigned));
 
   constexpr std::array<double, 2> increments{3, 0};
-  A.add(increments, rows, col1, One{}, 2);
+  A.add(rows, One{}, col1, 2, increments);
   CHECK(std::ranges::equal(A.values(), added));
-  A.set(crossing, rows, col1, 1, Two{});
+  A.set(rows, 1, col1, Two{}, crossing);
   CHECK(std::ranges::equal(A.values(), assigned));
 
   std::ranges::fill(A.values(), 0.0);
@@ -731,19 +757,24 @@ TEST_CASE("Insert mismatched CSR data blocks", "[la_matrix]")
   constexpr std::array<double, 4> square{1, 2, 3, 4};
   constexpr std::array<double, 12> square_expected{1, 2, 0, 3, 4, 0,
                                                    0, 0, 0, 0, 0, 0};
-  A.mat_add_values(2)(row_blocks, col0, square);
+  A.mat_add_values()(row_blocks, 2, col0, 2, square);
   CHECK(std::ranges::equal(A.values(), square_expected));
 
-  A.mat_set_values(2)(row_blocks, col0, square);
+  A.mat_set_values()(row_blocks, 2, col0, 2, square);
   CHECK(std::ranges::equal(A.values(), square_expected));
-  A.mat_set_values(Two{})(row_blocks, col0, square);
+  A.mat_set_values()(row_blocks, Two{}, col0, Two{}, square);
   CHECK(std::ranges::equal(A.values(), square_expected));
 
-  CHECK_THROWS_AS(A.mat_add_values(1, 0), std::invalid_argument);
+  A.mat_set_values()(rows, One{}, col1, 2, crossing);
+  A.mat_add_values()(rows, 1, col1, Two{}, increments);
+  constexpr std::array<double, 12> callback_expected{1, 2, 0, 3, 4, 7,
+                                                     0, 0, 0, 5, 0, 0};
+  CHECK(std::ranges::equal(A.values(), callback_expected));
+
 #ifndef NDEBUG
-  // Direct insertion checks block sizes in Debug builds only
-  CHECK_THROWS_AS(A.add(increments, rows, col1, 0, 2), std::invalid_argument);
-  CHECK_THROWS_AS(A.set(crossing, rows, col1, 1, 0), std::invalid_argument);
+  // Block sizes are checked in Debug builds only
+  CHECK_THROWS_AS(A.add(rows, 0, col1, 2, increments), std::invalid_argument);
+  CHECK_THROWS_AS(A.set(rows, 1, col1, 0, crossing), std::invalid_argument);
 #endif
 }
 
@@ -765,4 +796,55 @@ TEST_CASE("Matrix product and transpose with no-neighbour ranks",
 {
   CHECK_NOTHROW(test_matmul_transpose_no_neighbours<float>());
   CHECK_NOTHROW(test_matmul_transpose_no_neighbours<double>());
+}
+
+TEST_CASE("MatrixCSR lazy reverse scatter setup", "[la_matrix]")
+{
+  const int size = dolfinx::MPI::size(MPI_COMM_WORLD);
+  std::vector<std::int64_t> ghosts;
+  std::vector<int> owners;
+  if (size > 1)
+  {
+    const int next = (dolfinx::MPI::rank(MPI_COMM_WORLD) + 1) % size;
+    ghosts.push_back(next);
+    owners.push_back(next);
+  }
+  auto map
+      = std::make_shared<common::IndexMap>(MPI_COMM_WORLD, 1, ghosts, owners);
+  la::SparsityPattern sp(MPI_COMM_WORLD, {map, map}, {1, 1});
+  sp.insert(0, 0);
+  if (size > 1)
+  {
+    sp.insert(0, 1);
+    sp.insert(1, 1);
+  }
+  sp.finalize();
+
+  la::MatrixCSR<double> A(sp);
+  la::MatrixCSR<double> B(sp);
+  CHECK(A.row_ptr() == B.row_ptr());
+  CHECK(A.cols() == B.cols());
+  // Before setup_scatter_rev(), comm() returns MPI_COMM_NULL.
+
+  // Each rank assembles the full diagonal locally in A. In B the
+  // preceding rank contributes half through its ghost row.
+  A.values()[0] = size > 1 ? 2 : 1;
+  B.values()[0] = 1;
+  if (size > 1)
+    B.values()[B.row_ptr()[1]] = 1;
+  B.scatter_rev();
+  CHECK(A.values() == B.values());
+  CHECK(A.squared_norm() == B.squared_norm());
+
+  // scatter_rev_end() without a preceding scatter_rev_begin() throws.
+  CHECK_THROWS_AS(A.scatter_rev_end(), std::runtime_error);
+
+  // Copy before setup: scatter_rev_end() also throws.
+  la::MatrixCSR<float> C(A);
+  CHECK(C.squared_norm() == A.squared_norm());
+  CHECK_THROWS_AS(C.scatter_rev_end(), std::runtime_error);
+
+  // scatter_rev_begin() lazily sets up the communication plan on first call.
+  CHECK_NOTHROW(A.scatter_rev_begin());
+  CHECK_NOTHROW(A.scatter_rev_end());
 }

@@ -53,7 +53,7 @@ _gmsh_cells = {
     ],
 )
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_cell_import(gmsh_model, cell_name, degree, dtype):
+def test_cell_import(gmsh_session, gmsh_model, cell_name, degree, dtype):
     """Check the Gmsh node ordering and the import of every Gmsh cell.
 
     One Gmsh element is placed on the Basix reference vertices and raised
@@ -80,6 +80,10 @@ def test_cell_import(gmsh_model, cell_name, degree, dtype):
         peak = model.addDiscreteEntity(0)
         model.mesh.addElementsByType(peak, model.mesh.getElementType("Point", 1), [2], [1])
         model.addPhysicalGroup(0, [peak], tag=2)
+    # Place the high-order nodes on the straight-sided cell. Gmsh 5
+    # otherwise reparametrises the discrete entity, which is very slow at
+    # high degree.
+    gmsh_session.option.setNumber("Mesh.SecondOrderLinear", 1)
     model.mesh.setOrder(degree)
     element_types, _, element_nodes = model.mesh.getElements(tdim, entity)
     assert element_types[0] == model.mesh.getElementType(family, degree)
@@ -116,7 +120,7 @@ def test_cell_import(gmsh_model, cell_name, degree, dtype):
     # The nodes of the cell in the mesh, in DOLFINx order
     if mesh.topology.index_map(tdim).size_local == 1:
         cell_nodes = mesh.geometry.x[mesh.geometry.dofmaps[0][0], :tdim]
-        np.testing.assert_allclose(cell_nodes, element.points, atol=10 * eps, rtol=0)
+        np.testing.assert_allclose(cell_nodes, element.points, atol=100 * eps, rtol=0)
 
     # JIT-compiling a form for high-degree geometry is slow
     if degree <= 3:

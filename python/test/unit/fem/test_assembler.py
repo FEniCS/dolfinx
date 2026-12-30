@@ -190,6 +190,64 @@ def test_assemble_subspace_into_parent_matrix(block_mode, dtype) -> None:
         np.testing.assert_allclose(A.to_dense(), B.to_dense(), atol=10 * np.finfo(xtype).eps)
 
 
+@pytest.mark.parametrize(
+    "subspace_test, subspace_trial", [(True, True), (True, False), (False, True)]
+)
+def test_create_matrix_subspace_block_size(subspace_test, subspace_trial) -> None:
+    domain = create_unit_square(MPI.COMM_WORLD, 4, 3)
+    V = functionspace(domain, ("Lagrange", 1, (3,)))
+    V0 = V.sub(2)
+    u = ufl.TrialFunction(V0 if subspace_trial else V)
+    v = ufl.TestFunction(V0 if subspace_test else V)
+    a = form(inner(u if subspace_trial else u[2], v if subspace_test else v[2]) * dx)
+
+    msg = "incompatible with the parent index map"
+    with pytest.raises(ValueError, match=msg):
+        fem.create_matrix(a)
+
+    # Rejected whatever the pattern block size
+    index_map = V.dofmap.index_map
+    for bs in (1, 3):
+        pattern = la.sparsity_pattern(domain.comm, [index_map, index_map], [bs, bs])
+        with pytest.raises(ValueError, match=msg):
+            fem.build_sparsity_pattern(pattern, a)
+
+
+@pytest.mark.parametrize("form_kind", ["zero", "local"])
+def test_create_sparsity_pattern_subspace_without_local_integrals(form_kind) -> None:
+    comm = MPI.COMM_WORLD
+    domain = create_unit_square(comm, 4, 3)
+    V = functionspace(domain, ("Lagrange", 1, (3,))).sub(2)
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    if form_kind == "zero":
+        a = form(ufl.ZeroBaseForm((v, u)))
+    else:
+        # Supply an integration domain on one rank only.
+        domains = [(1, np.array([0], dtype=np.int32))] if comm.rank == 0 else []
+        dX = ufl.Measure("dx", domain=domain, subdomain_data=domains)
+        a = form(inner(u, v) * dX(1))
+
+    with pytest.raises(ValueError, match="incompatible with the parent index map"):
+        fem.create_sparsity_pattern(a)
+
+
+def test_build_sparsity_pattern_custom_block_sizes() -> None:
+    domain = create_unit_square(MPI.COMM_WORLD, 4, 3)
+    V = functionspace(domain, ("Lagrange", 1))
+    a = form(inner(ufl.TrialFunction(V), ufl.TestFunction(V)) * dx)
+
+    index_map = V.dofmap.index_map
+    blocked = la.sparsity_pattern(domain.comm, [index_map, index_map], [2, 2])
+    fem.build_sparsity_pattern(blocked, a)
+    blocked.finalize()
+
+    scalar = fem.create_sparsity_pattern(a)
+    scalar.finalize()
+    np.testing.assert_array_equal(blocked.graph[0], scalar.graph[0])
+    np.testing.assert_array_equal(blocked.graph[1], scalar.graph[1])
+    assert tuple(la.matrix_csr(blocked).block_size) == (2, 2)
+
+
 @pytest.mark.parametrize("block_mode", [la.BlockMode.compact, la.BlockMode.expanded])
 @pytest.mark.parametrize("vector_test", [True, False])
 def test_assemble_non_square_block_sizes(block_mode, vector_test) -> None:
@@ -222,7 +280,7 @@ def test_assemble_non_square_block_sizes(block_mode, vector_test) -> None:
     x.array[:num_owned] = f.x.array[:num_owned]
     x.scatter_forward()
     y = A.to_scipy() @ x.array
-    tol = float(100 * np.finfo(default_scalar_type()).eps)
+    tol = float(100 * np.finfo(default_real_type).eps)
     np.testing.assert_allclose(y, b.array[: y.size], rtol=tol, atol=tol)
 
 
@@ -1281,7 +1339,7 @@ class TestPETScAssemblers:
 
         constants = pack_constants(J)
         coeffs = pack_coefficients(J)
-        tol = float(100 * np.finfo(default_scalar_type()).eps)
+        tol = float(100 * np.finfo(default_real_type).eps)
         for c in [(None, None), (None, coeffs), (constants, None), (constants, coeffs)]:
             A = petsc_assemble_matrix(J, constants=c[0], coeffs=c[1], kind=kind)
             A.assemble()
@@ -1611,11 +1669,10 @@ def test_lambda_assembler() -> None:
     cdata = []
     vdata = []
 
-    def mat_insert(rows, cols, vals):
+    def mat_insert(rows, bs0, cols, bs1, vals):
         vdata.append(list(vals))
         rdata.append(list(np.repeat(rows, len(cols))))
         cdata.append(list(np.tile(cols, len(rows))))
-        return 0
 
     fem.assemble_matrix_fn(mat_insert, a_form)
     vdata = np.array(vdata).flatten()
@@ -1625,6 +1682,48 @@ def test_lambda_assembler() -> None:
     v = np.ones(mat.shape[1])
     s = MPI.COMM_WORLD.allreduce(mat.dot(v).sum(), MPI.SUM)
     assert np.isclose(s, 1.0)
+
+
+@pytest.mark.parametrize("bs0, bs1", [(2, 2), (3, 3), (2, 1), (1, 2)])
+def test_assemble_matrix_fn_blocked(bs0, bs1) -> None:
+    """The callback is passed the data block sizes and matching values."""
+    mesh = create_unit_square(MPI.COMM_WORLD, 5, 5)
+    V0 = functionspace(mesh, ("Lagrange", 1, (bs0,)))
+    V1 = functionspace(mesh, ("Lagrange", 1, (bs1,)))
+    v, u = ufl.TestFunction(V0), ufl.TrialFunction(V1)
+    c = ufl.as_matrix([[i + 2 * j + 1 for j in range(bs1)] for i in range(bs0)])
+    a = form(inner(c * u, v) * dx)
+
+    A = fem.create_matrix(a)
+
+    def insert(rows, row_bs, cols, col_bs, vals):
+        assert (row_bs, col_bs) == (bs0, bs1)
+        assert vals.shape == (len(rows) * bs0, len(cols) * bs1)
+        A.add(rows, row_bs, cols, col_bs, vals)
+
+    fem.assemble_matrix_fn(insert, a)
+    B = fem.create_matrix(a)
+    fem.assemble_matrix(B, a)
+    assert B.squared_norm() > 0
+    np.testing.assert_allclose(A.data, B.data)
+
+    # MatrixCSR.add is itself a valid callback
+    C = fem.create_matrix(a)
+    fem.assemble_matrix_fn(C.add, a)
+    np.testing.assert_array_equal(C.data, A.data)
+
+
+def test_assemble_matrix_fn_error() -> None:
+    """An exception raised by the callback reaches the caller."""
+    mesh = create_unit_square(MPI.COMM_WORLD, 5, 5)
+    V = functionspace(mesh, ("Lagrange", 1))
+    a = form(inner(ufl.TrialFunction(V), ufl.TestFunction(V)) * dx)
+
+    def insert(rows, bs0, cols, bs1, vals):
+        raise KeyError("insertion failed")
+
+    with pytest.raises(KeyError, match="insertion failed"):
+        fem.assemble_matrix_fn(insert, a)
 
 
 @pytest.mark.xfail_win32_complex

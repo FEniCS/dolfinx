@@ -244,6 +244,11 @@ def compute_colliding_cells(
 ) -> AdjacencyList:
     """From a mesh, find which cells collide with a set of points.
 
+    A candidate cell collides with a point if their GJK distance is
+    less than ``100 * eps`` times the largest absolute coordinate of
+    the point and the cell nodes. Here ``eps`` is the machine epsilon
+    of the mesh coordinate type.
+
     Args:
         msh: The mesh.
         candidates: Adjacency list of candidate colliding cells for
@@ -282,55 +287,83 @@ def squared_distance(
     return _cpp.geometry.squared_distance(mesh._cpp_object, dim, entities, points)  # type: ignore[arg-type,return-value]
 
 
-def compute_distance_gjk(p: npt.NDArray[Real], q: npt.NDArray[Real]) -> npt.NDArray[Real]:
+def compute_distance_gjk(
+    p: npt.NDArray[Real],
+    q: npt.NDArray[Real],
+    max_iterations: int = 15,
+) -> tuple[npt.NDArray[Real], bool]:
     """Compute the distance between two convex bodies.
 
-    Each body is defined by a set of points. Uses the
-    Gilbert-Johnson-Keerthi (GJK) distance algorithm.
+    Uses the Gilbert-Johnson-Keerthi (GJK) distance algorithm. Input
+    arrays must have the same dtype, either ``float32`` or ``float64``.
+    GJK uses the input dtype throughout. With very small or large
+    coordinates, intermediate products can underflow or overflow in
+    ``float32`` even when the distance itself is representable. Cast
+    both arrays to ``float64`` before calling in those cases.
 
     Args:
-        p: Body 1 list of points (``shape=(num_points, gdim)``).
-        q: Body 2 list of points (``shape=(num_points, gdim)``).
+        p: Points of the first body, shape ``(3,)`` or
+            ``(num_points, 3)`` with at least one point.
+        q: Points of the second body, with the same layout as ``p``.
+        max_iterations: Maximum number of GJK simplex updates. Must be
+            at least one.
 
     Returns:
-        Shortest vector between the two bodies.
+        Shortest vector from ``q`` toward ``p`` (closest point on ``p``
+        minus closest point on ``q``), with shape ``(3,)`` and the input
+        dtype, and a Boolean convergence flag. If the flag is false,
+        the norm of the last iterate is an upper bound on the distance
+        up to floating-point rounding.
     """
     if p.dtype != q.dtype:
         raise ValueError("p and q must have the same dtype.")
     if np.issubdtype(p.dtype, np.float32):
-        return _cpp.geometry.compute_distance_gjk_float32(p, q)  # type: ignore[arg-type,return-value]
+        gjk = _cpp.geometry.compute_distance_gjk_float32
     elif np.issubdtype(p.dtype, np.float64):
-        return _cpp.geometry.compute_distance_gjk_float64(p, q)  # type: ignore[arg-type,return-value]
-    raise TypeError("Invalid dtype in compute_distance_gjk")
+        gjk = _cpp.geometry.compute_distance_gjk_float64  # type: ignore[assignment]
+    else:
+        raise TypeError("Invalid dtype in compute_distance_gjk")
+    d, converged = gjk(p, q, max_iterations)  # type: ignore[arg-type]
+    return d, converged  # type: ignore[return-value]
 
 
 def compute_distances_gjk(
-    bodies: list[npt.NDArray[Real]], q: npt.NDArray[Real], num_threads: int
-) -> npt.NDArray[Real]:
-    """Compute the distance between a set of convex bodies.
+    bodies: list[npt.NDArray[Real]],
+    q: npt.NDArray[Real],
+    num_threads: int,
+    max_iterations: int = 15,
+) -> tuple[npt.NDArray[Real], npt.NDArray[np.bool_]]:
+    """Compute distances from several convex bodies to a reference body.
 
-    For each convex body defined in `bodies`;
-    (a set of 3D points for each body) find the shortest distance vector
-    to the body `q` defined by another set of 3D points.
-    The method uses the
-    Gilbert-Johnson-Keerthi (GJK) distance algorithm.
+    All point arrays must have the same dtype, either ``float32`` or
+    ``float64``. See :func:`compute_distance_gjk` for when to use
+    ``float64``.
 
     Args:
-        bodies: List of bodies, where each body is an array of
-            (``shape=(num_points_i, 3, gdim)``).
-        q: Body 2 list of points (``shape=(num_points_2, 3)``).
-        num_threads: Number of threads to use for GJK computation.
+        bodies: List of point arrays, one per body. Each array has shape
+            ``(3,)`` or ``(num_points, 3)``, with at least one point.
+        q: Points of the reference body, with the same layout as the
+            arrays in ``bodies``.
+        num_threads: Thread limit. Must be at least one.
+        max_iterations: Maximum number of GJK simplex updates per body.
+            Must be at least one.
 
     Returns:
-        Shortest vector between the two bodies.
+        Shortest vectors from ``q`` toward each body, with shape
+        ``(num_bodies, 3)`` and the input dtype, and a Boolean array of
+        convergence flags with shape ``(num_bodies,)``. See
+        :func:`compute_distance_gjk` for the meaning of the flag.
     """
     if not all(p.dtype == q.dtype for p in bodies):
         raise ValueError("All bodies and q must have the same dtype.")
     if np.issubdtype(q.dtype, np.float32):
-        return _cpp.geometry.compute_distances_gjk_float32(bodies, q, num_threads)  # type: ignore[arg-type,return-value]
+        gjk = _cpp.geometry.compute_distances_gjk_float32
     elif np.issubdtype(q.dtype, np.float64):
-        return _cpp.geometry.compute_distances_gjk_float64(bodies, q, num_threads)  # type: ignore[arg-type,return-value]
-    raise TypeError("Invalid dtype in compute_distances_gjk")
+        gjk = _cpp.geometry.compute_distances_gjk_float64  # type: ignore[assignment]
+    else:
+        raise TypeError("Invalid dtype in compute_distances_gjk")
+    d, converged = gjk(bodies, q, num_threads, max_iterations)  # type: ignore[arg-type]
+    return d, converged.view(np.bool_)  # type: ignore[return-value]
 
 
 def determine_point_ownership(
@@ -371,6 +404,11 @@ def determine_point_ownership(
 
     Note:
         ``dest_owner`` is sorted
+
+        A candidate cell is treated as containing a point if their GJK
+        distance is less than ``100 * eps`` times the largest absolute
+        mesh coordinate across all ranks. Here ``eps`` is the machine
+        epsilon of the mesh coordinate type.
 
         An entry of ``src_owner`` is ``-1`` if the corresponding point
         was not contained in any candidate cell and, if

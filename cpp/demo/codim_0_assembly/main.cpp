@@ -64,6 +64,7 @@
 #include <dolfinx/la/MatrixCSR.h>
 #include <dolfinx/la/SparsityPattern.h>
 #include <dolfinx/mesh/EntityMap.h>
+#include <iostream>
 #include <map>
 #include <memory>
 #include <ranges>
@@ -112,7 +113,8 @@ int main(int argc, char* argv[])
               marker[p] = true;
           }
           return marker;
-        });
+        },
+        0);
 
     // Create a MeshTags object that marks these cells with 2, and all
     // other cells with 1

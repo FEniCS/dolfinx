@@ -5,6 +5,7 @@
 #
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 
+import typing
 from pathlib import Path
 
 from mpi4py import MPI
@@ -223,7 +224,8 @@ def test_read_write_higher_order_mesh(order, dtype, tempdir) -> None:
         domain = m.ufl_domain()
         assert domain is not None
         assert m.geometry.x.dtype == dtype
-        assert domain.ufl_coordinate_element().basix_element.dtype == dtype
+        ufl_element = typing.cast(basix.ufl._ElementBase, domain.ufl_coordinate_element())
+        assert ufl_element.basix_element.dtype == dtype
         assert m.geometry.cmaps[0].degree == order
         np.testing.assert_array_equal(
             m.geometry.x[m.geometry.dofmaps[0]],

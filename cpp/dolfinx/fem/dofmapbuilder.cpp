@@ -8,12 +8,14 @@
 #include "dofmapbuilder.h"
 #include "ElementDofLayout.h"
 #include <algorithm>
+#include <cassert>
 #include <cstdint>
 #include <cstdlib>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/common/Timer.h>
 #include <dolfinx/common/log.h>
+#include <dolfinx/common/threading.h>
 #include <dolfinx/fem/DofMap.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <dolfinx/mesh/Topology.h>
@@ -22,6 +24,7 @@
 #include <iterator>
 #include <memory>
 #include <numeric>
+#include <span>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -38,6 +41,77 @@ struct dofmap_t
   std::int32_t width;
   std::vector<std::int32_t> array;
 };
+//-----------------------------------------------------------------------------
+
+/// Cell-invariant data for an entity type that carries dofs, computed
+/// once per cell type to avoid a connectivity lookup per cell
+struct required_entity_data
+{
+  std::int32_t local_offset;
+  int num_entity_dofs_expected;
+  const std::vector<std::vector<int>>* e_dofs_d;
+  const std::vector<mesh::CellType>* e_types;
+  mesh::CellType e_type;
+  std::shared_ptr<const graph::AdjacencyList<std::int32_t>> connectivity;
+};
+//-----------------------------------------------------------------------------
+
+/// @brief Build the dofs of cells `[c0, c1)`.
+/// @param[out] dofs Cell dofs, row-major with `width` columns.
+/// @param[in] width Number of dofs per cell.
+/// @param[in] required_entities Entity types that carry dofs.
+/// @param[in] c0 First cell.
+/// @param[in] c1 One past the last cell.
+void build_cell_dofs(std::span<std::int32_t> dofs, std::int32_t width,
+                     std::span<const required_entity_data> required_entities,
+                     std::int32_t c0, std::int32_t c1)
+{
+  for (std::int32_t c = c0; c < c1; ++c)
+  {
+    // Wrap dofs for cell c
+    std::span<std::int32_t> dofs_c
+        = dofs.subspan(static_cast<std::size_t>(c) * width, width);
+
+    // Iterate over required entities for this element, dimension and type
+    for (const required_entity_data& re : required_entities)
+    {
+      // Iterate over each entity of current dimension d and type et
+      std::span<const std::int32_t> c_to_e
+          = re.connectivity ? re.connectivity->links(c)
+                            : std::span<const std::int32_t>(&c, 1);
+
+      const std::vector<std::vector<int>>& e_dofs_d = *re.e_dofs_d;
+      const std::vector<mesh::CellType>& e_types = *re.e_types;
+      int w = 0;
+      for (std::size_t e = 0; e < e_dofs_d.size(); ++e)
+      {
+        // Skip entities of wrong type (e.g. for facets of prism)
+        // Use separate connectivity index 'w' which only advances for
+        // correct entities
+        if (re.e_type == e_types[e])
+        {
+          const std::vector<int>& e_dofs_d_e = e_dofs_d[e];
+          std::size_t num_entity_dofs = e_dofs_d_e.size();
+          assert(static_cast<int>(num_entity_dofs)
+                 == re.num_entity_dofs_expected);
+          std::int32_t e_index_local = c_to_e[w];
+          ++w;
+
+          // Loop over dofs belonging to entity e of dimension d (d, e)
+          // d: topological dimension
+          // e: local entity index
+          // dof_local: local index of dof at (d, e)
+          for (std::size_t j = 0; j < num_entity_dofs; ++j)
+          {
+            int dof_local = e_dofs_d_e[j];
+            dofs_c[dof_local]
+                = re.local_offset + num_entity_dofs * e_index_local + j;
+          }
+        }
+      }
+    }
+  }
+}
 //-----------------------------------------------------------------------------
 
 /// Build a graph for owned dofs and apply graph reordering function with
@@ -145,6 +219,7 @@ reorder_owned(const std::vector<dofmap_t>& dofmaps, std::int32_t owned_size,
 /// @param [in] mesh The mesh to build the dofmap on
 /// @param [in] topology The mesh topology
 /// @param [in] element_dof_layout The layout of dofs on each cell type
+/// @param [in] num_threads Number of threads. Must be >= 1.
 /// @return Returns: * dofmaps for each cell type (local to the process)
 ///                  * local-to-global map for each local dof
 ///                  * local-to-entity map for each local dof
@@ -157,7 +232,8 @@ std::tuple<std::vector<dofmap_t>, std::vector<std::int64_t>,
            std::vector<std::shared_ptr<const common::IndexMap>>, std::int64_t>
 build_basic_dofmaps(
     const mesh::Topology& topology,
-    const std::vector<fem::ElementDofLayout>& element_dof_layouts)
+    const std::vector<fem::ElementDofLayout>& element_dof_layouts,
+    int num_threads)
 {
   // Start timer for dofmap initialization
   common::Timer t0("Dofmap builder: init dofmap from element dofmap");
@@ -227,7 +303,8 @@ build_basic_dofmaps(
           {
             std::size_t k = std::ranges::distance(required_dim_et.begin(),
                                                   required_entity_it);
-            if (num_entity_dofs_et[k] != (int)entity_dofs_d[e].size())
+            if (num_entity_dofs_et[k]
+                != static_cast<std::int32_t>(entity_dofs_d[e].size()))
               throw std::invalid_argument("Incompatible elements detected.");
           }
         }
@@ -254,7 +331,7 @@ build_basic_dofmaps(
   for (std::size_t i = 0; i < num_cell_types; ++i)
   {
     mesh::CellType cell_type = topology.entity_types(D)[i];
-    const std::vector<std::vector<std::vector<int>>> entity_dofs
+    const std::vector<std::vector<std::vector<int>>>& entity_dofs
         = element_dof_layouts[i].entity_dofs_all();
     assert(entity_dofs.size() == D + 1);
 
@@ -263,7 +340,7 @@ build_basic_dofmaps(
                              + topology.index_maps(D)[i]->num_ghosts();
     std::int32_t dofmap_width = element_dof_layouts[i].num_dofs();
     dofs[i].width = dofmap_width;
-    dofs[i].array.resize(num_cells * dofmap_width);
+    dofs[i].array.resize(static_cast<std::size_t>(num_cells) * dofmap_width);
     logger().info("Cell type: {} dofmap: {}x{}", i, num_cells, dofmap_width);
 
     std::vector<std::vector<mesh::CellType>> cell_entity_types(D + 1);
@@ -275,18 +352,6 @@ build_basic_dofmaps(
         cell_entity_types[d].push_back(mesh::cell_entity_type(cell_type, d, e));
     }
 
-    // Precompute per-entity data (cell-invariant) once, avoiding a
-    // repeated connectivity map lookup per cell in the loop below
-    struct required_entity_data
-    {
-      std::size_t d;
-      std::int32_t local_offset;
-      int num_entity_dofs_expected;
-      const std::vector<std::vector<int>>* e_dofs_d;
-      const std::vector<mesh::CellType>* e_types;
-      mesh::CellType e_type;
-      std::shared_ptr<const graph::AdjacencyList<std::int32_t>> connectivity;
-    };
     std::vector<required_entity_data> required_entities;
     required_entities.reserve(required_dim_et.size());
     for (std::size_t k = 0; k < required_dim_et.size(); ++k)
@@ -302,56 +367,16 @@ build_basic_dofmaps(
         continue;
 
       required_entities.push_back(
-          {d, local_entity_offsets[k], num_entity_dofs_et[k], &entity_dofs[d],
+          {local_entity_offsets[k], num_entity_dofs_et[k], &entity_dofs[d],
            &cell_entity_types[d], topology.entity_types(d)[et], c});
     }
 
-    std::int32_t dofmap_offset = 0;
-    for (std::int32_t c = 0; c < num_cells; ++c)
-    {
-      // Wrap dofs for cell c
-      std::span<std::int32_t> dofs_c(dofs[i].array.data() + dofmap_offset,
-                                     dofmap_width);
-      dofmap_offset += dofmap_width;
-
-      // Iterate over required entities for this element, dimension and type
-      for (const required_entity_data& re : required_entities)
-      {
-        // Iterate over each entity of current dimension d and type et
-        std::span<const std::int32_t> c_to_e
-            = re.connectivity ? re.connectivity->links(c)
-                              : std::span<const std::int32_t>(&c, 1);
-
-        const std::vector<std::vector<int>>& e_dofs_d = *re.e_dofs_d;
-        const std::vector<mesh::CellType>& e_types = *re.e_types;
-        int w = 0;
-        for (std::size_t e = 0; e < e_dofs_d.size(); ++e)
-        {
-          // Skip entities of wrong type (e.g. for facets of prism)
-          // Use separate connectivity index 'w' which only advances for
-          // correct entities
-          if (re.e_type == e_types[e])
-          {
-            const std::vector<int>& e_dofs_d_e = e_dofs_d[e];
-            std::size_t num_entity_dofs = e_dofs_d_e.size();
-            assert((int)num_entity_dofs == re.num_entity_dofs_expected);
-            std::int32_t e_index_local = c_to_e[w];
-            ++w;
-
-            // Loop over dofs belonging to entity e of dimension d (d, e)
-            // d: topological dimension
-            // e: local entity index
-            // dof_local: local index of dof at (d, e)
-            for (std::size_t j = 0; j < num_entity_dofs; ++j)
-            {
-              int dof_local = e_dofs_d_e[j];
-              dofs_c[dof_local]
-                  = re.local_offset + num_entity_dofs * e_index_local + j;
-            }
-          }
-        }
-      }
-    }
+    // Cells are independent, so are split between threads
+    common::for_each_range(
+        num_cells, num_threads,
+        [dofs_i = std::span(dofs[i].array), dofmap_width,
+         &required_entities](std::int32_t c0, std::int32_t c1)
+        { build_cell_dofs(dofs_i, dofmap_width, required_entities, c0, c1); });
   }
 
   logger().info("Global index computation");
@@ -375,23 +400,31 @@ build_basic_dofmaps(
   for (std::size_t k = 0; k < required_dim_et.size(); ++k)
   {
     const int num_entity_dofs = num_entity_dofs_et[k];
-    auto& map = topo_index_maps[k];
-    assert(map);
-    std::vector<std::int64_t> global_indices = map->global_indices();
-    for (std::size_t e_index = 0; e_index < global_indices.size(); ++e_index)
-    {
-      auto e_index_global = global_indices[e_index];
-      for (std::int32_t count = 0; count < num_entity_dofs; ++count)
-      {
-        std::int32_t dof
-            = local_entity_offsets[k] + num_entity_dofs * e_index + count;
-        local_to_global[dof]
-            = global_entity_offsets + num_entity_dofs * e_index_global + count;
-        dof_entity[dof] = {k, e_index};
-      }
-    }
-    global_entity_offsets += num_entity_dofs * map->size_global();
-    global_start += num_entity_dofs * map->local_range()[0];
+    const common::IndexMap& map = *topo_index_maps[k];
+    const std::int32_t size_local = map.size_local();
+    const std::int64_t global0 = map.local_range()[0];
+    std::span<const std::int64_t> ghosts = map.ghosts();
+    common::for_each_range(
+        size_local + map.num_ghosts(), num_threads,
+        [&local_to_global, &dof_entity, num_entity_dofs, k,
+         offset = local_entity_offsets[k], global_entity_offsets, size_local,
+         global0, ghosts](std::int32_t e0, std::int32_t e1)
+        {
+          for (std::int32_t e = e0; e < e1; ++e)
+          {
+            const std::int64_t e_global
+                = e < size_local ? global0 + e : ghosts[e - size_local];
+            for (std::int32_t count = 0; count < num_entity_dofs; ++count)
+            {
+              const std::int32_t dof = offset + num_entity_dofs * e + count;
+              local_to_global[dof]
+                  = global_entity_offsets + num_entity_dofs * e_global + count;
+              dof_entity[dof] = {k, e};
+            }
+          }
+        });
+    global_entity_offsets += num_entity_dofs * map.size_global();
+    global_start += num_entity_dofs * global0;
   }
 
   return {std::move(dofs), std::move(local_to_global), std::move(dof_entity),
@@ -663,16 +696,20 @@ fem::build_dofmap_data(
     MPI_Comm comm, const mesh::Topology& topology,
     const std::vector<ElementDofLayout>& element_dof_layouts,
     const std::function<std::vector<int>(
-        const graph::AdjacencyList<std::int32_t>&)>& reorder_fn)
+        const graph::AdjacencyList<std::int32_t>&)>& reorder_fn,
+    int num_threads)
 {
+  if (num_threads < 1)
+    throw std::invalid_argument("num_threads must be >= 1.");
+
   common::Timer t0("Dofmap builder: build dofmap data");
 
   // Build a simple dofmap based on mesh entity numbering, returning (i)
   // a local dofmap, (ii) local-to-global map for dof indices, and (iii)
   // pair {dimension, mesh entity index} giving the mesh entity that dof
   // i is associated with.
-  const auto [node_graphs, local_to_global0, dof_entity0, topo_index_maps,
-              offset] = build_basic_dofmaps(topology, element_dof_layouts);
+  auto [node_graphs, local_to_global0, dof_entity0, topo_index_maps, offset]
+      = build_basic_dofmaps(topology, element_dof_layouts, num_threads);
 
   logger().info("Got {} index_maps", topo_index_maps.size());
 
@@ -693,18 +730,18 @@ fem::build_dofmap_data(
   common::IndexMap index_map(comm, num_owned, local_to_global_unowned,
                              local_to_global_owner);
 
-  // Build re-ordered dofmaps
-  std::vector<std::vector<std::int32_t>> dofmaps(node_graphs.size());
-  for (std::size_t i = 0; i < dofmaps.size(); ++i)
+  // Build re-ordered dofmaps, in place
+  std::vector<std::vector<std::int32_t>> dofmaps;
+  dofmaps.reserve(node_graphs.size());
+  for (dofmap_t& g : node_graphs)
   {
-    const std::vector<std::int32_t>& node_graphs_i = node_graphs[i].array;
-    dofmaps[i].resize(node_graphs_i.size());
-    std::vector<std::int32_t>& dofmaps_i = dofmaps[i];
-    for (std::size_t j = 0; j < node_graphs_i.size(); ++j)
-    {
-      std::int32_t old_node = node_graphs_i[j];
-      dofmaps_i[j] = old_to_new[old_node];
-    }
+    std::vector<std::int32_t>& d = dofmaps.emplace_back(std::move(g.array));
+    common::for_each_range(d.size(), num_threads,
+                           [&old_to_new, &d](std::int64_t j0, std::int64_t j1)
+                           {
+                             for (std::int64_t j = j0; j < j1; ++j)
+                               d[j] = old_to_new[d[j]];
+                           });
   }
 
   return {std::move(index_map), element_dof_layouts.front().block_size(),

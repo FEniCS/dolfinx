@@ -78,6 +78,7 @@
 #include <dolfinx/fem/Constant.h>
 #include <dolfinx/fem/petsc.h>
 #include <dolfinx/la/petsc.h>
+#include <iostream>
 #include <petscksp.h>
 #include <petscmat.h>
 #include <petscsys.h>
@@ -196,8 +197,8 @@ int main(int argc, char* argv[])
                     L.function_spaces()[0]->dofmap()->index_map_bs());
 
     common::petsc::check(MatZeroEntries(A.mat()), "MatZeroEntries");
-    fem::assemble_matrix(la::petsc::Matrix::set_block_fn(A.mat(), ADD_VALUES),
-                         a, {bc});
+    fem::assemble_matrix(la::petsc::Matrix::set_fn(A.mat(), ADD_VALUES), a,
+                         {bc});
     fem::set_diagonal<T>(la::petsc::Matrix::set_fn(A.mat(), ADD_VALUES), *V,
                          {bc});
     common::petsc::check(MatAssemblyBegin(A.mat(), MAT_FINAL_ASSEMBLY),
