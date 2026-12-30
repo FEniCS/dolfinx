@@ -316,6 +316,8 @@ std::vector<U> join(std::vector<std::vector<U>>&& chunks, int num_threads)
   for (std::size_t i = 0; i < chunks.size(); ++i)
     offsets[i + 1] = offsets[i] + chunks[i].size();
   std::vector<U> joined(offsets.back());
+
+  // The minimum range size is 1, as each item is a whole buffer
   common::for_each_range(
       chunks.size(), num_threads,
       [&chunks, &offsets, &joined](std::size_t i0, std::size_t i1)
@@ -325,7 +327,8 @@ std::vector<U> join(std::vector<std::vector<U>>&& chunks, int num_threads)
           std::ranges::copy(chunks[i], std::next(joined.begin(), offsets[i]));
           chunks[i] = std::vector<U>();
         }
-      });
+      },
+      1);
   return joined;
 }
 
