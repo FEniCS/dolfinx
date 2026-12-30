@@ -371,10 +371,7 @@ std::vector<std::int32_t> banded_sort(std::span<const S> x,
   }
 
   // Bands of 2^shift buckets
-  const std::size_t max_bands = 256 * static_cast<std::size_t>(num_threads);
-  int shift = 0;
-  while ((width >> shift) >= max_bands)
-    ++shift;
+  const int shift = common::band_shift(width, num_threads);
   const std::size_t num_bands = (width >> shift) + 1;
   auto band = [x0, x0_min, shift](std::size_t i) -> std::size_t
   { return unsigned_distance(x0[i], x0_min) >> shift; };
@@ -400,16 +397,8 @@ std::vector<std::int32_t> banded_sort(std::span<const S> x,
                    std::next(band_start.begin()));
 
   // Split the bands into groups of about n / num_ranges rows
-  std::vector<std::size_t> group_band(num_ranges + 1, num_bands);
-  group_band.front() = 0;
-  for (int g = 1; g < num_ranges; ++g)
-  {
-    const std::int32_t target = n * g / num_ranges;
-    group_band[g] = std::ranges::distance(
-        band_start.begin(),
-        std::ranges::lower_bound(band_start.begin() + group_band[g - 1],
-                                 band_start.end() - 1, target));
-  }
+  const std::vector<std::size_t> group_band
+      = common::balanced_groups(band_start, num_ranges);
 
   // Each item is a group of rows, so one group per thread
   common::for_each_range(
