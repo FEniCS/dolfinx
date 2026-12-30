@@ -369,6 +369,47 @@ def test_insert_large_block(block_mode) -> None:
     np.testing.assert_array_equal(A.data, 2 * x)
 
 
+@pytest.mark.parametrize("block_mode", [BlockMode.compact, BlockMode.expanded])
+@pytest.mark.parametrize("bs0, bs1", [(3, 5), (np.int32(5), np.int64(3))])
+def test_insert_rectangular_blocks(block_mode, bs0, bs1) -> None:
+    """Rectangular data blocks may span several matrix blocks."""
+    comm = MPI.COMM_WORLD
+    im = index_map(comm, 6)
+    sp = sparsity_pattern(comm, [im, im], [2, 2])
+    blocks = np.arange(im.size_local, dtype=np.int32)
+    sp.insert(blocks, blocks)
+    sp.finalize()
+
+    rows = np.array([1, 0], dtype=np.int32)
+    cols = np.array([1, 0], dtype=np.int32)
+    scalar_rows = (rows[:, None] * bs0 + np.arange(bs0, dtype=np.int32)).ravel()
+    scalar_cols = (cols[:, None] * bs1 + np.arange(bs1, dtype=np.int32)).ravel()
+    x = np.arange(1, scalar_rows.size * scalar_cols.size + 1, dtype=np.float64)
+
+    # Reference: insert the same values one scalar entry at a time
+    ref = matrix_csr(sp, block_mode)
+    ref.set(scalar_rows, 1, scalar_cols, 1, x)
+
+    A = matrix_csr(sp, block_mode)
+    A.set(rows, bs0, cols, bs1, x)
+    np.testing.assert_array_equal(A.data, ref.data)
+    A.add(rows, bs0, cols, bs1, x)
+    np.testing.assert_array_equal(A.data, 2 * ref.data)
+
+
+@pytest.mark.parametrize("op", ["add", "set"])
+@pytest.mark.parametrize(
+    "bs0, bs1, error",
+    [(0, 3, ValueError), (3, -1, ValueError), (2, 3, ValueError), (1, 2.5, TypeError)],
+)
+def test_insert_invalid_block_size(op, bs0, bs1, error) -> None:
+    A = matrix_csr(create_test_sparsity(6, 1))
+    indices = np.array([2], dtype=np.int32)
+    with pytest.raises(error):
+        getattr(A, op)(indices, bs0, indices, bs1, np.ones(2))
+    assert not np.any(A.data)
+
+
 @pytest.mark.parametrize("op", ["add", "set"])
 def test_insert_values_shape(op) -> None:
     """Values may be flat or have the shape of the inserted entries."""

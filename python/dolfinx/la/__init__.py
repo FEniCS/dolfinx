@@ -365,7 +365,13 @@ class MatrixCSR(Generic[Scalar]):
         bs1: int,
         x: npt.NDArray[Scalar],
     ) -> None:
-        """Add a block of values in the matrix.
+        """Add values to the matrix.
+
+        The data block at ``(rows[i], cols[j])`` starts at scalar row
+        ``rows[i] * bs0`` and scalar column ``cols[j] * bs1``. The data
+        block sizes may differ from the matrix block sizes. Use
+        :meth:`scatter_reverse` to accumulate ghost-row contributions on
+        their owners.
 
         Args:
             rows: Process-local row block indices, including ghost rows.
@@ -382,6 +388,8 @@ class MatrixCSR(Generic[Scalar]):
             IndexError: If an entry is not in the sparsity pattern or,
                 in debug builds only, a row block is outside the local
                 matrix or a column index is negative.
+            RuntimeError: If the matrix has been finalized by
+                :meth:`eliminate_zeros`.
 
         Note:
             Release builds do not check ``rows`` and ``cols`` bounds;
@@ -402,9 +410,14 @@ class MatrixCSR(Generic[Scalar]):
         bs1: int,
         x: npt.NDArray[Scalar],
     ) -> None:
-        """Set a block of values in the matrix.
+        """Set values in the matrix.
 
         Arguments, exceptions and notes are as for :meth:`add`.
+
+        Setting a ghost entry updates local storage only, and a
+        subsequent :meth:`scatter_reverse` adds the value to its owner.
+        To overwrite an assembled value, set the owned entry after
+        scattering.
         """
         self._cpp_object.set(rows, bs0, cols, bs1, x)  # type: ignore[arg-type]
 
