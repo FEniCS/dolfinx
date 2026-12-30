@@ -147,6 +147,23 @@ CFFI or imports Numba.
 
 [#4750](https://github.com/FEniCS/dolfinx/pull/4750).
 
+### Debug mode queries
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+`has_debug` reports whether the DOLFINx C++ library was built with
+assertions on, in C++ and Python. Checks in C++ header (template) code
+follow the build mode of the code that includes it, which can differ.
+This mode is reported by `dolfinx::has_debug_caller` in C++, and for the
+Python wrappers by `dolfinx.has_debug_wrappers`.
+[#4833](https://github.com/FEniCS/dolfinx/pull/4833).
+
+**Breaking changes**
+
+- `dolfinx.has_debug` in Python previously reported the build mode of
+  the wrappers. Use `dolfinx.has_debug_wrappers` for this.
+- In C++, `dolfinx::has_debug` is no longer `consteval`.
+
 ## v0.12.0
 
 Since v0.11.0 we have merged 371 pull requests into DOLFINx, with contributions from 17 people.
