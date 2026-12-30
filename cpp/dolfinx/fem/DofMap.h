@@ -141,13 +141,19 @@ public:
   /// @param[in] comm MPI Communicator
   /// @param[in] topology Mesh topology that the dofmap is defined on
   /// @param[in] reorder_fn Graph re-ordering function to apply to the
-  /// dof data
+  /// dof data. If empty, graph::reorder_rcm is used.
+  /// @param[in] num_threads Number of threads to use. Must be >= 1.
   /// @return The collapsed dofmap
+  /// @note `reorder_fn` and `num_threads` are used only when the
+  /// collapsed dofmap is rebuilt to have a block structure that this
+  /// dofmap does not have. Otherwise the dofs are not re-ordered and the
+  /// collapse is serial.
   std::pair<DofMap, std::vector<std::int32_t>>
   collapse(MPI_Comm comm, const mesh::Topology& topology,
            std::function<std::vector<int>(
                const graph::AdjacencyList<std::int32_t>&)>&& reorder_fn
-           = nullptr) const;
+           = nullptr,
+           int num_threads = 1) const;
 
   /// @brief Get dofmap data
   /// @return The adjacency list with dof indices for each cell
