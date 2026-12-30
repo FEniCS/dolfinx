@@ -138,10 +138,10 @@ A `fem.assemble_matrix_fn` callback is now called as
 `fem.MatrixInsertionCallback`), and `vals` has shape
 `(len(rows) * bs0, len(cols) * bs1)`. The shape was
 `(len(rows), len(cols))`, which was wrong for block sizes greater than 1.
-The return value of a matrix insertion callback, in C++ and in Python, is not
-used. A callback should throw or raise an exception to report an error.
-`la::petsc::Matrix::set_fn` callbacks now throw if PETSc reports an error in
-all build types; previously the error was ignored in Release builds.
+Matrix insertion callbacks, in C++ and in Python, should report errors by
+throwing or raising an exception; any return value is ignored.
+`la::petsc::Matrix::set_fn` callbacks now also throw on a PETSc error in Release
+builds.
 `fem.petsc.assemble_matrix` now assembles a form correctly into a matrix with
 different block sizes; previously the result could be silently wrong.
 See [#4801](https://github.com/FEniCS/dolfinx/issues/4801).

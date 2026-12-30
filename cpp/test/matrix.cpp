@@ -126,7 +126,7 @@ void test_matrix_apply()
     {
       ++num_static;
     }
-    return add(rows, bs0, cols, bs1, data);
+    add(rows, bs0, cols, bs1, data);
   };
   fem::assemble_matrix(mat_add, *a, {});
   CHECK(num_calls > 0);
