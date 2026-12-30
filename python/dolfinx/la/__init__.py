@@ -372,12 +372,13 @@ class MatrixCSR(Generic[Scalar]):
             bs0: Data row block size.
             cols: Process-local column block indices.
             bs1: Data column block size.
-            x: Row-major values, of size
-                ``rows.size * bs0 * cols.size * bs1``.
+            x: Values, with shape
+                ``(rows.size * bs0, cols.size * bs1)`` or flattened in
+                row-major order.
 
         Raises:
             ValueError: If a block size is not positive or ``x`` has the
-                wrong size.
+                wrong size or shape.
             IndexError: If an entry is not in the sparsity pattern or,
                 in debug builds only, a row block is outside the local
                 matrix or a column index is negative.

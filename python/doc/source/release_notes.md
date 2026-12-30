@@ -103,7 +103,8 @@ size of the matrix, and replaces `set_block_fn` and `set_block_expand_fn`,
 which are removed.
 In Python, `MatrixCSR.add(x, rows, cols, bs)` is now
 `MatrixCSR.add(rows, bs0, cols, bs1, x)`, and likewise for `MatrixCSR.set`.
-Row and column data block sizes may differ.
+Row and column data block sizes may differ, and `x` may be a flat array or
+have shape `(len(rows) * bs0, len(cols) * bs1)`.
 A `fem.assemble_matrix_fn` callback is now called as
 `fn(rows, bs0, cols, bs1, vals)` rather than `fn(rows, cols, vals)` (see
 `fem.MatrixInsertionCallback`), and `vals` has shape
