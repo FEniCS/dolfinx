@@ -49,12 +49,29 @@ void reject_owner_change([[maybe_unused]] const common::IndexMap& map,
 fem::DofMap build_blocked_dofmap(
     MPI_Comm comm, const mesh::Topology& topology,
     const ElementDofLayout& layout,
+    const std::function<void(std::span<std::int32_t>, std::uint32_t)>&
+        permute_inv,
     const std::function<std::vector<int>(
         const graph::AdjacencyList<std::int32_t>&)>& reorder_fn,
     int num_threads)
 {
   auto [index_map, bs, dofmaps]
       = build_dofmap_data(comm, topology, {layout}, reorder_fn, num_threads);
+
+  // Un-permute the dofs on each cell, as in fem::create_dofmaps
+  if (permute_inv)
+  {
+    const std::vector<std::uint32_t>& cell_info
+        = topology.get_cell_permutation_info();
+    const int num_dofs = layout.num_dofs();
+    const std::int32_t num_cells = dofmaps.front().size() / num_dofs;
+    for (std::int32_t c = 0; c < num_cells; ++c)
+    {
+      permute_inv(std::span(dofmaps.front().data() + c * num_dofs, num_dofs),
+                  cell_info[c]);
+    }
+  }
+
   // Collapsed dofmap is not a view, so discard the parent data
   return DofMap(layout.copy(),
                 std::make_shared<common::IndexMap>(std::move(index_map)), bs,
@@ -249,6 +266,8 @@ DofMap DofMap::extract_sub_dofmap(std::span<const int> component) const
 //-----------------------------------------------------------------------------
 std::pair<DofMap, std::vector<std::int32_t>> DofMap::collapse(
     MPI_Comm comm, const mesh::Topology& topology,
+    const std::function<void(std::span<std::int32_t>, std::uint32_t)>&
+        permute_inv,
     std::function<std::vector<int>(const graph::AdjacencyList<std::int32_t>&)>&&
         reorder_fn,
     int num_threads) const
@@ -268,7 +287,7 @@ std::pair<DofMap, std::vector<std::int32_t>> DofMap::collapse(
   DofMap dofmap_new
       = index_map_bs() == 1 and _element_dof_layout.block_size() > 1
             ? build_blocked_dofmap(comm, topology, _element_dof_layout,
-                                   reorder_fn, num_threads)
+                                   permute_inv, reorder_fn, num_threads)
             : build_collapsed_dofmap(*this);
 
   // Build map from collapsed dof index to original dof index

@@ -142,6 +142,24 @@ the number of threads.
 - In C++, `graph::reorder_rcm` takes a required `num_threads` argument.
   In Python, `graph.reorder_rcm` accepts an optional `num_threads`.
 
+### Correct dofmaps for collapsed vector-valued subspaces
+
+**Authors**: [Jørgen S. Dokken](https://github.com/jorgensd) and [Garth N.
+Wells](https://github.com/garth-wells)
+
+Collapsing a vector-valued subspace of a mixed space gave a wrong dofmap when
+the element permutes its dofs, e.g. Lagrange elements of degree 3 or higher.
+Functions in the collapsed space, such as the velocity of a P3–P2 Taylor–Hood
+pair, were silently wrong.
+
+**Breaking changes**
+
+- The C++ function `fem::DofMap::collapse` has a new required argument,
+  `permute_inv`, after `topology`. Pass `nullptr` if the element does not
+  permute its dofs. `FunctionSpace::collapse` is unchanged.
+
+[#4840](https://github.com/FEniCS/dolfinx/pull/4840).
+
 ### Intel macOS wheels
 
 DOLFINx has stopped building wheels for Intel Macs (`macosx_x86_64`).
