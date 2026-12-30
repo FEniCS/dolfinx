@@ -1669,11 +1669,10 @@ def test_lambda_assembler() -> None:
     cdata = []
     vdata = []
 
-    def mat_insert(rows, cols, vals):
+    def mat_insert(rows, bs0, cols, bs1, vals):
         vdata.append(list(vals))
         rdata.append(list(np.repeat(rows, len(cols))))
         cdata.append(list(np.tile(cols, len(rows))))
-        return 0
 
     fem.assemble_matrix_fn(mat_insert, a_form)
     vdata = np.array(vdata).flatten()
@@ -1683,6 +1682,48 @@ def test_lambda_assembler() -> None:
     v = np.ones(mat.shape[1])
     s = MPI.COMM_WORLD.allreduce(mat.dot(v).sum(), MPI.SUM)
     assert np.isclose(s, 1.0)
+
+
+@pytest.mark.parametrize("bs0, bs1", [(2, 2), (3, 3), (2, 1), (1, 2)])
+def test_assemble_matrix_fn_blocked(bs0, bs1) -> None:
+    """The callback is passed the data block sizes and matching values."""
+    mesh = create_unit_square(MPI.COMM_WORLD, 5, 5)
+    V0 = functionspace(mesh, ("Lagrange", 1, (bs0,)))
+    V1 = functionspace(mesh, ("Lagrange", 1, (bs1,)))
+    v, u = ufl.TestFunction(V0), ufl.TrialFunction(V1)
+    c = ufl.as_matrix([[i + 2 * j + 1 for j in range(bs1)] for i in range(bs0)])
+    a = form(inner(c * u, v) * dx)
+
+    A = fem.create_matrix(a)
+
+    def insert(rows, row_bs, cols, col_bs, vals):
+        assert (row_bs, col_bs) == (bs0, bs1)
+        assert vals.shape == (len(rows) * bs0, len(cols) * bs1)
+        A.add(rows, row_bs, cols, col_bs, vals)
+
+    fem.assemble_matrix_fn(insert, a)
+    B = fem.create_matrix(a)
+    fem.assemble_matrix(B, a)
+    assert B.squared_norm() > 0
+    np.testing.assert_allclose(A.data, B.data)
+
+    # MatrixCSR.add is itself a valid callback
+    C = fem.create_matrix(a)
+    fem.assemble_matrix_fn(C.add, a)
+    np.testing.assert_array_equal(C.data, A.data)
+
+
+def test_assemble_matrix_fn_error() -> None:
+    """An exception raised by the callback reaches the caller."""
+    mesh = create_unit_square(MPI.COMM_WORLD, 5, 5)
+    V = functionspace(mesh, ("Lagrange", 1))
+    a = form(inner(ufl.TrialFunction(V), ufl.TestFunction(V)) * dx)
+
+    def insert(rows, bs0, cols, bs1, vals):
+        raise KeyError("insertion failed")
+
+    with pytest.raises(KeyError, match="insertion failed"):
+        fem.assemble_matrix_fn(insert, a)
 
 
 @pytest.mark.xfail_win32_complex

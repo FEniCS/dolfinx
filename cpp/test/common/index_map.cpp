@@ -12,6 +12,7 @@
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/common/Scatterer.h>
+#include <dolfinx/common/defines.h>
 #include <dolfinx/common/utils.h>
 #include <functional>
 #include <iostream>
@@ -411,7 +412,19 @@ void test_index_map_preconditions()
                                    mismatched_ghosts, mismatched_owners),
                   std::invalid_argument);
 
-#ifndef NDEBUG
+  const common::IndexMap map(MPI_COMM_WORLD, 1);
+  const std::vector<std::int32_t> valid_indices = {0};
+  auto [submap, submap_to_map, owners_changed]
+      = common::create_sub_index_map(map, valid_indices);
+  CHECK(submap.size_local() == 1);
+  CHECK(submap_to_map == valid_indices);
+  CHECK_FALSE(owners_changed);
+}
+
+// Preconditions that the library checks only when it is compiled with
+// assertions on.
+void test_index_map_debug_preconditions()
+{
   const int mpi_size = dolfinx::MPI::size(MPI_COMM_WORLD);
   const int owner = (dolfinx::MPI::rank(MPI_COMM_WORLD) + 1) % mpi_size;
   const std::vector<std::int64_t> ghosts = {0};
@@ -450,10 +463,8 @@ void test_index_map_preconditions()
                       std::invalid_argument);
     }
   }
-#endif
 
   const common::IndexMap map(MPI_COMM_WORLD, 1);
-#ifndef NDEBUG
   const std::vector<std::int32_t> duplicate_indices = {0, 0};
   const std::vector<std::int32_t> out_of_range_indices = {1};
   CHECK_THROWS_AS(common::create_sub_index_map(map, duplicate_indices),
@@ -464,14 +475,6 @@ void test_index_map_preconditions()
                   std::invalid_argument);
   CHECK_THROWS_AS(common::compute_owned_indices(out_of_range_indices, map),
                   std::invalid_argument);
-#endif
-
-  const std::vector<std::int32_t> valid_indices = {0};
-  auto [submap, submap_to_map, owners_changed]
-      = common::create_sub_index_map(map, valid_indices);
-  CHECK(submap.size_local() == 1);
-  CHECK(submap_to_map == valid_indices);
-  CHECK_FALSE(owners_changed);
 }
 
 void test_compute_owned_indices()
@@ -503,16 +506,17 @@ void test_local_global_index_conversion()
   const common::IndexMap map(MPI_COMM_WORLD, 2);
   std::vector<std::int64_t> global(1);
   const std::vector<std::int32_t> local_two = {0, 1};
-  const std::vector<std::int32_t> local_negative = {-1};
-  const std::vector<std::int32_t> local_out_of_range = {2};
   CHECK_THROWS_AS(map.local_to_global(local_two, global),
                   std::invalid_argument);
-#ifndef NDEBUG
-  CHECK_THROWS_AS(map.local_to_global(local_negative, global),
-                  std::out_of_range);
-  CHECK_THROWS_AS(map.local_to_global(local_out_of_range, global),
-                  std::out_of_range);
-#endif
+  if (dolfinx::has_debug())
+  {
+    const std::vector<std::int32_t> local_negative = {-1};
+    const std::vector<std::int32_t> local_out_of_range = {2};
+    CHECK_THROWS_AS(map.local_to_global(local_negative, global),
+                    std::out_of_range);
+    CHECK_THROWS_AS(map.local_to_global(local_out_of_range, global),
+                    std::out_of_range);
+  }
 
   // local_to_global accepts a larger output buffer and leaves its tail
   // unchanged.
@@ -668,6 +672,13 @@ TEST_CASE("IndexMap stats", "[index_map_stats]")
 TEST_CASE("IndexMap preconditions", "[index_map_preconditions]")
 {
   CHECK_NOTHROW(test_index_map_preconditions());
+}
+
+TEST_CASE("IndexMap debug preconditions", "[index_map_debug_preconditions]")
+{
+  if (!dolfinx::has_debug())
+    SKIP("Preconditions are checked only by debug builds of the library.");
+  CHECK_NOTHROW(test_index_map_debug_preconditions());
 }
 
 TEST_CASE("Compute owned IndexMap indices", "[index_map_owned_indices]")

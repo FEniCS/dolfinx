@@ -484,8 +484,13 @@ void declare_mesh(nb::module_& m, std::string_view type)
       [](const dolfinx::mesh::Mesh<T>& mesh, int dim,
          const PythonMarkerFunction<T>& marker)
       {
+        if (mesh.topology()->entity_types(dim).size() > 1)
+        {
+          throw std::runtime_error("Multiple entity types of this dimension. "
+                                   "Specify entity type index");
+        }
         return as_nbarray(dolfinx::mesh::locate_entities(
-            mesh, dim, to_cpp_marker<T>(marker)));
+            mesh, dim, to_cpp_marker<T>(marker), 0));
       },
       nb::arg("mesh"), nb::arg("dim"), nb::arg("marker"));
 
