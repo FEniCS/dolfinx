@@ -192,14 +192,13 @@ DofMap DofMap::extract_sub_dofmap(std::span<const int> component) const
 {
   assert(!component.empty());
 
-  // Get components in parent map that correspond to sub-dofs
+  // Get (unrolled) dofs in parent map that correspond to sub-dofs
   const std::vector sub_element_map_view
       = this->element_dof_layout().sub_view(component);
 
   // Build dofmap by extracting from parent
   const std::int32_t num_cells = this->_dofmap.size() / this->_shape1;
 
-  // FIXME X: how does sub_element_map_view hand block sizes?
   const std::int32_t dofs_per_cell = sub_element_map_view.size();
   std::vector<std::int32_t> dofmap(num_cells * dofs_per_cell);
   const int bs_parent = this->bs();
@@ -224,8 +223,6 @@ DofMap DofMap::extract_sub_dofmap(std::span<const int> component) const
             + parent_dof_component[i];
     }
   }
-
-  // FIXME X
 
   // Set element dof layout and cell dimension
   ElementDofLayout sub_dof_layout = _element_dof_layout.sub_layout(component);

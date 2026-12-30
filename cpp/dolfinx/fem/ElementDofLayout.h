@@ -98,12 +98,28 @@ public:
   /// Get number of sub-dofmaps
   int num_sub_dofmaps() const;
 
-  /// Get sub-dofmap given by list of components, one for each level
+  /// @brief Get a (nested) sub-layout.
+  /// @param[in] component Sub-layout index at each level. `component[0]`
+  /// indexes the sub-layouts of this layout, `component[1]` the
+  /// sub-layouts of that sub-layout, and so on, e.g. `{0, 1}` is
+  /// sub-layout 1 of sub-layout 0.
+  /// @return The sub-layout. The reference is valid for the lifetime of
+  /// this layout.
+  /// @throws std::invalid_argument If `component` is empty.
+  /// @throws std::out_of_range If a sub-layout does not exist.
   const ElementDofLayout& sub_layout(std::span<const int> component) const;
 
-  /// Get view for a sub-layout, defined by the component list (as for
-  /// sub_layour()), into this dofmap. I.e., the dofs in this dofmap
-  /// that are the sub-dofs.
+  /// @brief Get the dofs of this layout that belong to a (nested)
+  /// sub-layout.
+  ///
+  /// Dofs are unrolled, i.e. dof `k` of block `i` has index `bs * i + k`,
+  /// where `bs` is the block size of the layout.
+  ///
+  /// @param[in] component Sub-layout index at each level, see
+  /// ::sub_layout. If empty, all dofs of this layout are returned.
+  /// @return Map from unrolled dof in the sub-layout to unrolled dof in
+  /// this layout.
+  /// @throws std::out_of_range If a sub-layout does not exist.
   std::vector<int> sub_view(std::span<const int> component) const;
 
   /// Block size
