@@ -349,7 +349,7 @@ void declare_assembly_functions(nanobind::module_& m)
       nb::arg("dof_marker0"), nb::arg("dof_marker1"), "Experimental.");
   m.def(
       "assemble_matrix",
-      [](std::function<int(
+      [](std::function<void(
              nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig,
                          nb::numpy>,
              int,
@@ -372,8 +372,7 @@ void declare_assembly_functions(nanobind::module_& m)
         {
           const std::size_t num_rows = std::ranges::size(rows);
           const std::size_t num_cols = std::ranges::size(cols);
-          return fin(
-              nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig,
+          fin(nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig,
                           nb::numpy>(std::ranges::data(rows), {num_rows}),
               bs0,
               nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig,

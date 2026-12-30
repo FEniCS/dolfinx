@@ -79,6 +79,17 @@ on the number of threads.
 
 [#4812](https://github.com/FEniCS/dolfinx/pull/4812).
 
+### Threaded geometry interpolation
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+`interpolate_geometry` accepts an optional `num_threads`, in C++ and
+Python. The threads are used to create the new geometry dofmap; the new
+coordinates are computed on one thread. The result does not depend on
+the number of threads.
+
+[#4842](https://github.com/FEniCS/dolfinx/pull/4842).
+
 ### Faster and more robust GJK distance computations
 
 **Authors**: [Garth N. Wells](https://github.com/garth-wells)
@@ -170,6 +181,11 @@ A `fem.assemble_matrix_fn` callback is now called as
 `fem.MatrixInsertionCallback`), and `vals` has shape
 `(len(rows) * bs0, len(cols) * bs1)`. The shape was
 `(len(rows), len(cols))`, which was wrong for block sizes greater than 1.
+Matrix insertion callbacks, in C++ and in Python, should report errors by
+throwing or raising an exception. A C++ callback must return `void`; the return
+value of a Python callback is ignored.
+`la::petsc::Matrix::set_fn` callbacks now also throw on a PETSc error in Release
+builds.
 `fem.petsc.assemble_matrix` now assembles a form correctly into a matrix with
 different block sizes; previously the result could be silently wrong.
 See [#4801](https://github.com/FEniCS/dolfinx/issues/4801).

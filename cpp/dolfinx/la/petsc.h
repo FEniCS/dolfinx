@@ -288,14 +288,14 @@ public:
   ///
   /// @param[in] A The matrix to set values in
   /// @param[in] mode The PETSc insert mode (ADD_VALUES, INSERT_VALUES, ...)
-  /// @return Callback that returns the PETSc error code.
+  /// @return Callback that throws std::runtime_error if insertion fails.
   static auto set_fn(Mat A, InsertMode mode)
   {
     return [A, mode, bs = blocked_insertion_sizes(A),
             cache = std::vector<PetscInt>()](
                const common::LocalIndexRange auto& rows, BlockSize auto bs0,
                const common::LocalIndexRange auto& cols, BlockSize auto bs1,
-               std::span<const PetscScalar> vals) mutable -> int
+               std::span<const PetscScalar> vals) mutable
     {
       using One = std::integral_constant<int, 1>;
       const std::size_t nr = std::ranges::size(rows);
@@ -306,22 +306,16 @@ public:
       if (!scalar and bs0 == bs[0] and bs1 == bs[1])
       {
         auto [r, c] = petsc_indices(rows, One{}, cols, One{}, cache);
-        PetscErrorCode ierr
-            = MatSetValuesBlockedLocal(A, nr, r, nc, c, vals.data(), mode);
-#ifndef NDEBUG
-        common::petsc::check(ierr, "MatSetValuesBlockedLocal");
-#endif
-        return ierr;
+        common::petsc::check(
+            MatSetValuesBlockedLocal(A, nr, r, nc, c, vals.data(), mode),
+            "MatSetValuesBlockedLocal");
       }
       else
       {
         auto [r, c] = petsc_indices(rows, bs0, cols, bs1, cache);
-        PetscErrorCode ierr
-            = MatSetValuesLocal(A, bs0 * nr, r, bs1 * nc, c, vals.data(), mode);
-#ifndef NDEBUG
-        common::petsc::check(ierr, "MatSetValuesLocal");
-#endif
-        return ierr;
+        common::petsc::check(
+            MatSetValuesLocal(A, bs0 * nr, r, bs1 * nc, c, vals.data(), mode),
+            "MatSetValuesLocal");
       }
     };
   }
