@@ -108,16 +108,16 @@ public:
 
   /// @brief Create a callback for setting data blocks.
   ///
-  /// The callback satisfies la::MatSet, takes the same arguments as
-  /// `set()` and returns 0.
+  /// The callback satisfies la::MatSet and takes the same arguments as
+  /// `set()`.
   ///
   /// @return Callback for setting data blocks.
   auto mat_set_values() { return mat_insert_values<InsertMode::set>(); }
 
   /// @brief Create a callback for adding data blocks.
   ///
-  /// The callback satisfies la::MatSet, takes the same arguments as
-  /// `add()` and returns 0.
+  /// The callback satisfies la::MatSet and takes the same arguments as
+  /// `add()`.
   ///
   /// @return Callback for adding data blocks.
   auto mat_add_values() { return mat_insert_values<InsertMode::add>(); }
@@ -704,11 +704,8 @@ private:
   {
     return [this](const common::LocalIndexRange auto& rows, BlockSize auto bs0,
                   const common::LocalIndexRange auto& cols, BlockSize auto bs1,
-                  std::span<const value_type> x) -> int
-    {
-      this->template insert<Mode>(rows, bs0, cols, bs1, x);
-      return 0;
-    };
+                  std::span<const value_type> x)
+    { this->template insert<Mode>(rows, bs0, cols, bs1, x); };
   }
 };
 //-----------------------------------------------------------------------------
