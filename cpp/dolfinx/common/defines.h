@@ -24,9 +24,8 @@ consteval std::string_view git_commit_hash() { return DOLFINX_GIT_COMMIT_HASH; }
 /// Return true if the linked DOLFINx library was compiled in debugging
 /// mode, i.e., with assertions on.
 ///
-/// @note Compiled into the library, rather than `consteval`, because the
-/// caller's `NDEBUG` setting can differ from the library's. Checks in
-/// header (template) code follow the caller's `NDEBUG` instead.
+/// @note May differ from the caller's `NDEBUG` setting, which controls
+/// checks in header (template) code.
 bool has_debug();
 
 /// Return true if DOLFINx is compiled with PETSc

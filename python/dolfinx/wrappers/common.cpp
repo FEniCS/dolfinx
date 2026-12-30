@@ -55,10 +55,9 @@ consteval bool has_petsc4py()
 #endif
 }
 
-/// Return true if the wrappers are compiled in debugging mode, i.e., with
-/// assertions on. This can differ from dolfinx::has_debug(), and it
-/// determines whether debug checks in the wrappers, and in the DOLFINx
-/// templates that they instantiate, are active.
+/// Return true if the wrappers, and the DOLFINx templates that they
+/// instantiate, are compiled with assertions on. Can differ from
+/// dolfinx::has_debug().
 consteval bool has_debug()
 {
 #ifndef NDEBUG
@@ -71,7 +70,8 @@ consteval bool has_debug()
 // Interface for dolfinx/common
 void common(nb::module_& m)
 {
-  // From dolfinx/common/defines.h
+  // From dolfinx/common/defines.h, except has_debug and has_petsc4py,
+  // which describe the wrapper build
   m.attr("git_commit_hash") = dolfinx::git_commit_hash();
   m.attr("has_adios2") = dolfinx::has_adios2();
   m.attr("has_complex_ufcx_kernels") = dolfinx::has_complex_ufcx_kernels();

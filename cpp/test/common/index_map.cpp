@@ -672,8 +672,13 @@ TEST_CASE("IndexMap stats", "[index_map_stats]")
 TEST_CASE("IndexMap preconditions", "[index_map_preconditions]")
 {
   CHECK_NOTHROW(test_index_map_preconditions());
-  if (dolfinx::has_debug())
-    CHECK_NOTHROW(test_index_map_debug_preconditions());
+}
+
+TEST_CASE("IndexMap debug preconditions", "[index_map_debug_preconditions]")
+{
+  if (!dolfinx::has_debug())
+    SKIP("Preconditions are checked only by debug builds of the library.");
+  CHECK_NOTHROW(test_index_map_debug_preconditions());
 }
 
 TEST_CASE("Compute owned IndexMap indices", "[index_map_owned_indices]")
