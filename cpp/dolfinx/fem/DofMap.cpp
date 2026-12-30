@@ -44,6 +44,22 @@ void reject_owner_change([[maybe_unused]] const common::IndexMap& map,
 #endif
 }
 //-----------------------------------------------------------------------------
+// Build and re-order a new DofMap with the block structure of the
+// element layout.
+fem::DofMap build_blocked_dofmap(
+    MPI_Comm comm, const mesh::Topology& topology,
+    const ElementDofLayout& layout,
+    const std::function<std::vector<int>(
+        const graph::AdjacencyList<std::int32_t>&)>& reorder_fn,
+    int num_threads)
+{
+  auto [index_map, bs, dofmaps]
+      = build_dofmap_data(comm, topology, {layout}, reorder_fn, num_threads);
+  return DofMap(layout,
+                std::make_shared<common::IndexMap>(std::move(index_map)), bs,
+                std::move(dofmaps.front()), bs);
+}
+//-----------------------------------------------------------------------------
 // Build a collapsed DofMap from a dofmap view. Extracts dofs and
 // doesn't build a new re-ordered dofmap.
 fem::DofMap build_collapsed_dofmap(const DofMap& dofmap_view)
@@ -245,34 +261,14 @@ std::pair<DofMap, std::vector<std::int32_t>> DofMap::collapse(
     reorder_fn = [num_threads](const graph::AdjacencyList<std::int32_t>& g)
     { return graph::reorder_rcm(g, num_threads); };
   }
-  // Create new dofmap
-  auto create_subdofmap
-      = [num_threads](MPI_Comm dofmap_comm, auto index_map_bs, auto& layout,
-                      auto& topology, auto& reorder_fn, auto& dmap)
-  {
-    if (index_map_bs == 1 and layout.block_size() > 1)
-    {
-      // Parent does not have block structure but sub-map does, so build
-      // new submap to get block structure for collapsed dofmap.
 
-      // Create new element dof layout and reset parent
-      ElementDofLayout collapsed_dof_layout = layout.copy();
-      auto [_index_map, bs, dofmaps]
-          = build_dofmap_data(dofmap_comm, topology, {collapsed_dof_layout},
-                              reorder_fn, num_threads);
-      auto index_map
-          = std::make_shared<common::IndexMap>(std::move(_index_map));
-      return DofMap(layout, index_map, bs, std::move(dofmaps.front()), bs);
-    }
-    else
-    {
-      // Collapse dof map, without building and re-ordering from scratch
-      return build_collapsed_dofmap(dmap);
-    }
-  };
-
-  DofMap dofmap_new = create_subdofmap(
-      comm, index_map_bs(), _element_dof_layout, topology, reorder_fn, *this);
+  // Rebuild if the sub-map has a block structure that the parent does
+  // not have, otherwise extract the dofs without re-ordering
+  DofMap dofmap_new
+      = index_map_bs() == 1 and _element_dof_layout.block_size() > 1
+            ? build_blocked_dofmap(comm, topology, _element_dof_layout,
+                                   reorder_fn, num_threads)
+            : build_collapsed_dofmap(*this);
 
   // Build map from collapsed dof index to original dof index
   logger().debug("New IndexMap");
