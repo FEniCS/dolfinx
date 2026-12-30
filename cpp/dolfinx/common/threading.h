@@ -458,20 +458,20 @@ std::vector<T> collect(std::int64_t n, int num_threads, const F& f)
 /// than one; otherwise left unchanged.
 /// @return `chunks.front()` if `chunks` has one buffer, otherwise
 /// `storage`.
-template <typename T>
+template <typename T, typename A>
 std::span<const T>
-view_or_concatenate(const std::vector<std::vector<T>>& chunks,
-                    std::vector<T>& storage)
+view_or_concatenate(const std::vector<std::vector<T, A>>& chunks,
+                    std::vector<T, A>& storage)
 {
   if (chunks.size() == 1)
     return chunks.front();
 
   std::size_t size = 0;
-  for (const std::vector<T>& c : chunks)
+  for (const std::vector<T, A>& c : chunks)
     size += c.size();
   storage.clear();
   storage.reserve(size);
-  for (const std::vector<T>& c : chunks)
+  for (const std::vector<T, A>& c : chunks)
     storage.insert(storage.end(), c.begin(), c.end());
   return storage;
 }

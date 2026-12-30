@@ -42,7 +42,7 @@ struct DistributionPlan
   /// (destination rank, local index, owning rank) triples for each
   /// entry of `destinations`, one per outgoing edge, stably sorted by
   /// destination rank.
-  std::vector<std::array<int, 3>> dest_to_index;
+  common::uninit_vector<std::array<int, 3>> dest_to_index;
   /// Unique destination ranks, i.e. the neighbourhood communicator's
   /// out-edges.
   std::vector<int> dest;
@@ -324,7 +324,7 @@ graph::AdjacencyList<std::int32_t> graph::partition_graph(
 #endif
 }
 //-----------------------------------------------------------------------------
-std::tuple<std::vector<std::int64_t>, std::vector<int>,
+std::tuple<common::uninit_vector<std::int64_t>, common::uninit_vector<int>,
            std::vector<std::int64_t>, std::vector<int>>
 graph::build::distribute(MPI_Comm comm, std::span<const std::int64_t> list,
                          std::array<std::size_t, 2> shape,
@@ -368,7 +368,7 @@ graph::build::distribute(MPI_Comm comm, std::span<const std::int64_t> list,
                            pack_send_rows(dest_to_index, i0, i1, list, shape[1],
                                           offset_global, send_buffer);
                          });
-  plan.dest_to_index = std::vector<std::array<int, 3>>();
+  plan.dest_to_index = common::uninit_vector<std::array<int, 3>>();
 
   // Prepare receive displacement
   MPI_Wait(&plan.request, MPI_STATUS_IGNORE);
@@ -442,9 +442,9 @@ graph::build::distribute(MPI_Comm comm, std::span<const std::int64_t> list,
   // Each range starts writing owned rows at the number of owned rows
   // the ranges before it found, and ghost rows at the number of rows
   // before it that were not owned.
-  std::vector<std::int64_t> data(num_recv * shape[1]);
+  common::uninit_vector<std::int64_t> data(num_recv * shape[1]);
   std::vector<std::int64_t> global_indices(num_recv);
-  std::vector<int> src_ranks(num_recv);
+  common::uninit_vector<int> src_ranks(num_recv);
   std::vector<int> ghost_index_owner(num_recv - num_owned_rows);
   common::for_each_range(
       num_recv, num_threads,

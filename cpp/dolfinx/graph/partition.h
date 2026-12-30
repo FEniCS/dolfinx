@@ -9,6 +9,7 @@
 #include "AdjacencyList.h"
 #include <array>
 #include <cstdint>
+#include <dolfinx/common/threading.h>
 #include <functional>
 #include <mpi.h>
 #include <optional>
@@ -205,7 +206,7 @@ namespace build
 /// 4. Owning rank of the ghost rows among (1). This has one entry per
 ///    ghost row -- the trailing rows of (1) -- not one entry per row
 ///    of (1).
-std::tuple<std::vector<std::int64_t>, std::vector<int>,
+std::tuple<common::uninit_vector<std::int64_t>, common::uninit_vector<int>,
            std::vector<std::int64_t>, std::vector<int>>
 distribute(MPI_Comm comm, std::span<const std::int64_t> list,
            std::array<std::size_t, 2> shape,
