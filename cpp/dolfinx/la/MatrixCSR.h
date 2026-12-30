@@ -221,9 +221,6 @@ public:
            std::span<const std::int32_t> cols, BlockSize auto bs1,
            std::span<const value_type> x)
   {
-#ifndef NDEBUG
-    check_block_size(bs0, bs1);
-#endif
     insert<InsertMode::set>(rows, bs0, cols, bs1, x);
   }
 
@@ -250,9 +247,6 @@ public:
            std::span<const std::int32_t> cols, BlockSize auto bs1,
            std::span<const value_type> x)
   {
-#ifndef NDEBUG
-    check_block_size(bs0, bs1);
-#endif
     insert<InsertMode::add>(rows, bs0, cols, bs1, x);
   }
 
@@ -670,13 +664,17 @@ private:
   };
 
   // Set or add x in the matrix, dispatching on the matrix and data block
-  // sizes. Callers check the block sizes.
+  // sizes. The data block sizes are checked in Debug builds only.
   template <InsertMode Mode>
   void insert(std::span<const std::int32_t> rows, BlockSize auto bs0,
               std::span<const std::int32_t> cols, BlockSize auto bs1,
               std::span<const value_type> x)
   {
     check_not_finalized();
+#ifndef NDEBUG
+    check_block_size(bs0, bs1);
+#endif
+
     auto op = [](value_type& y, const value_type& v)
     {
       if constexpr (Mode == InsertMode::add)
@@ -707,10 +705,7 @@ private:
                   const common::LocalIndexRange auto& cols, BlockSize auto bs1,
                   std::span<const value_type> x) -> int
     {
-      if constexpr (Mode == InsertMode::add)
-        this->add(rows, bs0, cols, bs1, x);
-      else
-        this->set(rows, bs0, cols, bs1, x);
+      this->template insert<Mode>(rows, bs0, cols, bs1, x);
       return 0;
     };
   }

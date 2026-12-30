@@ -234,39 +234,32 @@ void petsc_fem_module(nb::module_& m)
         std::span<const std::int8_t> _dof_marker1(dof_markers[1].data(),
                                                   dof_markers[1].size());
 
-        // A blocked form needs its indices expanded if A has block size 1
+        auto assemble = [&a, &constants, &coefficients, &_dof_marker0,
+                         &_dof_marker1](auto mat_add)
+        {
+          dolfinx::fem::assemble_matrix(
+              mat_add, a, std::span(constants.data(), constants.size()),
+              dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
+              _dof_marker1);
+        };
+
+        using dolfinx::la::petsc::Matrix;
         const bool unit_A = unit_block_size(A);
         const bool unit_a = a.function_spaces()[0]->dofmap()->bs() == 1
                             and a.function_spaces()[1]->dofmap()->bs() == 1;
         if (unrolled or (unit_A and !unit_a))
         {
-          dolfinx::fem::assemble_matrix(
-              dolfinx::la::petsc::Matrix::set_block_expand_fn(A, ADD_VALUES), a,
-              std::span(constants.data(), constants.size()),
-              dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
-              _dof_marker1);
+          // The indices of a blocked form address blocks, not rows of A
+          assemble(Matrix::set_block_expand_fn(A, ADD_VALUES));
+        }
+        else if (unit_A)
+        {
+          // Cheaper than the blocked interface, and equivalent when A and
+          // the form have block size 1
+          assemble(Matrix::set_fn(A, ADD_VALUES));
         }
         else
-        {
-          // Non-blocked insertion is cheaper than the blocked interface,
-          // and equivalent when A and the form have block size 1
-          if (unit_A)
-          {
-            dolfinx::fem::assemble_matrix(
-                dolfinx::la::petsc::Matrix::set_fn(A, ADD_VALUES), a,
-                std::span(constants.data(), constants.size()),
-                dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
-                _dof_marker1);
-          }
-          else
-          {
-            dolfinx::fem::assemble_matrix(
-                dolfinx::la::petsc::Matrix::set_block_fn(A, ADD_VALUES), a,
-                std::span(constants.data(), constants.size()),
-                dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
-                _dof_marker1);
-          }
-        }
+          assemble(Matrix::set_block_fn(A, ADD_VALUES));
       },
       nb::arg("A"), nb::arg("a"), nb::arg("constants"), nb::arg("coeffs"),
       nb::arg("dof_markers"), nb::arg("unrolled"),
