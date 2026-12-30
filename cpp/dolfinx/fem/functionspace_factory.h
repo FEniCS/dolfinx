@@ -83,7 +83,7 @@ create_dofmap(MPI_Comm comm, const ElementDofLayout& layout,
                   permute_inv,
               const std::function<std::vector<int>(
                   const graph::AdjacencyList<std::int32_t>&)>& reorder_fn,
-              int num_threads = 1);
+              int num_threads);
 
 /// @brief Create a set of dofmaps on a given topology
 /// @param[in] comm MPI communicator
@@ -104,7 +104,7 @@ std::vector<DofMap> create_dofmaps(
         permute_inv,
     const std::function<std::vector<int>(
         const graph::AdjacencyList<std::int32_t>&)>& reorder_fn,
-    int num_threads = 1);
+    int num_threads);
 
 /// @brief Create a function space from a fem::FiniteElement.
 /// @param[in] mesh Mesh that the space is defined on.

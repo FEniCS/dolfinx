@@ -200,7 +200,8 @@ def test_threads() -> None:
         # Use a new mesh, since the topology caches created entities
         msh = create_unit_cube(MPI.COMM_WORLD, 20, 20, 20, partitioner=partitioner)
         W = functionspace(msh, P2P1, num_threads=num_threads)
-        return W, *W.sub(0).collapse(num_threads=num_threads)
+        V, dofs = W.sub(0).collapse(num_threads=num_threads)
+        return W, V, dofs
 
     W0, V0, dofs0 = create_spaces(1)
     for num_threads in (2, 4):

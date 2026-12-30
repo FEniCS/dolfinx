@@ -71,6 +71,12 @@ collapsed dofmap has a block structure that the parent does not, e.g.
 for a vector-valued subspace of a mixed space. The results do not depend
 on the number of threads.
 
+**Breaking changes**
+
+- The C++ functions `fem::create_dofmap` and `fem::create_dofmaps` have a
+  new required argument, `num_threads`. Pass `1` for the previous
+  behaviour.
+
 [#4812](https://github.com/FEniCS/dolfinx/pull/4812).
 
 ### Faster and more robust GJK distance computations
