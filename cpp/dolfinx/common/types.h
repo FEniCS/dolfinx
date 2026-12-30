@@ -62,7 +62,7 @@ template <typename T>
 concept MDSpanRank2 = requires(std::remove_cvref_t<T> x, std::size_t i) {
   typename std::remove_cvref_t<T>::value_type;
   requires std::remove_cvref_t<T>::rank() == 2;
-  x(i, i);
+  x[i, i];
   { x.extent(i) } -> std::integral;
 };
 

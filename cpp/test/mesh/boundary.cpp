@@ -36,7 +36,7 @@ TEST_CASE("Boundary entities of a mesh with two facet types", "[mesh]")
   {
     std::vector<std::int8_t> m(x.extent(1));
     for (std::size_t i = 0; i < x.extent(1); ++i)
-      m[i] = x(0, i) < 1e-10;
+      m[i] = x[0, i] < 1e-10;
     return m;
   };
 
@@ -124,7 +124,7 @@ TEST_CASE("Boundary entities of a mesh with two cell types", "[mesh]")
   {
     std::vector<std::int8_t> m(x.extent(1));
     for (std::size_t i = 0; i < x.extent(1); ++i)
-      m[i] = x(0, i) > 2 - 1e-10;
+      m[i] = x[0, i] > 2 - 1e-10;
     return m;
   };
 

@@ -106,7 +106,7 @@ function(dolfinx_add_demo name)
   add_executable(${_target} ${_sources})
   target_link_libraries(${_target} PRIVATE dolfinx::dolfinx)
   target_include_directories(${_target} PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
-  target_compile_features(${_target} PRIVATE cxx_std_20)
+  target_compile_features(${_target} PRIVATE cxx_std_23)
   set_target_properties(${_target} PROPERTIES CXX_EXTENSIONS OFF)
 
   # Match Linux/macOS's 8 MiB stack (see cpp/test/CMakeLists.txt).

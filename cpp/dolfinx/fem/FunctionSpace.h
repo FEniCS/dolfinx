@@ -348,7 +348,7 @@ public:
             auto x_dofs = md::submdspan(x_dofmap, c, md::full_extent);
             for (std::size_t m = 0; m < x_dofs.size(); ++m)
               for (std::size_t k = 0; k < gdim; ++k)
-                coordinate_dofs(m, k) = x_g[3 * x_dofs[m] + k];
+                coordinate_dofs[m, k] = x_g[3 * x_dofs[m] + k];
             have_geometry = true;
           }
 
@@ -357,7 +357,7 @@ public:
           {
             geometry_type v = 0;
             for (std::size_t m = 0; m < num_dofs_g; ++m)
-              v += phi(j, m) * coordinate_dofs(m, k);
+              v += phi[j, m] * coordinate_dofs[m, k];
             coords[dofs[j] * s_dof + k * s_k] = v;
           }
           done[dofs[j]] = 1;

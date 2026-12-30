@@ -239,7 +239,7 @@ compute_vertex_coords_boundary(
                 assert(it != cell_vertices.end());
                 const std::size_t local_pos
                     = std::ranges::distance(cell_vertices.begin(), it);
-                atomic_max(vertex_to_pos[v], x_dofmap(c, local_pos));
+                atomic_max(vertex_to_pos[v], x_dofmap[c, local_pos]);
               }
             }
           });

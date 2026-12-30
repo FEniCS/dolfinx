@@ -102,7 +102,7 @@ std::vector<T> interpolation_coords(const fem::FiniteElement<T>& element,
       {
         T acc = 0;
         for (std::size_t k = 0; k < num_dofs_g; ++k)
-          acc += phi(p, k) * coordinate_dofs[k * gdim + j];
+          acc += phi[p, k] * coordinate_dofs[k * gdim + j];
         x[j * (cells.size() * Xshape[0]) + offset * Xshape[0] + p] = acc;
       }
     }
@@ -326,7 +326,7 @@ void interpolation_apply(U&& Pi, V&& data, std::span<T> coeffs, int bs)
         for (std::size_t j = 0; j < data.extent(0); ++j)
         {
           coeffs[i]
-              += static_cast<X>(Pi(i, k * data.extent(0) + j)) * data(j, k);
+              += static_cast<X>(Pi[i, k * data.extent(0) + j]) * data[j, k];
         }
     }
   }
@@ -341,7 +341,7 @@ void interpolation_apply(U&& Pi, V&& data, std::span<T> coeffs, int bs)
       {
         T acc = 0;
         for (std::size_t j = 0; j < cols; ++j)
-          acc += static_cast<X>(Pi(i, j)) * data(j, k);
+          acc += static_cast<X>(Pi[i, j]) * data[j, k];
         coeffs[bs * i + k] = acc;
       }
     }
@@ -644,7 +644,7 @@ void interpolate_nonmatching_maps(Function<T, U>& u1,
     {
       const int pos = 3 * x_dofs[i];
       for (int j = 0; j < gdim; ++j)
-        coord_dofs(i, j) = x_g[pos + j];
+        coord_dofs[i, j] = x_g[pos + j];
     }
 
     // Compute Jacobians and reference points for current cell
@@ -666,8 +666,8 @@ void interpolate_nonmatching_maps(Function<T, U>& u1,
       for (std::size_t k1 = 0; k1 < basis_reference0.extent(1); ++k1)
         for (std::size_t k2 = 0; k2 < basis_reference0.extent(2); ++k2)
         {
-          basis_reference0(k0, k1, k2)
-              = basis_derivatives_reference0(0, k0, k1, k2);
+          basis_reference0[k0, k1, k2]
+              = basis_derivatives_reference0[0, k0, k1, k2];
         }
 
     if (apply_dof_transformation0)
@@ -710,8 +710,8 @@ void interpolate_nonmatching_maps(Function<T, U>& u1,
           {
             T acc = 0;
             for (std::size_t i = 0; i < dim0; ++i)
-              acc += coeffs0[bs0 * i + k] * static_cast<T>(basis0(p, i, j));
-            values0(p, 0, j * bs0 + k) = acc;
+              acc += coeffs0[bs0 * i + k] * static_cast<T>(basis0[p, i, j]);
+            values0[p, 0, j * bs0 + k] = acc;
           }
         }
       }
@@ -732,9 +732,9 @@ void interpolate_nonmatching_maps(Function<T, U>& u1,
           }
           T acc = 0;
           for (std::size_t i = 0; i < dim0; ++i)
-            acc += coeffs0[bs0 * i + k] * static_cast<T>(basis0(p, i, 0));
-          values0(p, 0, row * matrix_size + k - rowstart) = acc;
-          values0(p, 0, row + matrix_size * (k - rowstart)) = acc;
+            acc += coeffs0[bs0 * i + k] * static_cast<T>(basis0[p, i, 0]);
+          values0[p, 0, row * matrix_size + k - rowstart] = acc;
+          values0[p, 0, row + matrix_size * (k - rowstart)] = acc;
         }
       }
     }
@@ -758,9 +758,9 @@ void interpolate_nonmatching_maps(Function<T, U>& u1,
           for (std::size_t i = 0; i < dim0; ++i)
           {
             acc += coeffs0[bs0 * i + c % bs0]
-                   * static_cast<T>(basis0(p, i, c / bs0));
+                   * static_cast<T>(basis0[p, i, c / bs0]);
           }
-          values0(p, 0, k) = acc;
+          values0[p, 0, k] = acc;
         }
       }
     }
@@ -1145,7 +1145,7 @@ void piola_mapped_evaluation(const FiniteElement<U>& element, bool symmetric,
     {
       const int pos = 3 * x_dofs[i];
       for (int j = 0; j < gdim; ++j)
-        coord_dofs(i, j) = x_g[pos + j];
+        coord_dofs[i, j] = x_g[pos + j];
     }
 
     // Compute J, detJ and K
@@ -1169,7 +1169,7 @@ void piola_mapped_evaluation(const FiniteElement<U>& element, bool symmetric,
       {
         for (std::size_t k0 = 0; k0 < Xshape[0]; ++k0)
         {
-          _vals(k0, 0, m)
+          _vals[k0, 0, m]
               = f[fshape[1] * (k * value_size + m) + offset * Xshape[0] + k0];
         }
       }
@@ -1402,7 +1402,7 @@ void interpolate(Function<T, U>& u1, const Function<T, U>& u0,
       valuesT_b.data(), value_size, dest_ranks.size());
   for (std::size_t i = 0; i < values.extent(0); ++i)
     for (std::size_t j = 0; j < values.extent(1); ++j)
-      valuesT(j, i) = values(i, j);
+      valuesT[j, i] = values[i, j];
 
   // Call local interpolation operator
   fem::interpolate<T>(u1, valuesT_b, {valuesT.extent(0), valuesT.extent(1)},

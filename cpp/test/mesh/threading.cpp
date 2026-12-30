@@ -281,7 +281,7 @@ TEST_CASE("Threaded geometry utilities match serial", "[mesh][threading]")
     {
       std::vector<std::int8_t> m(x.extent(1));
       for (std::size_t i = 0; i < x.extent(1); ++i)
-        m[i] = x(0, i) < a + 1e-10;
+        m[i] = x[0, i] < a + 1e-10;
       return m;
     };
   };
@@ -396,7 +396,7 @@ TEST_CASE("Threaded vertex coordinates match serial on a discontinuous "
   auto x_dofmap = mesh.geometry().dofmaps().front();
   for (std::size_t c = 0; c < x_dofmap.extent(0); ++c)
     for (std::size_t i = 0; i < x_dofmap.extent(1); ++i)
-      x[3 * x_dofmap(c, i)] += 1e-3 * (c % 7);
+      x[3 * x_dofmap[c, i]] += 1e-3 * (c % 7);
 
   const int tdim = mesh.topology()->dim();
   mesh.topology_mutable()->create_connectivity(tdim - 1, tdim);
