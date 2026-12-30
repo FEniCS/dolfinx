@@ -42,6 +42,18 @@ threads.
 
 [#4777](https://github.com/FEniCS/dolfinx/pull/4777).
 
+### Threaded mesh refinement
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+In C++, `refinement::refine` and
+`refinement::plaza::compute_refinement_data` accept an optional
+`num_threads`. `refine` also uses the threads to create the refined
+mesh. For interval meshes, only this last step is threaded. The results
+do not depend on the number of threads.
+
+[#4778](https://github.com/FEniCS/dolfinx/pull/4778).
+
 ### Faster and more robust GJK distance computations
 
 **Authors**: [Garth N. Wells](https://github.com/garth-wells)
