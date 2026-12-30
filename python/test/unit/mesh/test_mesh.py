@@ -796,7 +796,7 @@ def test_create_mesh_unreferenced_nodes() -> None:
 
 @pytest.mark.skip_in_parallel
 @pytest.mark.skipif(
-    not dolfinx.common.has_debug, reason="Out-of-range node index check is debug-only"
+    not dolfinx.common.has_debug_wrappers, reason="Out-of-range node index check is debug-only"
 )
 def test_create_mesh_node_index_out_of_range() -> None:
     """A cell node index beyond the end of the node array is rejected."""
