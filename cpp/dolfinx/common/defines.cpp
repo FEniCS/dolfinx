@@ -6,11 +6,4 @@
 
 #include "defines.h"
 
-bool dolfinx::has_debug()
-{
-#ifndef NDEBUG
-  return true;
-#else
-  return false;
-#endif
-}
+bool dolfinx::has_debug() { return has_debug_caller(); }
