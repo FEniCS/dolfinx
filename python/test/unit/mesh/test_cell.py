@@ -19,10 +19,11 @@ from dolfinx.mesh import create_mesh, create_unit_interval
 @pytest.mark.skip_in_parallel
 def test_distance_interval() -> None:
     mesh = create_unit_interval(MPI.COMM_SELF, 1)
+    entity = np.array([0], dtype=np.int32)
     d = np.array([-1.0, 0.0, 0.0])
-    assert squared_distance(mesh, mesh.topology.dim, np.array([0]), d) == pytest.approx(1.0)
+    assert squared_distance(mesh, mesh.topology.dim, entity, d) == pytest.approx(1.0)
     d = np.array([0.5, 0.0, 0.0])
-    assert squared_distance(mesh, mesh.topology.dim, np.array([0]), d) == pytest.approx(0.0)
+    assert squared_distance(mesh, mesh.topology.dim, entity, d) == pytest.approx(0.0)
 
 
 @pytest.mark.skip_in_parallel
@@ -32,12 +33,13 @@ def test_distance_triangle():
     x = np.array([[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]], dtype=np.float64)
     cells = [[0, 1, 2]]
     mesh = create_mesh(MPI.COMM_WORLD, cells, domain, x)
+    entity = np.array([0], dtype=np.int32)
     d = np.array([-1.0, -1.0, 0.0])
-    assert squared_distance(mesh, mesh.topology.dim, np.array([0]), d) == pytest.approx(2.0)
+    assert squared_distance(mesh, mesh.topology.dim, entity, d) == pytest.approx(2.0)
     d = np.array([-1.0, 0.5, 0.0])
-    assert squared_distance(mesh, mesh.topology.dim, np.array([0]), d) == pytest.approx(1.0)
+    assert squared_distance(mesh, mesh.topology.dim, entity, d) == pytest.approx(1.0)
     d = np.array([0.5, 0.5, 0.0])
-    assert squared_distance(mesh, mesh.topology.dim, np.array([0]), d) == pytest.approx(0.0)
+    assert squared_distance(mesh, mesh.topology.dim, entity, d) == pytest.approx(0.0)
 
 
 @pytest.mark.skip_in_parallel
@@ -48,12 +50,13 @@ def test_distance_tetrahedron():
     x = np.array([[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 1.0], [1, 1.0, 1]], dtype=np.float64)
     cells = [[0, 1, 2, 3]]
     mesh = create_mesh(MPI.COMM_WORLD, cells, domain, x)
+    entity = np.array([0], dtype=np.int32)
     d = np.array([-1.0, -1.0, -1.0])
-    assert squared_distance(mesh, mesh.topology.dim, np.array([0]), d) == pytest.approx(3.0)
+    assert squared_distance(mesh, mesh.topology.dim, entity, d) == pytest.approx(3.0)
     d = np.array([-1.0, 0.5, 0.5])
-    assert squared_distance(mesh, mesh.topology.dim, np.array([0]), d) == pytest.approx(1.0)
+    assert squared_distance(mesh, mesh.topology.dim, entity, d) == pytest.approx(1.0)
     d = np.array([0.5, 0.5, 0.5])
-    assert squared_distance(mesh, mesh.topology.dim, np.array([0]), d) == pytest.approx(0.0)
+    assert squared_distance(mesh, mesh.topology.dim, entity, d) == pytest.approx(0.0)
 
 
 # @pytest.mark.skip("volume_entities needs fixing")
