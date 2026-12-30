@@ -402,7 +402,7 @@ get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
                                       send_entities_t[i], send_index_t[i]);
         });
 
-    entity_to_local_idx = common::concatenate(std::move(e2l_t));
+    entity_to_local_idx = common::concatenate(std::move(e2l_t), num_threads);
 
     // Pack rank-major, then in range (entity) order
     for (std::size_t r = 0; r < all_ranks.size(); ++r)
@@ -592,7 +592,7 @@ get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
                          });
 
   std::vector<std::int32_t> interprocess_entities
-      = common::concatenate(std::move(interprocess_t));
+      = common::concatenate(std::move(interprocess_t), num_threads);
   std::ranges::transform(interprocess_entities, interprocess_entities.begin(),
                          [&local_index](std::int32_t e)
                          { return local_index[e]; });
@@ -934,7 +934,8 @@ compute_entities_by_key_matching(
         },
         1);
 
-    first_instance = common::concatenate(std::move(first_instance_t));
+    first_instance
+        = common::concatenate(std::move(first_instance_t), num_threads);
     if (defer_orientation)
     {
       const std::size_t width = num_vertices_per_entity;
