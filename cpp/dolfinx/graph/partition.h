@@ -264,6 +264,9 @@ compute_local_to_global(std::span<const std::int64_t> global,
 /// @brief Compute a local0-to-local1 map from two local-to-global maps
 /// with common global indices.
 ///
+/// @pre `local1_to_global` must be sorted. This is checked only in debug
+/// builds.
+///
 /// @param[in] local0_to_global Map from local0 indices to global
 /// indices
 /// @param[in] local1_to_global Map from local1 indices to global

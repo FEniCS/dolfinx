@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/MPI.h>
@@ -143,15 +144,17 @@ TEST_CASE("Invalid destination rank arguments", "[graph]")
                   std::invalid_argument);
 }
 
-TEST_CASE("Local-to-local map from unsorted global indices", "[graph]")
+TEST_CASE("Local-to-local map", "[graph]")
 {
-  // Enough indices to use several threads
-  std::vector<std::int64_t> global0(50'000);
-  std::iota(global0.begin(), global0.end(), 10);
-  std::vector<std::int64_t> global1 = global0;
+  // Contiguous global indices from zero, and indices with gaps. There
+  // are enough of them to use several threads.
+  const std::int64_t stride = GENERATE(1, 3);
+  std::vector<std::int64_t> global1(50'000);
+  for (std::size_t i = 0; i < global1.size(); ++i)
+    global1[i] = stride * i;
+  std::vector<std::int64_t> global0 = global1;
   std::mt19937 engine;
   std::ranges::shuffle(global0, engine);
-  std::ranges::shuffle(global1, engine);
 
   for (int num_threads : {1, 2, 7})
   {

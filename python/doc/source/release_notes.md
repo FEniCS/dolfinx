@@ -128,6 +128,9 @@ the number of threads.
     `nullptr`, the previous default, to skip the reordering.
   - `sort_by_perm` for column-major data
 
+- `graph::build::compute_local_to_local` requires `local1_to_global` to
+  be sorted. This is checked only in debug builds.
+
 [#4834](https://github.com/FEniCS/dolfinx/pull/4834).
 
 ### Intel macOS wheels
