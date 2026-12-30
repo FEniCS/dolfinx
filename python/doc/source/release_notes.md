@@ -71,6 +71,15 @@ threads.
 
 [#4812](https://github.com/FEniCS/dolfinx/pull/4812).
 
+### Threaded geometry interpolation
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+`interpolate_geometry` accepts an optional `num_threads`, in C++ and
+Python. The result does not depend on the number of threads.
+
+[#4842](https://github.com/FEniCS/dolfinx/pull/4842).
+
 ### Faster and more robust GJK distance computations
 
 **Authors**: [Garth N. Wells](https://github.com/garth-wells)
