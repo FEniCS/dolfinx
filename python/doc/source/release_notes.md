@@ -95,11 +95,9 @@ instructions, so results can differ in the last bits:
 - On Windows, the defaults include `-fp:contract`, and also `-arch:AVX2`
   if the CPU supports AVX2.
 
-On x86-64, a cached kernel may not run on a different CPU. If machines
-with different CPUs share a JIT cache, e.g. in a cluster home directory,
-set `cffi_extra_compile_args` to flags that all of them support, or use a
-separate `cache_dir` for each CPU type. Setting `cffi_extra_compile_args`
-replaces the default flags.
+Machines with different CPUs can share a JIT cache, e.g. in a cluster
+home directory, as the cache distinguishes kernels that target different
+CPUs. Setting `cffi_extra_compile_args` replaces the default flags.
 
 ### Intel macOS wheels
 

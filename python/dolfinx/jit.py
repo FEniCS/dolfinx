@@ -249,10 +249,9 @@ def ffcx_jit(
 
     Note::
         On x86-64, the default compiler flags target the CPU of the
-        machine that compiles the kernel. If machines with different CPUs
-        share a JIT cache, set ``cffi_extra_compile_args`` to flags that
-        all of them support, or use a separate ``cache_dir`` for each CPU
-        type.
+        machine that compiles the kernel. Machines with different CPUs
+        can share a JIT cache, as the cache distinguishes kernels that
+        target different CPUs.
 
     Note::
         The contents of the ``dolfinx_options.json`` files are cached
