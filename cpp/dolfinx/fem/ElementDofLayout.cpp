@@ -89,7 +89,7 @@ ElementDofLayout::sub_layout(std::span<const int> component) const
   std::reference_wrapper<const ElementDofLayout> current
       = _sub_dofmaps.at(component[0]);
   for (std::size_t i = 1; i < component.size(); ++i)
-    current = _sub_dofmaps.at(component[i]);
+    current = current.get()._sub_dofmaps.at(component[i]);
 
   return current;
 }
@@ -108,7 +108,7 @@ ElementDofLayout::sub_view(std::span<const int> component) const
     assert(element_dofmap_current);
     if (i >= (int)element_dofmap_current->_sub_dofmaps.size())
       throw std::out_of_range("Invalid component");
-    element_dofmap_current = &_sub_dofmaps.at(i);
+    element_dofmap_current = &element_dofmap_current->_sub_dofmaps.at(i);
 
     std::vector<int> dof_list_new(element_dofmap_current->_num_dofs
                                   * element_dofmap_current->_block_size);
