@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include "utils.h"
 #include <algorithm>
 #include <cassert>
 #include <concepts>
@@ -20,13 +21,6 @@ namespace dolfinx::la
 {
 namespace impl
 {
-/// @cond
-template <typename T>
-inline constexpr bool is_int_constant = false;
-template <int N>
-inline constexpr bool is_int_constant<std::integral_constant<int, N>> = true;
-/// @endcond
-
 /// @brief Get a raw pointer to container data.
 ///
 /// Host containers (e.g. `std::vector`) return a raw pointer from
@@ -57,11 +51,6 @@ auto* data_ptr(const Container& c)
     return p.get();
 }
 
-/// Block size given as an `int` or a `std::integral_constant<int, N>`.
-template <typename T>
-concept BlockSizeArg = std::same_as<std::remove_cvref_t<T>, int>
-                       or is_int_constant<std::remove_cvref_t<T>>;
-
 /// @brief Find a column in a sorted CSR row.
 /// @param[in] cols CSR column indices.
 /// @param[in] begin Start of the row in `cols`.
@@ -82,19 +71,20 @@ std::size_t csr_position(const auto& cols, std::size_t begin, std::size_t end,
   return it - c;
 }
 
-/// @brief Incorporate data into a CSR matrix.
+/// @brief Insert data into a CSR matrix whose block size equals the
+/// data block size.
 ///
 /// @tparam OP The operation (usually "set" or "add").
 /// @param[out] data CSR matrix data.
 /// @param[in] cols CSR column indices.
 /// @param[in] row_ptr Pointer to the ith row in the CSR data.
+/// @param[in] xrows Row indices of `x`.
+/// @param[in] bs0 Row block size of both matrix and data.
+/// @param[in] xcols Column indices of `x`.
+/// @param[in] bs1 Column block size of both matrix and data.
 /// @param[in] x The `m` by `n` dense block of values (row-major) to add
 /// to the matrix.
-/// @param[in] xrows Row indices of `x`.
-/// @param[in] xcols Column indices of `x`.
-/// @param[in] op The operation (set or add),
-/// @param[in] bs0 Row block size of both matrix and data.
-/// @param[in] bs1 Column block size of both matrix and data.
+/// @param[in] op The operation (set or add).
 ///
 /// @note In the case of block data, where `bs0` or `bs1` are greater
 /// than one, the layout of the input data is still the same. For
@@ -110,9 +100,9 @@ std::size_t csr_position(const auto& cols, std::size_t begin, std::size_t end,
 ///
 template <typename OP, typename U, typename V, typename W, typename X,
           typename Y>
-void insert_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
-                const Y& xrows, const Y& xcols, OP op, BlockSizeArg auto bs0,
-                BlockSizeArg auto bs1)
+void insert_csr(U&& data, const V& cols, const W& row_ptr, const Y& xrows,
+                BlockSize auto bs0, const Y& xcols, BlockSize auto bs1,
+                const X& x, OP op)
 {
   const std::size_t nc = xcols.size();
   assert(x.size() == xrows.size() * xcols.size() * bs0 * bs1);
@@ -150,29 +140,30 @@ void insert_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
   }
 }
 
-/// @brief Incorporate blocked data with given block sizes into a
-/// non-blocked MatrixCSR.
+/// @brief Insert data with any block size into a CSR matrix with
+/// scalar entries (block size 1).
 ///
-/// @note Matrix block size (bs=1). Matrix sparsity must be correct to
-/// accept the data.
+/// @note Matrix sparsity must be correct to accept the data. Release
+/// builds check only the first column of each data block against the
+/// sparsity.
 /// @note See ::insert_csr for data layout.
 ///
 /// @tparam OP The operation (usually "set" or "add").
 /// @param[out] data CSR matrix data.
 /// @param[in] cols CSR column indices.
 /// @param[in] row_ptr Pointer to the ith row in the CSR data.
+/// @param[in] xrows Row indices of `x`.
+/// @param[in] bs0 Row block size of data.
+/// @param[in] xcols Column indices of `x`.
+/// @param[in] bs1 Column block size of data.
 /// @param[in] x The `m` by `n` dense block of values (row-major) to add
 /// to the matrix.
-/// @param[in] xrows Row indices of `x`.
-/// @param[in] xcols Column indices of `x`.
 /// @param[in] op The operation (set or add).
-/// @param[in] bs0 Row block size of data.
-/// @param[in] bs1 Column block size of data.
 template <typename OP, typename U, typename V, typename W, typename X,
           typename Y>
-void insert_blocked_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
-                        const Y& xrows, const Y& xcols, OP op,
-                        BlockSizeArg auto bs0, BlockSizeArg auto bs1)
+void insert_scalar_csr(U&& data, const V& cols, const W& row_ptr,
+                       const Y& xrows, BlockSize auto bs0, const Y& xcols,
+                       BlockSize auto bs1, const X& x, OP op)
 {
   const std::size_t nc = xcols.size();
   assert(x.size() == xrows.size() * xcols.size() * bs0 * bs1);
@@ -215,7 +206,7 @@ void insert_blocked_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
   }
 }
 
-/// @brief Incorporate data into a blocked matrix whose block size
+/// @brief Insert data into a blocked CSR matrix whose block size
 /// differs from the data block size.
 ///
 /// Search once per matrix block row and data block column, then walk
@@ -228,21 +219,21 @@ void insert_blocked_csr(U&& data, const V& cols, const W& row_ptr, const X& x,
 /// @param[out] data CSR matrix data.
 /// @param[in] cols CSR column indices.
 /// @param[in] row_ptr Pointer to the ith row in the CSR data.
-/// @param[in] x The `m` by `n` dense block of values (row-major) to add
-/// to the matrix.
-/// @param[in] xrows Row indices of `x`.
-/// @param[in] xcols Column indices of `x`.
-/// @param[in] op The operation (set or add).
 /// @param[in] mbs0 Row block size of matrix.
 /// @param[in] mbs1 Column block size of matrix.
+/// @param[in] xrows Row indices of `x`.
 /// @param[in] bs0 Row block size of data.
+/// @param[in] xcols Column indices of `x`.
 /// @param[in] bs1 Column block size of data.
+/// @param[in] x The `m` by `n` dense block of values (row-major) to add
+/// to the matrix.
+/// @param[in] op The operation (set or add).
 template <typename OP, typename U, typename V, typename W, typename X,
           typename Y>
-void insert_mismatched_csr(U&& data, const V& cols, const W& row_ptr,
-                           const X& x, const Y& xrows, const Y& xcols, OP op,
-                           int mbs0, int mbs1, BlockSizeArg auto bs0,
-                           BlockSizeArg auto bs1)
+void insert_mismatched_csr(U&& data, const V& cols, const W& row_ptr, int mbs0,
+                           int mbs1, const Y& xrows, BlockSize auto bs0,
+                           const Y& xcols, BlockSize auto bs1, const X& x,
+                           OP op)
 {
   // x is row-major, (xrows.size() * bs0) x (xcols.size() * bs1). Entry
   // (i, j) of data block (r, c) is matrix entry
@@ -333,7 +324,7 @@ template <typename T>
 void spmv(std::span<const T> values, std::span<const std::int64_t> row_begin,
           std::span<const std::int64_t> row_end,
           std::span<const std::int32_t> indices, std::span<const T> x,
-          std::span<T> y, BlockSizeArg auto bs0, BlockSizeArg auto bs1)
+          std::span<T> y, BlockSize auto bs0, BlockSize auto bs1)
 {
   assert(row_begin.size() == row_end.size());
   // Block layout: row-major within each block. The element at row-offset
@@ -391,7 +382,7 @@ template <typename T>
 void spmvT(std::span<const T> values, std::span<const std::int64_t> row_begin,
            std::span<const std::int64_t> row_end,
            std::span<const std::int32_t> indices, std::span<const T> x,
-           std::span<T> y, BlockSizeArg auto bs0, BlockSizeArg auto bs1)
+           std::span<T> y, BlockSize auto bs0, BlockSize auto bs1)
 {
   assert(row_begin.size() == row_end.size());
 

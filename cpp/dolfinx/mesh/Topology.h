@@ -303,7 +303,9 @@ public:
   ///
   /// @param[in] d0 Topological dimension.
   /// @param[in] d1 Topological dimension.
-  void create_connectivity(int d0, int d1);
+  /// @param[in] num_threads Number of threads to use, also for creating
+  /// the entities. Must be >= 1. The result does not depend on it.
+  void create_connectivity(int d0, int d1, int num_threads = 1);
 
   /// @brief Compute entity permutations and reflections.
   ///

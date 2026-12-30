@@ -97,7 +97,10 @@ class DofMap:
 
 
 def create_dofmaps(
-    comm: Comm, topology: "dolfinx.mesh.Topology", elements: Sequence[FiniteElement]
+    comm: Comm,
+    topology: "dolfinx.mesh.Topology",
+    elements: Sequence[FiniteElement],
+    num_threads: int = 1,
 ) -> list[DofMap]:
     """Create degree-of-freedom maps on a given topology.
 
@@ -105,13 +108,14 @@ def create_dofmaps(
         comm: MPI communicator
         topology: Mesh topology
         elements: Sequence of elements
+        num_threads: Number of threads to use. Must be >= 1.
 
     Returns:
         List of degree-of-freedom maps where the ``i``-th map is the map
         for ``elements[i]``.
     """
     elements_cpp = [e._cpp_object for e in elements]
-    cpp_dofmaps = _create_dofmaps(comm, topology._cpp_object, elements_cpp)  # type: ignore[arg-type]
+    cpp_dofmaps = _create_dofmaps(comm, topology._cpp_object, elements_cpp, num_threads)  # type: ignore[arg-type]
     return [DofMap(cpp_object) for cpp_object in cpp_dofmaps]
 
 

@@ -387,13 +387,13 @@ set_package_properties(
 # Check for UFC
 if(NOT DOLFINX_UFCX_PYTHON)
   # Check in CONFIG mode, i.e. look for installed ufcxConfig.cmake
-  find_package(ufcx 0.12 REQUIRED CONFIG)
+  find_package(ufcx 0.13 REQUIRED CONFIG)
 else()
   # Check in MODULE mode (using FindUFCxPython.cmake) using Python
   # interpreter
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
   # A find module accepts any newer version, so cap at the next minor
-  find_package(UFCxPython 0.12...<0.13 REQUIRED MODULE)
+  find_package(UFCxPython 0.13...<0.14 REQUIRED MODULE)
 endif()
 
 set_package_properties(
