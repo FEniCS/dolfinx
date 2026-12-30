@@ -443,7 +443,7 @@ void mesh(nb::module_& m)
         std::vector<double> centroid
             = dolfinx::mesh::impl::compute_cell_centroids(
                 comm.get(), num_vertices_per_cell, cells, commg.get(),
-                std::span<const double>(x.data(), x.size()), gdim);
+                std::span<const double>(x.data(), x.size()), gdim, 1);
         std::array<std::size_t, 2> cshape
             = {centroid.size() / static_cast<std::size_t>(gdim),
                static_cast<std::size_t>(gdim)};
@@ -459,8 +459,13 @@ void mesh(nb::module_& m)
       "in the same order as cells.");
 
   m.def(
-      "exterior_facet_indices", [](const dolfinx::mesh::Topology& t)
-      { return as_nbarray(dolfinx::mesh::exterior_facet_indices(t)); },
+      "exterior_facet_indices",
+      [](const dolfinx::mesh::Topology& t)
+      {
+        if (t.entity_types(t.dim() - 1).size() > 1)
+          throw std::runtime_error("Multiple facet types in mesh.");
+        return as_nbarray(dolfinx::mesh::exterior_facet_indices(t, 0));
+      },
       nb::arg("topology"));
   m.def(
       "compute_incident_entities",
