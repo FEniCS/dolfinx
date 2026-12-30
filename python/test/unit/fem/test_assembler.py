@@ -1669,7 +1669,7 @@ def test_lambda_assembler() -> None:
     cdata = []
     vdata = []
 
-    def mat_insert(rows, cols, vals):
+    def mat_insert(rows, bs0, cols, bs1, vals):
         vdata.append(list(vals))
         rdata.append(list(np.repeat(rows, len(cols))))
         cdata.append(list(np.tile(cols, len(rows))))
@@ -1687,7 +1687,7 @@ def test_lambda_assembler() -> None:
 
 @pytest.mark.parametrize("bs0, bs1", [(2, 2), (3, 3), (2, 1), (1, 2)])
 def test_assemble_matrix_fn_blocked(bs0, bs1) -> None:
-    """Values passed to the callback are shaped by the data block sizes."""
+    """The callback is passed the data block sizes and matching values."""
     mesh = create_unit_square(MPI.COMM_WORLD, 5, 5)
     V0 = functionspace(mesh, ("Lagrange", 1, (bs0,)))
     V1 = functionspace(mesh, ("Lagrange", 1, (bs1,)))
@@ -1697,9 +1697,10 @@ def test_assemble_matrix_fn_blocked(bs0, bs1) -> None:
 
     A = fem.create_matrix(a)
 
-    def insert(rows, cols, vals):
+    def insert(rows, row_bs, cols, col_bs, vals):
+        assert (row_bs, col_bs) == (bs0, bs1)
         assert vals.shape == (len(rows) * bs0, len(cols) * bs1)
-        A.add(rows, bs0, cols, bs1, vals.flatten())
+        A.add(rows, row_bs, cols, col_bs, vals.flatten())
         return 0
 
     fem.assemble_matrix_fn(insert, a)

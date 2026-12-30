@@ -104,9 +104,10 @@ which are removed.
 In Python, `MatrixCSR.add(x, rows, cols, bs)` is now
 `MatrixCSR.add(rows, bs0, cols, bs1, x)`, and likewise for `MatrixCSR.set`.
 Row and column data block sizes may differ.
-The `vals` array passed to a `fem.assemble_matrix_fn` callback now has shape
-`(len(rows) * bs0, len(cols) * bs1)`. It was `(len(rows), len(cols))`, which
-was wrong for block sizes greater than 1.
+A `fem.assemble_matrix_fn` callback is now called as
+`fn(rows, bs0, cols, bs1, vals)` rather than `fn(rows, cols, vals)`, and `vals`
+has shape `(len(rows) * bs0, len(cols) * bs1)`. The shape was
+`(len(rows), len(cols))`, which was wrong for block sizes greater than 1.
 `fem.petsc.assemble_matrix` now assembles a form correctly into a matrix with
 different block sizes; previously the result could be silently wrong.
 See [#4801](https://github.com/FEniCS/dolfinx/issues/4801).

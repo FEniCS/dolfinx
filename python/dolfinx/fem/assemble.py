@@ -594,7 +594,7 @@ def set_bc_diagonal(
 
 
 def assemble_matrix_fn(
-    fn: Callable[[npt.NDArray[np.int32], npt.NDArray[np.int32], npt.NDArray], int],
+    fn: Callable[[npt.NDArray[np.int32], int, npt.NDArray[np.int32], int, npt.NDArray], int],
     a: Form,
     bcs: Sequence[DirichletBC] | None = None,
 ) -> None:
@@ -607,11 +607,12 @@ def assemble_matrix_fn(
     caller-owned matrix representation.
 
     Args:
-        fn: Called as ``fn(rows, cols, vals)`` for each contribution.
-            ``rows`` and ``cols`` are block indices, and ``vals`` has
-            shape ``(len(rows) * bs0, len(cols) * bs1)``, where ``bs0``
-            and ``bs1`` are the test and trial dofmap block sizes.
-            Return ``0`` on success.
+        fn: Called as ``fn(rows, bs0, cols, bs1, vals)`` for each
+            contribution. ``rows`` and ``cols`` are block indices,
+            ``bs0`` and ``bs1`` are the test and trial dofmap block
+            sizes, and ``vals`` has shape
+            ``(len(rows) * bs0, len(cols) * bs1)``. Return ``0`` on
+            success.
         a: Bilinear form to assemble.
         bcs: Boundary conditions that affect the assembled matrix. Rows
             and columns constrained by a boundary condition are zeroed.

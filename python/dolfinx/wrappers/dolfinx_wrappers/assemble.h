@@ -352,9 +352,10 @@ void declare_assembly_functions(nanobind::module_& m)
       [](std::function<int(
              nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig,
                          nb::numpy>,
+             int,
              nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig,
                          nb::numpy>,
-             nb::ndarray<const T, nb::ndim<2>, nb::c_contig, nb::numpy>)>
+             int, nb::ndarray<const T, nb::ndim<2>, nb::c_contig, nb::numpy>)>
              fin,
          const dolfinx::fem::Form<T, U>& a,
          nb::ndarray<const T, nb::ndim<1>, nb::c_contig> constants,
@@ -374,8 +375,10 @@ void declare_assembly_functions(nanobind::module_& m)
           return fin(
               nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig,
                           nb::numpy>(std::ranges::data(rows), {num_rows}),
+              bs0,
               nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig,
                           nb::numpy>(std::ranges::data(cols), {num_cols}),
+              bs1,
               nb::ndarray<const T, nb::ndim<2>, nb::c_contig, nb::numpy>(
                   data.data(), {num_rows * bs0, num_cols * bs1}));
         };
