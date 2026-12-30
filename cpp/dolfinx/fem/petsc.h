@@ -13,6 +13,7 @@
 #include "assembler.h"
 #include "pack.h"
 #include "sparsitypattern.h"
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <concepts>
@@ -682,19 +683,8 @@ void assemble_operator(Mat A, const Form<PetscScalar, T>& a,
 {
   common::petsc::check(MatZeroEntries(A), "MatZeroEntries");
 
-  // Block and dof indices coincide at block size 1. Avoid the generic
-  // blocked PETSc path, which expands these indices before insertion.
-  if (a.function_spaces()[0]->dofmap()->index_map_bs() == 1
-      and a.function_spaces()[1]->dofmap()->index_map_bs() == 1)
-  {
-    fem::assemble_matrix(la::petsc::Matrix::set_fn(A, ADD_VALUES), a,
-                         dof_marker0, dof_marker1);
-  }
-  else
-  {
-    fem::assemble_matrix(la::petsc::Matrix::set_block_fn(A, ADD_VALUES), a,
-                         dof_marker0, dof_marker1);
-  }
+  fem::assemble_matrix(la::petsc::Matrix::set_fn(A, ADD_VALUES), a, dof_marker0,
+                       dof_marker1);
 
   // The unit diagonal is only meaningful when the rows and columns are
   // indexed by the same space
