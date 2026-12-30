@@ -157,12 +157,13 @@ std::array<T, 6> compute_bbox_of_bboxes(std::span<const LeafBox<T>> leaf_bboxes)
 /// @param[out] bboxes Child node indices of each node, or the entity
 /// index twice for a leaf.
 /// @param[out] bbox_coordinates Box of each node.
-/// @param[in] node0 First node of the subtree.
+/// @param[in] node0 First node of the subtree. 64-bit, as offsets into
+/// `bbox_coordinates` can exceed the 32-bit range.
 /// @param[in] num_threads Number of threads to use.
 template <std::floating_point T>
 void _build_from_leaf(std::span<LeafBox<T>> leaf_bboxes,
                       std::span<std::int32_t> bboxes,
-                      std::span<T> bbox_coordinates, std::int32_t node0,
+                      std::span<T> bbox_coordinates, std::size_t node0,
                       int num_threads)
 {
   if (leaf_bboxes.size() == 1)
@@ -220,7 +221,7 @@ void _build_from_leaf(std::span<LeafBox<T>> leaf_bboxes,
   // Split bounding boxes into two groups and build each. A subtree with
   // n leaves has 2n - 1 nodes. The minimum range size is 1, as each item
   // is a whole subtree.
-  const std::int32_t node1 = node0 + 2 * part - 1;
+  const std::size_t node1 = node0 + 2 * part - 1;
   common::for_each_range(
       2, num_threads,
       [leaf_bboxes, bboxes, bbox_coordinates, part, node0, node1,
@@ -240,7 +241,7 @@ void _build_from_leaf(std::span<LeafBox<T>> leaf_bboxes,
       1);
 
   // Store bounding box data: the root of each child, then the box
-  const std::int32_t node = node0 + 2 * leaf_bboxes.size() - 2;
+  const std::size_t node = node0 + 2 * leaf_bboxes.size() - 2;
   bboxes[2 * node] = node1 - 1;
   bboxes[2 * node + 1] = node - 1;
   std::ranges::copy(b, std::next(bbox_coordinates.begin(), 6 * node));
@@ -254,7 +255,7 @@ void _build_from_leaf(std::span<LeafBox<T>> leaf_bboxes,
 /// box of each node.
 template <std::floating_point T>
 std::pair<uninit_vector<std::int32_t>, uninit_vector<T>>
-build_from_leaf(std::span<LeafBox<T>> leaf_bboxes, int num_threads = 1)
+build_from_leaf(std::span<LeafBox<T>> leaf_bboxes, int num_threads)
 {
   assert(!leaf_bboxes.empty());
 
@@ -497,7 +498,7 @@ public:
     }
 
     auto [global_bboxes, global_coords]
-        = impl_bb::build_from_leaf(std::span(_recv_bbox));
+        = impl_bb::build_from_leaf(std::span(_recv_bbox), 1);
     BoundingBoxTree global_tree(std::move(global_bboxes),
                                 std::move(global_coords));
 
