@@ -109,12 +109,11 @@ create_identity_partitioner(const mesh::Mesh<T>& parent_mesh,
           "cells.");
     }
 
-    const int size = comm == MPI_COMM_NULL ? 1 : dolfinx::MPI::size(comm);
-    if (size == 1)
+    if (comm == MPI_COMM_NULL or dolfinx::MPI::size(comm) == 1)
       return graph::regular_adjacency_list(destinations, 1);
 
     // Global offsets, which can exceed the 32-bit range
-    std::vector<std::int64_t> node_disp(size + 1, 0);
+    std::vector<std::int64_t> node_disp(dolfinx::MPI::size(comm) + 1, 0);
     MPI_Allgather(&num_cells, 1, dolfinx::MPI::mpi_t<std::int64_t>,
                   node_disp.data() + 1, 1, dolfinx::MPI::mpi_t<std::int64_t>,
                   comm);
@@ -157,7 +156,8 @@ struct IdentityPartitionerPlaceholder
 /// `partitioner` when it is a graph::partition_fn. Has no effect for
 /// the default partitioner.
 /// @param[in] num_threads Number of threads to use for the refinement
-/// and for creating the refined mesh. Must be >= 1.
+/// and for creating the refined mesh. Interval meshes are refined using
+/// one thread. Must be >= 1.
 /// @return New mesh, and optional parent cell indices and parent facet
 /// indices. The parent data is in the order of the refined cells before
 /// distribution, not the order of the cells in the new mesh. The two

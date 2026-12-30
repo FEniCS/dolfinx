@@ -5,15 +5,17 @@
 // SPDX-License-Identifier:    LGPL-3.0-or-later
 
 #include <algorithm>
-#include <array>
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <cstdint>
+#include <dolfinx/common/IndexMap.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <dolfinx/mesh/Mesh.h>
 #include <dolfinx/mesh/Topology.h>
+#include <dolfinx/mesh/cell_types.h>
 #include <dolfinx/mesh/generation.h>
+#include <dolfinx/mesh/utils.h>
 #include <dolfinx/refinement/option.h>
 #include <dolfinx/refinement/plaza.h>
 #include <dolfinx/refinement/refine.h>
@@ -28,15 +30,17 @@ using namespace dolfinx;
 namespace
 {
 /// Mesh of triangles (tdim = 2) or tetrahedra (tdim = 3), with edges.
+/// On one rank there are 16,000 or more cells, so that the loops over
+/// cells, faces and edges each use several threads.
 template <typename T>
 mesh::Mesh<T> create_test_mesh(int tdim)
 {
   mesh::Mesh<T> m
       = (tdim == 2)
             ? mesh::create_rectangle<T>(MPI_COMM_WORLD, {{{0, 0}, {1, 1}}},
-                                        {24, 20}, mesh::CellType::triangle)
+                                        {100, 80}, mesh::CellType::triangle)
             : mesh::create_box<T>(MPI_COMM_WORLD, {{{0, 0, 0}, {1, 1, 1}}},
-                                  {8, 7, 6}, mesh::CellType::tetrahedron);
+                                  {16, 14, 12}, mesh::CellType::tetrahedron);
   m.topology_mutable()->create_entities(1);
   return m;
 }
@@ -45,17 +49,10 @@ mesh::Mesh<T> create_test_mesh(int tdim)
 std::vector<std::int32_t> marked_edges(const mesh::Topology& topology)
 {
   const int tdim = topology.dim();
-  auto c_to_e = topology.connectivity(tdim, 1);
-  std::vector<std::int32_t> edges;
+  std::vector<std::int32_t> cells;
   for (std::int32_t c = 0; c < topology.index_map(tdim)->size_local(); c += 7)
-  {
-    std::span<const std::int32_t> e = c_to_e->links(c);
-    edges.insert(edges.end(), e.begin(), e.end());
-  }
-  std::ranges::sort(edges);
-  auto [unique_end, range_end] = std::ranges::unique(edges);
-  edges.erase(unique_end, range_end);
-  return edges;
+    cells.push_back(c);
+  return mesh::compute_incident_entities(topology, cells, tdim, 1);
 }
 } // namespace
 
@@ -84,14 +81,11 @@ TEMPLATE_TEST_CASE("Threaded Plaza refinement data", "[refinement][threading]",
     auto [cells, x, shape, parent_cell, parent_facet]
         = refinement::plaza::compute_refinement_data(m, marked, option,
                                                      num_threads);
-    CHECK(cells.array() == cells0.array());
-    CHECK(cells.offsets() == cells0.offsets());
+    CHECK(cells == cells0);
     CHECK(x == x0);
     CHECK(shape == shape0);
-    REQUIRE(parent_cell);
-    CHECK(*parent_cell == *parent_cell0);
-    REQUIRE(parent_facet);
-    CHECK(*parent_facet == *parent_facet0);
+    CHECK(parent_cell == parent_cell0);
+    CHECK(parent_facet == parent_facet0);
   }
 
   CHECK_THROWS_AS(

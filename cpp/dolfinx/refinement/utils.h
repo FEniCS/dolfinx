@@ -47,12 +47,14 @@ std::int64_t local_to_global(std::int32_t local_index,
 /// @param mesh Current mesh.
 /// @param marked_edge_list A list of local edges requiring new vertices
 /// to be created at their midpoints.
+/// @param num_threads Number of threads to use. Must be >= 1.
 /// @return (1) Array of new (flattened) mesh geometry and (2) its
 /// multi-dimensional shape.
 template <std::floating_point T>
 std::pair<std::vector<T>, std::array<std::size_t, 2>>
 create_new_geometry(const mesh::Mesh<T>& mesh,
-                    const std::vector<std::int32_t>& marked_edge_list)
+                    const std::vector<std::int32_t>& marked_edge_list,
+                    int num_threads)
 {
   // Build map from vertex -> geometry dof
   auto x_dofmap = mesh.geometry().dofmaps().front();
@@ -102,7 +104,7 @@ create_new_geometry(const mesh::Mesh<T>& mesh,
   {
     // Compute midpoint of each edge (padded to 3D)
     const std::vector<T> midpoints
-        = mesh::compute_midpoints(mesh, 1, marked_edge_list);
+        = mesh::compute_midpoints(mesh, 1, marked_edge_list, num_threads);
     for (std::size_t i = 0; i < num_new_vertices; ++i)
       for (std::size_t j = 0; j < gdim; ++j)
         new_vertex_coords[gdim * (num_vertices + i) + j] = midpoints[3 * i + j];
@@ -139,6 +141,8 @@ void update_logical_edgefunction(
 /// @param[in] mesh Existing mesh
 /// @param[in] marked_edges A marker for all edges on the process (local +
 /// ghosts) indicating if an edge should be refined
+/// @param[in] num_threads Number of threads to use for computing the
+/// coordinates of the new vertices. Must be >= 1.
 /// @return (0) map from local edge index to new vertex global index, (1) the
 /// coordinates of the new vertices (row-major storage) and (2) the shape of the
 /// new coordinates.
@@ -148,7 +152,8 @@ std::tuple<graph::AdjacencyList<std::int64_t>, std::vector<T>,
 create_new_vertices(MPI_Comm comm,
                     const graph::AdjacencyList<int>& shared_edges,
                     const mesh::Mesh<T>& mesh,
-                    std::span<const std::int8_t> marked_edges)
+                    std::span<const std::int8_t> marked_edges,
+                    int num_threads = 1)
 {
   // Take marked_edges and use to create new vertices
   std::shared_ptr<const common::IndexMap> edge_index_map
@@ -166,7 +171,7 @@ create_new_vertices(MPI_Comm comm,
 
   // Create actual points
   auto [new_vertex_coords, xshape]
-      = impl::create_new_geometry(mesh, marked_edge_list);
+      = impl::create_new_geometry(mesh, marked_edge_list, num_threads);
 
   const std::int64_t num_local = marked_edge_list.size();
   std::int64_t global_offset = 0;

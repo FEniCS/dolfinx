@@ -6,10 +6,13 @@
 // SPDX-License-Identifier:    LGPL-3.0-or-later
 
 #include "plaza.h"
+#include "option.h"
 #include "utils.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/Timer.h>
@@ -20,10 +23,12 @@
 #include <dolfinx/mesh/MeshTags.h>
 #include <dolfinx/mesh/Topology.h>
 #include <dolfinx/mesh/utils.h>
+#include <iterator>
 #include <limits>
-#include <numeric>
 #include <span>
 #include <stdexcept>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 using namespace dolfinx;
@@ -198,9 +203,6 @@ void plaza::impl::enforce_rules(MPI_Comm comm,
                                 std::span<const std::int32_t> long_edge,
                                 int num_threads)
 {
-  if (num_threads < 1)
-    throw std::invalid_argument("num_threads must be >= 1.");
-
   common::Timer t0("PLAZA: Enforce rules");
 
   // Enforce rule, that if any edge of a face is marked, longest edge
@@ -222,13 +224,6 @@ void plaza::impl::enforce_rules(MPI_Comm comm,
   const int num_neighbors = indegree;
   std::vector<std::vector<std::int32_t>> marked_for_update(num_neighbors);
 
-  // Per sub-range of faces: the number of faces that marked an edge,
-  // and the newly marked edges to send to each neighbour
-  const int num_ranges = common::num_sub_ranges(num_faces, num_threads);
-  std::vector<std::int32_t> update_count_t(num_ranges);
-  std::vector<std::vector<std::vector<std::int32_t>>> marked_for_update_t(
-      num_ranges, std::vector<std::vector<std::int32_t>>(num_neighbors));
-
   std::int32_t update_count = 1;
   while (update_count > 0)
   {
@@ -240,10 +235,10 @@ void plaza::impl::enforce_rules(MPI_Comm comm,
     // which thread marks an edge, does not change the fixed point.
     // Edges are read and marked atomically, as faces in other ranges
     // share them.
-    common::for_each_range(
+    const std::vector<std::int32_t> new_edges = common::collect<std::int32_t>(
         num_faces, num_threads,
-        [&f_to_e, &shared_edges, long_edge, marked_edges, &update_count_t,
-         &marked_for_update_t](int t, std::int64_t f0, std::int64_t f1)
+        [&f_to_e, long_edge, marked_edges](std::int64_t f0, std::int64_t f1,
+                                           std::vector<std::int32_t>& edges)
         {
           auto is_marked = [marked_edges](std::int32_t e)
           {
@@ -252,45 +247,27 @@ void plaza::impl::enforce_rules(MPI_Comm comm,
                    != 0;
           };
 
-          std::int32_t count = 0;
-          std::vector<std::vector<std::int32_t>>& updates
-              = marked_for_update_t[t];
           for (std::int64_t f = f0; f < f1; ++f)
           {
-            const std::int32_t long_e = long_edge[f];
-            if (is_marked(long_e))
-              continue;
-
-            if (std::ranges::any_of(f_to_e->links(f), is_marked))
+            // Only the thread that marks the edge collects it
+            const std::int32_t e = long_edge[f];
+            if (!is_marked(e)
+                and std::ranges::any_of(f_to_e->links(f), is_marked)
+                and std::atomic_ref<std::int8_t>(marked_edges[e])
+                            .exchange(1, std::memory_order_relaxed)
+                        == 0)
             {
-              // Only the thread that marks the edge sends it
-              if (std::atomic_ref<std::int8_t>(marked_edges[long_e])
-                      .exchange(1, std::memory_order_relaxed)
-                  == 0)
-              {
-                // Add sharing neighbors to update set
-                for (int rank : shared_edges.links(long_e))
-                  updates[rank].push_back(long_e);
-              }
-              ++count;
+              edges.push_back(e);
             }
           }
-          update_count_t[t] = count;
         });
 
-    for (int i = 0; i < num_neighbors; ++i)
-    {
-      for (std::vector<std::vector<std::int32_t>>& updates :
-           marked_for_update_t)
-      {
-        marked_for_update[i].insert(marked_for_update[i].end(),
-                                    updates[i].begin(), updates[i].end());
-        updates[i].clear();
-      }
-    }
+    // Add newly marked edges to the update set of each sharing neighbour
+    for (std::int32_t e : new_edges)
+      for (int rank : shared_edges.links(e))
+        marked_for_update[rank].push_back(e);
 
-    const std::int32_t update_count_old
-        = std::reduce(update_count_t.begin(), update_count_t.end(), 0);
+    const std::int32_t update_count_old = new_edges.size();
     MPI_Allreduce(&update_count_old, &update_count, 1, MPI_INT32_T, MPI_SUM,
                   comm);
   }
@@ -316,5 +293,143 @@ plaza::impl::get_simplices(std::span<const std::int64_t> indices,
   }
   else
     throw std::invalid_argument("Topological dimension not supported");
+}
+//-----------------------------------------------------------------------------
+std::tuple<std::vector<std::int64_t>, std::vector<std::int32_t>,
+           std::vector<std::int8_t>>
+plaza::impl::subdivide_cells(
+    std::int32_t c0, std::int32_t c1, const mesh::Topology& topology,
+    std::span<const std::int8_t> marked_edges,
+    const graph::AdjacencyList<std::int64_t>& new_vertex_map,
+    std::span<const std::int64_t> global_indices,
+    std::span<const std::int32_t> long_edge,
+    std::span<const std::int8_t> edge_ratio_ok, Option option)
+{
+  const int tdim = topology.dim();
+  const int num_cell_edges = tdim * 3 - 3;
+  const int num_cell_vertices = tdim + 1;
+  auto c_to_v = topology.connectivity(tdim, 0);
+  assert(c_to_v);
+  auto c_to_e = topology.connectivity(tdim, 1);
+  assert(c_to_e);
+  auto c_to_f = topology.connectivity(tdim, 2);
+  assert(c_to_f);
+
+  const bool compute_parent_cell = option_parent_cell(option);
+  const bool compute_parent_facet = option_parent_facet(option);
+
+  const std::size_t max_children = std::size_t(c1 - c0) << tdim;
+  std::vector<std::int64_t> cell_topology;
+  cell_topology.reserve(max_children * num_cell_vertices);
+  std::vector<std::int32_t> parent_cell;
+  if (compute_parent_cell)
+    parent_cell.reserve(max_children);
+  std::vector<std::int8_t> parent_facet;
+  if (compute_parent_facet)
+    parent_facet.reserve(max_children * num_cell_vertices);
+
+  std::vector<std::int64_t> indices(num_cell_vertices + num_cell_edges);
+
+  // Longest edge of each face in cell-local indexing.
+  std::vector<std::int32_t> longest_edge;
+  for (std::int32_t c = c0; c < c1; ++c)
+  {
+    // Create vector of indices in the order [vertices][edges], 3+3 in
+    // 2D, 4+6 in 3D
+
+    // Copy vertices
+    std::span<const std::int32_t> vertices = c_to_v->links(c);
+    for (std::size_t v = 0; v < vertices.size(); ++v)
+      indices[v] = global_indices[vertices[v]];
+
+    // Get cell-local indices of marked edges
+    std::span<const std::int32_t> edges = c_to_e->links(c);
+    bool no_edge_marked = true;
+    for (std::size_t ei = 0; ei < edges.size(); ++ei)
+    {
+      if (marked_edges[edges[ei]])
+      {
+        no_edge_marked = false;
+        std::span<const std::int64_t> nv = new_vertex_map.links(edges[ei]);
+        assert(nv.size() == 1);
+        indices[num_cell_vertices + ei] = nv[0];
+      }
+      else
+        indices[num_cell_vertices + ei] = -1;
+    }
+
+    if (no_edge_marked)
+    {
+      // Copy over existing cell to new topology
+      for (std::int32_t v : vertices)
+        cell_topology.push_back(global_indices[v]);
+
+      if (compute_parent_cell)
+        parent_cell.push_back(c);
+
+      if (compute_parent_facet)
+      {
+        if (tdim == 3)
+          parent_facet.insert(parent_facet.end(), {0, 1, 2, 3});
+        else
+          parent_facet.insert(parent_facet.end(), {0, 1, 2});
+      }
+    }
+    else
+    {
+      // Need longest edges of each face in cell local indexing. NB in
+      // 2D the face is the cell itself, and there is just one entry.
+      longest_edge.clear();
+      for (std::int32_t f : c_to_f->links(c))
+        longest_edge.push_back(long_edge[f]);
+
+      // Convert to cell local index
+      for (std::int32_t& p : longest_edge)
+      {
+        for (std::size_t ej = 0; ej < edges.size(); ++ej)
+        {
+          if (p == edges[ej])
+          {
+            p = ej;
+            break;
+          }
+        }
+      }
+
+      const bool uniform = (tdim == 2) ? edge_ratio_ok[c] : false;
+      const auto [simplex_set_b, simplex_set_size]
+          = get_simplices(indices, longest_edge, tdim, uniform);
+      std::span<const std::int32_t> simplex_set(simplex_set_b.data(),
+                                                simplex_set_size);
+
+      // Save parent index
+      const std::int32_t ncells = simplex_set.size() / num_cell_vertices;
+      if (compute_parent_cell)
+        parent_cell.insert(parent_cell.end(), ncells, c);
+
+      if (compute_parent_facet)
+      {
+        if (tdim == 3)
+        {
+          auto npf = compute_parent_facets<3>(simplex_set);
+          parent_facet.insert(parent_facet.end(), npf.begin(),
+                              std::next(npf.begin(), simplex_set.size()));
+        }
+        else
+        {
+          auto npf = compute_parent_facets<2>(simplex_set);
+          parent_facet.insert(parent_facet.end(), npf.begin(),
+                              std::next(npf.begin(), simplex_set.size()));
+        }
+      }
+
+      // Convert from cell local index to mesh index and add to cells
+      for (std::int32_t v : simplex_set)
+        cell_topology.push_back(indices[v]);
+    }
+  }
+
+  return {std::move(cell_topology), std::move(parent_cell),
+          std::move(parent_facet)};
 }
 //-----------------------------------------------------------------------------
