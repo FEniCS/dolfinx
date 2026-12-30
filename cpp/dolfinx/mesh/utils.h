@@ -93,13 +93,21 @@ void reorder_list(std::span<T> list, std::span<const std::int32_t> nodemap,
       });
 }
 
-/// @brief Set `x` to `max(x, v)`, when other threads may do the same.
+/// @brief Set `x` to `max(x, v)`.
 ///
 /// The final value does not depend on the order of the calls.
 /// @param[in,out] x Value to update.
 /// @param[in] v Candidate value.
-inline void atomic_max(std::int32_t& x, std::int32_t v)
+/// @param[in] atomic Update atomically (relaxed order), for when other
+/// threads may update `x` at the same time.
+inline void update_max(std::int32_t& x, std::int32_t v, bool atomic)
 {
+  if (!atomic)
+  {
+    x = std::max(x, v);
+    return;
+  }
+
   std::atomic_ref<std::int32_t> a(x);
   std::int32_t current = a.load(std::memory_order_relaxed);
   while (current < v
@@ -223,8 +231,8 @@ compute_vertex_coords_boundary(
       auto x_dofmap = mesh.geometry().dofmaps().at(j);
       common::for_each_range(
           facets_i.size(), num_threads,
-          [facets_i, &f_to_v, &f_to_c, &c_to_v, x_dofmap,
-           &vertex_to_pos](std::size_t i0, std::size_t i1)
+          [facets_i, &f_to_v, &f_to_c, &c_to_v, x_dofmap, &vertex_to_pos,
+           atomic = num_threads > 1](std::size_t i0, std::size_t i1)
           {
             for (std::int32_t f : facets_i.subspan(i0, i1 - i0))
             {
@@ -239,7 +247,7 @@ compute_vertex_coords_boundary(
                 assert(it != cell_vertices.end());
                 const std::size_t local_pos
                     = std::ranges::distance(cell_vertices.begin(), it);
-                atomic_max(vertex_to_pos[v], x_dofmap(c, local_pos));
+                update_max(vertex_to_pos[v], x_dofmap(c, local_pos), atomic);
               }
             }
           });
@@ -696,14 +704,15 @@ compute_vertex_coords(const mesh::Mesh<T>& mesh, int num_threads)
     assert(c_to_v);
     common::for_each_range(
         c_to_v->num_nodes(), num_threads,
-        [x_dofmap, &c_to_v, &vertex_to_node](std::int64_t c0, std::int64_t c1)
+        [x_dofmap, &c_to_v, &vertex_to_node,
+         atomic = num_threads > 1](std::int64_t c0, std::int64_t c1)
         {
           for (std::int64_t c = c0; c < c1; ++c)
           {
             auto x_dofs = md::submdspan(x_dofmap, c, md::full_extent);
             std::span<const std::int32_t> vertices = c_to_v->links(c);
             for (std::size_t i = 0; i < vertices.size(); ++i)
-              atomic_max(vertex_to_node[vertices[i]], x_dofs[i]);
+              update_max(vertex_to_node[vertices[i]], x_dofs[i], atomic);
           }
         });
   }
