@@ -136,7 +136,7 @@ void declare_petsc_discrete_operators(nb::module_& m)
               MatSetOption(A, MAT_IGNORE_ZERO_ENTRIES, PETSC_TRUE),
               "MatSetOption");
           dolfinx::fem::interpolation_matrix<T, U>(
-              V0, V1, dolfinx::la::petsc::Matrix::set_block_fn(A, ADD_VALUES));
+              V0, V1, dolfinx::la::petsc::Matrix::set_fn(A, ADD_VALUES));
         }
         catch (...)
         {

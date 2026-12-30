@@ -11,7 +11,6 @@
 #include "assemble_scalar_impl.h"
 #include "assemble_vector_impl.h"
 #include "pack.h"
-#include "traits.h"
 #include <algorithm>
 #include <array>
 #include <basix/mdspan.h>
@@ -342,7 +341,6 @@ void apply_lifting(
     if (!a[j] or bc_markers1[j].empty())
       continue;
 
-    assert(a[j]->get().function_spaces().at(0));
     auto V1 = a[j]->get().function_spaces()[1];
     assert(V1);
 
@@ -358,21 +356,12 @@ void apply_lifting(
           bc_markers1[j].size(), bc_values1[j].size(), crange));
     }
 
-    const int bs0 = a[j]->get().function_spaces()[0]->dofmaps().front()->bs();
-    const int bs1 = dofmap->bs();
-
     std::span<const T> _x0;
     if (!x0.empty())
       _x0 = x0[j];
 
-    impl::dispatch_bs(bs0, bs1,
-                      [&b, &a, j, &constants, &coeffs, &bc_values1,
-                       &bc_markers1, &_x0, alpha](auto bs0, auto bs1)
-                      {
-                        impl::lift_bc(b, a[j]->get(), bs0, bs1, constants[j],
-                                      coeffs[j], bc_values1[j], bc_markers1[j],
-                                      _x0, alpha);
-                      });
+    impl::lift_bc(b, a[j]->get(), constants[j], coeffs[j], bc_values1[j],
+                  bc_markers1[j], _x0, alpha);
   }
 }
 
@@ -574,7 +563,9 @@ void apply_lifting(
 /// replacing the mat_add function appropriately.
 /// @tparam T scalar type
 /// @tparam U geometry scalar type
-/// @param[in] mat_add The function for adding values into the matrix.
+/// @param[in] mat_add Matrix insertion callback (see la::MatSet). The
+/// row and column data block sizes are those of the test and trial
+/// dofmaps, respectively.
 /// @param[in] a The bilinear form to assemble.
 /// @param[in] constants Constants that appear in `a`.
 /// @param[in] coefficients Coefficients that appear in `a`.
@@ -618,7 +609,7 @@ void assemble_matrix(
 /// dofs the row and column are zeroed. The diagonal  entry is not set.
 template <dolfinx::scalar T, std::floating_point U>
 void assemble_matrix(
-    auto mat_add, const Form<T, U>& a,
+    la::MatSet<T> auto mat_add, const Form<T, U>& a,
     const std::vector<std::reference_wrapper<const DirichletBC<T, U>>>& bcs)
 {
   // Prepare constants and coefficients
@@ -647,7 +638,7 @@ void assemble_matrix(
 /// If `bc[i]` is `true` then rows `i` in `A` will be zeroed. The index
 /// `i` is a local index.
 template <dolfinx::scalar T, std::floating_point U>
-void assemble_matrix(auto mat_add, const Form<T, U>& a,
+void assemble_matrix(la::MatSet<T> auto mat_add, const Form<T, U>& a,
                      std::span<const std::int8_t> dof_marker0,
                      std::span<const std::int8_t> dof_marker1)
 
@@ -697,7 +688,7 @@ void assemble_matrix(auto mat_add, const Form<T, U>& a,
 /// constrained row.
 template <dolfinx::scalar T, std::floating_point U>
 void set_diagonal(
-    auto set_fn, const FunctionSpace<U>& V,
+    la::MatSet<T> auto set_fn, const FunctionSpace<U>& V,
     const std::vector<std::reference_wrapper<const DirichletBC<T, U>>>& bcs,
     T diagonal = T(1))
 {
