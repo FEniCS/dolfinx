@@ -31,6 +31,34 @@ depend on the number of threads.
 
 [#4776](https://github.com/FEniCS/dolfinx/pull/4776).
 
+### Threaded bounding box trees
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+Building a `geometry::BoundingBoxTree` for the entities of a mesh is
+faster, including with one thread. In C++, the constructor accepts an
+optional `num_threads`. The tree does not depend on the number of
+threads.
+
+[#4777](https://github.com/FEniCS/dolfinx/pull/4777).
+
+### Threaded mesh refinement
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+In C++, `refinement::refine` accepts an optional `num_threads`, which is
+also used to create the refined mesh. For interval meshes, only this
+last step is threaded. The results do not depend on the number of
+threads.
+
+**Breaking changes**
+
+- The C++ functions `refinement::plaza::compute_refinement_data` and
+  `refinement::create_new_vertices` have a new required argument,
+  `num_threads`. Pass `1` for the previous behaviour.
+
+[#4778](https://github.com/FEniCS/dolfinx/pull/4778).
+
 ### Faster and more robust GJK distance computations
 
 **Authors**: [Garth N. Wells](https://github.com/garth-wells)
@@ -89,6 +117,30 @@ DOLFINx has stopped building wheels for Intel Macs (`macosx_x86_64`).
 On Intel Macs, follow the [source installation
 instructions](https://github.com/FEniCS/dolfinx#from-source).
 See [#4757](https://github.com/FEniCS/dolfinx/issues/4757).
+
+### Matrix insertion callbacks
+
+C++ matrix insertion callbacks (`la::MatSet`) are called as
+`(rows, bs0, cols, bs1, values)`, with the data block sizes supplied by the
+caller (assemblers, discrete operators and `set_diagonal`). Three-argument
+callbacks are no longer supported. `MatrixCSR::mat_add_values()` and
+`MatrixCSR::mat_set_values()` no longer take block sizes. `MatrixCSR::add` and
+`MatrixCSR::set` take their arguments in the same order as the callbacks.
+`la::petsc::Matrix::set_fn` accepts data of any block size, whatever the block
+size of the matrix, and replaces `set_block_fn` and `set_block_expand_fn`,
+which are removed.
+In Python, `MatrixCSR.add(x, rows, cols, bs)` is now
+`MatrixCSR.add(rows, bs0, cols, bs1, x)`, and likewise for `MatrixCSR.set`.
+Row and column data block sizes may differ, and `x` may be a flat array or
+have shape `(len(rows) * bs0, len(cols) * bs1)`.
+A `fem.assemble_matrix_fn` callback is now called as
+`fn(rows, bs0, cols, bs1, vals)` rather than `fn(rows, cols, vals)` (see
+`fem.MatrixInsertionCallback`), and `vals` has shape
+`(len(rows) * bs0, len(cols) * bs1)`. The shape was
+`(len(rows), len(cols))`, which was wrong for block sizes greater than 1.
+`fem.petsc.assemble_matrix` now assembles a form correctly into a matrix with
+different block sizes; previously the result could be silently wrong.
+See [#4801](https://github.com/FEniCS/dolfinx/issues/4801).
 
 ### PETSc C-function bindings moved to `dolfinx.la.petsc`
 

@@ -376,24 +376,48 @@ parallel_minmax(const R& values, int num_threads)
 /// @param[in] chunks Buffers to join, e.g. one per sub-range of
 /// common::for_each_range. A single buffer is moved into the result;
 /// otherwise each buffer is released once joined.
+/// @param[in] num_threads Maximum number of threads to use. Must be
+/// >= 1.
 /// @return The buffers, joined end to end.
 template <typename T>
-std::vector<T> concatenate(std::vector<std::vector<T>>&& chunks)
+  requires(!std::same_as<T, bool>)
+std::vector<T> concatenate(std::vector<std::vector<T>>&& chunks,
+                           int num_threads)
 {
   if (chunks.size() == 1)
     return std::move(chunks.front());
 
-  std::size_t size = 0;
-  for (const std::vector<T>& c : chunks)
-    size += c.size();
+  std::vector<std::size_t> offsets(chunks.size() + 1, 0);
+  for (std::size_t i = 0; i < chunks.size(); ++i)
+    offsets[i + 1] = offsets[i] + chunks[i].size();
 
   std::vector<T> joined;
-  joined.reserve(size);
-  for (std::vector<T>& c : chunks)
+  num_threads = num_sub_ranges(offsets.back(), num_threads);
+  if (num_threads == 1)
   {
-    joined.insert(joined.end(), c.begin(), c.end());
-    c = std::vector<T>();
+    // Append, to avoid initialising the entries before the copy
+    joined.reserve(offsets.back());
+    for (std::vector<T>& c : chunks)
+    {
+      joined.insert(joined.end(), c.begin(), c.end());
+      c = std::vector<T>();
+    }
+    return joined;
   }
+
+  // The minimum range size is 1, as each item is a whole buffer
+  joined.resize(offsets.back());
+  for_each_range(
+      chunks.size(), num_threads,
+      [&chunks, &offsets, &joined](std::size_t i0, std::size_t i1)
+      {
+        for (std::size_t i = i0; i < i1; ++i)
+        {
+          std::ranges::copy(chunks[i], std::next(joined.begin(), offsets[i]));
+          chunks[i] = std::vector<T>();
+        }
+      },
+      1);
   return joined;
 }
 
@@ -422,7 +446,7 @@ std::vector<T> collect(std::int64_t n, int num_threads, const F& f)
                    f(i0, i1, values);
                    values_t[t] = std::move(values);
                  });
-  return concatenate(std::move(values_t));
+  return concatenate(std::move(values_t), num_threads);
 }
 
 /// @brief View buffers as one contiguous array, copying only if there
