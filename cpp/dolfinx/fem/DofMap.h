@@ -132,9 +132,13 @@ public:
   /// @brief Return the block size for the dofmap
   int bs() const noexcept;
 
-  /// @brief Extract subdofmap component
-  /// @param[in] component The component indices
-  /// @return The dofmap for the component
+  /// @brief Extract a (nested) sub-dofmap.
+  /// @param[in] component Sub-dofmap index at each level, see
+  /// ElementDofLayout::sub_layout. Must not be empty.
+  /// @return View into this dofmap for the component. It has block size
+  /// 1, i.e. its dofs are unrolled, and it shares the index map of this
+  /// dofmap.
+  /// @throws std::out_of_range If a sub-dofmap does not exist.
   DofMap extract_sub_dofmap(std::span<const int> component) const;
 
   /// @brief Create a "collapsed" dofmap (collapses a sub-dofmap)
