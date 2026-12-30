@@ -341,7 +341,6 @@ void apply_lifting(
     if (!a[j] or bc_markers1[j].empty())
       continue;
 
-    assert(a[j]->get().function_spaces().at(0));
     auto V1 = a[j]->get().function_spaces()[1];
     assert(V1);
 

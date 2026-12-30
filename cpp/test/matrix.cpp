@@ -764,7 +764,7 @@ TEST_CASE("Insert mismatched CSR data blocks", "[la_matrix]")
   CHECK(std::ranges::equal(A.values(), callback_expected));
 
 #ifndef NDEBUG
-  // Direct insertion checks block sizes in Debug builds only
+  // Block sizes are checked in Debug builds only
   CHECK_THROWS_AS(A.add(rows, 0, col1, 2, increments), std::invalid_argument);
   CHECK_THROWS_AS(A.set(rows, 1, col1, 0, crossing), std::invalid_argument);
 #endif

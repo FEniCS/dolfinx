@@ -809,7 +809,7 @@ void interpolation_matrix(const FunctionSpace<U>& V0,
     common::impl::dispatch_bs_mixed(
         row_bs, col_bs,
         [&mat_add, rows = dofmap1->cell_dofs(c), cols = dofmap0->cell_dofs(c),
-         &Ab](auto bs0, auto bs1) { mat_add(rows, bs0, cols, bs1, Ab); });
+         &Ab](auto rbs, auto cbs) { mat_add(rows, rbs, cols, cbs, Ab); });
   }
 }
 

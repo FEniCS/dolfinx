@@ -24,7 +24,7 @@ class TestPETScMatrixBlockSize:
         """Test assembly of a blocked form into a block size 1 matrix."""
         from petsc4py import PETSc
 
-        from dolfinx.fem.petsc import assemble_matrix
+        from dolfinx.fem.petsc import assemble_matrix, create_matrix
 
         mesh = create_unit_square(MPI.COMM_WORLD, 5, 4)
         V0 = functionspace(mesh, ("Lagrange", 1, (bs0,)))
@@ -33,19 +33,8 @@ class TestPETScMatrixBlockSize:
         c = ufl.as_matrix([[i + 2 * j + 1 for j in range(bs1)] for i in range(bs0)])
         a = form(ufl.inner(c * u, v) * ufl.dx, dtype=PETSc.ScalarType)
 
-        # Matrix with block size 1 and scalar local-to-global maps
-        sizes, lgmaps = [], []
-        for V in (V0, V1):
-            imap, bs = V.dofmap.index_map, V.dofmap.index_map_bs
-            blocks = imap.local_to_global(
-                np.arange(imap.size_local + imap.num_ghosts, dtype=np.int32)
-            )
-            dofs = (bs * blocks[:, None] + np.arange(bs)).flatten().astype(PETSc.IntType)
-            sizes.append((bs * imap.size_local, bs * imap.size_global))
-            lgmaps.append(PETSc.LGMap().create(dofs, comm=mesh.comm))
-        A = PETSc.Mat().createAIJ(sizes, comm=mesh.comm)
-        A.setUp()
-        A.setLGMap(*lgmaps)
+        # A 1x1 block form gives a matrix with block size 1
+        A = create_matrix([[a]])
         assert A.getBlockSizes() == (1, 1)
         assemble_matrix(A, a)
         A.assemble()
@@ -61,5 +50,3 @@ class TestPETScMatrixBlockSize:
 
         A.destroy()
         B.destroy()
-        for lgmap in lgmaps:
-            lgmap.destroy()
