@@ -139,42 +139,43 @@ reorder_owned(const std::vector<dofmap_t>& dofmaps, std::int32_t owned_size,
   node_to_cells.reserve(dofmaps.size());
   for (const dofmap_t& dofmap : dofmaps)
   {
-    // Call f(node, cell) for each owned node of cells [c0, c1)
-    auto for_each_node = [&dofmap, &original_to_contiguous, owned_size](
-                             std::int64_t c0, std::int64_t c1, const auto& f)
-    {
-      for (std::int64_t c = c0; c < c1; ++c)
-      {
-        for (std::int32_t i = 0; i < dofmap.width; ++i)
-        {
-          const std::int32_t node
-              = original_to_contiguous[dofmap.array[c * dofmap.width + i]];
-          if (node < owned_size)
-            f(node, c);
-        }
-      }
-    };
+    std::span<const std::int32_t> dofs(dofmap.array);
 
-    std::vector<std::int32_t> cells(dofmap.array.size());
-    const std::vector<std::int32_t> num_cells = common::counting_scatter(
-        dofmap.array.size() / dofmap.width, owned_size, num_threads,
-        [&for_each_node](std::int64_t c0, std::int64_t c1,
-                         std::span<std::int32_t> count)
+    // Atomic updates are needed only if the loops over dofs are split
+    const bool atomic = common::num_sub_ranges(dofs.size(), num_threads) > 1;
+
+    std::vector<std::int32_t> offsets(owned_size + 1, 0);
+    common::for_each_range(dofs.size(), num_threads,
+                           [dofs, &original_to_contiguous, &offsets, owned_size,
+                            atomic](std::int64_t i0, std::int64_t i1)
+                           {
+                             for (std::int64_t i = i0; i < i1; ++i)
+                             {
+                               const std::int32_t node
+                                   = original_to_contiguous[dofs[i]];
+                               if (node < owned_size)
+                                 common::fetch_add(offsets[node], 1, atomic);
+                             }
+                           });
+    std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
+
+    // The cells of each node are filled from the end, which turns the end
+    // offsets into start offsets. With more than one thread, the order
+    // of the cells is arbitrary.
+    std::vector<std::int32_t> cells(offsets.back());
+    common::for_each_range(
+        dofs.size(), num_threads,
+        [dofs, &original_to_contiguous, &offsets, &cells, owned_size, atomic,
+         width = dofmap.width](std::int64_t i0, std::int64_t i1)
         {
-          for_each_node(c0, c1, [count](std::int32_t node, std::int32_t)
-                        { ++count[node]; });
-        },
-        [&for_each_node, &cells](std::int64_t c0, std::int64_t c1,
-                                 std::span<std::int32_t> pos)
-        {
-          for_each_node(c0, c1, [pos, &cells](std::int32_t node, std::int32_t c)
-                        { cells[pos[node]++] = c; });
+          for (std::int64_t i = i1 - 1; i >= i0; --i)
+          {
+            const std::int32_t node = original_to_contiguous[dofs[i]];
+            if (node < owned_size)
+              cells[common::fetch_add(offsets[node], -1, atomic) - 1]
+                  = i / width;
+          }
         });
-
-    std::vector<std::int32_t> offsets(num_cells.size() + 1, 0);
-    std::partial_sum(num_cells.begin(), num_cells.end(),
-                     std::next(offsets.begin()));
-    cells.resize(offsets.back());
     node_to_cells.emplace_back(std::move(cells), std::move(offsets));
   }
 
@@ -217,6 +218,9 @@ reorder_owned(const std::vector<dofmap_t>& dofmaps, std::int32_t owned_size,
         }
       });
   std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
+
+  // Free memory before reordering
+  node_to_cells.clear();
 
   // Re-order graph and return re-odering
   assert(reorder_fn);

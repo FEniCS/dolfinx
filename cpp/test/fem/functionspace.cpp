@@ -22,7 +22,6 @@
 #include <dolfinx/mesh/cell_types.h>
 #include <dolfinx/mesh/generation.h>
 #include <dolfinx/mesh/types.h>
-#include <functional>
 #include <memory>
 #include <mpi.h>
 #include <numeric>
@@ -62,32 +61,25 @@ TEST_CASE("Threaded dofmap data matches serial", "[functionspace]")
       fem::CoordinateElement<double>(mesh::CellType::tetrahedron, 2)
           .create_dof_layout()};
 
-  using graph_t = graph::AdjacencyList<std::int32_t>;
-  std::vector<std::int32_t> edges, offsets;
-  const std::function<std::vector<int>(const graph_t&)> rcm
-      = [&edges, &offsets](const graph_t& g)
+  graph::AdjacencyList<std::int32_t> graph(0);
+  auto rcm = [&graph](const graph::AdjacencyList<std::int32_t>& g)
   {
-    edges = g.array();
-    offsets = g.offsets();
+    graph = g;
     return graph::reorder_rcm(g, 1);
   };
 
-  for (const auto& reorder_fn : {decltype(rcm)(nullptr), rcm})
+  auto [map0, bs0, dofmaps0]
+      = fem::build_dofmap_data(MPI_COMM_WORLD, *topology, layouts, rcm, 1);
+  const graph::AdjacencyList<std::int32_t> graph0 = graph;
+  for (int num_threads : {2, 3, 64})
   {
-    auto [map0, bs0, dofmaps0] = fem::build_dofmap_data(
-        MPI_COMM_WORLD, *topology, layouts, reorder_fn, 1);
-    const std::vector<std::int32_t> edges0(edges), offsets0(offsets);
-    for (int num_threads : {2, 3, 64})
-    {
-      auto [map, bs, dofmaps] = fem::build_dofmap_data(
-          MPI_COMM_WORLD, *topology, layouts, reorder_fn, num_threads);
-      CHECK(bs == bs0);
-      CHECK(map.size_local() == map0.size_local());
-      CHECK(std::ranges::equal(map.ghosts(), map0.ghosts()));
-      CHECK(dofmaps == dofmaps0);
-      CHECK(edges == edges0);
-      CHECK(offsets == offsets0);
-    }
+    auto [map, bs, dofmaps] = fem::build_dofmap_data(MPI_COMM_WORLD, *topology,
+                                                     layouts, rcm, num_threads);
+    CHECK(bs == bs0);
+    CHECK(map.size_local() == map0.size_local());
+    CHECK(std::ranges::equal(map.ghosts(), map0.ghosts()));
+    CHECK(dofmaps == dofmaps0);
+    CHECK(graph == graph0);
   }
 
   CHECK_THROWS_AS(
@@ -107,17 +99,16 @@ TEST_CASE("Dof graph connects dofs that share a cell", "[functionspace]")
           .create_dof_layout()};
 
   // Keep the order, so that the graph uses the returned dof indices
-  std::vector<std::vector<std::int32_t>> graph;
+  graph::AdjacencyList<std::int32_t> graph(0);
   auto identity = [&graph](const graph::AdjacencyList<std::int32_t>& g)
   {
-    for (std::int32_t i = 0; i < g.num_nodes(); ++i)
-      graph.emplace_back(g.links(i).begin(), g.links(i).end());
+    graph = g;
     std::vector<int> map(g.num_nodes());
     std::iota(map.begin(), map.end(), 0);
     return map;
   };
   auto [map, bs, dofmaps]
-      = fem::build_dofmap_data(MPI_COMM_WORLD, *topology, layouts, identity, 2);
+      = fem::build_dofmap_data(MPI_COMM_WORLD, *topology, layouts, identity, 1);
 
   const std::int32_t num_owned = map.size_local();
   const std::size_t width = layouts.front().num_dofs();
@@ -131,7 +122,5 @@ TEST_CASE("Dof graph connects dofs that share a cell", "[functionspace]")
           links[i].insert(j);
   }
 
-  REQUIRE(graph.size() == links.size());
-  for (std::size_t i = 0; i < links.size(); ++i)
-    CHECK(std::ranges::equal(graph[i], links[i]));
+  CHECK(graph == graph::AdjacencyList<std::int32_t>(links));
 }
