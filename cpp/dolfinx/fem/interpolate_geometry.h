@@ -48,6 +48,7 @@ namespace dolfinx::fem
 /// @param[in] new_cmap Coordinate element for the new geometry.
 /// @param[in] reorder_fn Optional graph reordering function applied to
 /// the new geometry dofmap.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
 /// @return A new mesh sharing the topology of `mesh` and with a
 /// geometry described by `new_cmap`.
 /// @note A discontinuous geometry has no coordinate
@@ -58,7 +59,8 @@ template <std::floating_point T>
 mesh::Mesh<T> interpolate_geometry(
     std::shared_ptr<mesh::Mesh<T>> mesh, const CoordinateElement<T>& new_cmap,
     const std::function<std::vector<int>(
-        const graph::AdjacencyList<std::int32_t>&)>& reorder_fn = nullptr)
+        const graph::AdjacencyList<std::int32_t>&)>& reorder_fn = nullptr,
+    int num_threads = 1)
 {
   assert(mesh);
   const CoordinateElement<T>& old_cmap = mesh->geometry().cmaps().front();
@@ -82,7 +84,8 @@ mesh::Mesh<T> interpolate_geometry(
       b_element, static_cast<std::size_t>(gdim),
       std::vector<std::size_t>{static_cast<std::size_t>(gdim)});
 
-  FunctionSpace<T> V = create_functionspace(mesh, element, reorder_fn);
+  FunctionSpace<T> V
+      = create_functionspace(mesh, element, reorder_fn, num_threads);
 
   // Tabulate physical coordinates of the new geometry dofs.
   std::vector<T> x_new = V.tabulate_dof_coordinates(false);

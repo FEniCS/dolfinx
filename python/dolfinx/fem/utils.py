@@ -271,7 +271,9 @@ def compute_integration_domains(
     return _compute_integration_domains(integral_type, topology._cpp_object, entities)
 
 
-def interpolate_geometry(msh: dolfinx.mesh.Mesh, cmap: CoordinateElement) -> dolfinx.mesh.Mesh:
+def interpolate_geometry(
+    msh: dolfinx.mesh.Mesh, cmap: CoordinateElement, num_threads: int = 1
+) -> dolfinx.mesh.Mesh:
     """From a mesh create a mesh with geometry interpolated into cmap.
 
     Useful for creating a higher-order mesh from a lower-order one for
@@ -294,6 +296,7 @@ def interpolate_geometry(msh: dolfinx.mesh.Mesh, cmap: CoordinateElement) -> dol
     Args:
         msh: Input mesh.
         cmap: Coordinate element for the new geometry.
+        num_threads: Number of threads to use. Must be >= 1.
 
     Returns:
         A new mesh with geometry in ``cmap``.
@@ -306,12 +309,12 @@ def interpolate_geometry(msh: dolfinx.mesh.Mesh, cmap: CoordinateElement) -> dol
             _cpp.mesh.Mesh_float32() as cpp_msh,
             _cpp.fem.CoordinateElement_float32() as cpp_cmap,
         ):
-            new_msh = _cpp.fem.interpolate_geometry(cpp_msh, cpp_cmap)
+            new_msh = _cpp.fem.interpolate_geometry(cpp_msh, cpp_cmap, num_threads)
         case (
             _cpp.mesh.Mesh_float64() as cpp_msh,
             _cpp.fem.CoordinateElement_float64() as cpp_cmap,
         ):
-            new_msh = _cpp.fem.interpolate_geometry(cpp_msh, cpp_cmap)
+            new_msh = _cpp.fem.interpolate_geometry(cpp_msh, cpp_cmap, num_threads)
         case _:
             raise TypeError("interpolate_geometry requires msh and cmap to have the same dtype.")
     new_cmap = new_msh.geometry.cmaps[0]

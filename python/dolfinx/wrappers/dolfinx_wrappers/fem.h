@@ -1409,9 +1409,12 @@ void declare_real_functions(nb::module_& m)
   m.def(
       "interpolate_geometry",
       [](std::shared_ptr<dolfinx::mesh::Mesh<T>> mesh,
-         const dolfinx::fem::CoordinateElement<T>& new_cmap)
-      { return dolfinx::fem::interpolate_geometry(mesh, new_cmap); },
-      nb::arg("mesh"), nb::arg("new_cmap"));
+         const dolfinx::fem::CoordinateElement<T>& new_cmap, int num_threads)
+      {
+        return dolfinx::fem::interpolate_geometry(mesh, new_cmap, nullptr,
+                                                  num_threads);
+      },
+      nb::arg("mesh"), nb::arg("new_cmap"), nb::arg("num_threads"));
 
   m.def(
       "create_interpolation_data",
