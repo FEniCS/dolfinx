@@ -21,18 +21,8 @@ consteval std::string_view ufcx_signature() { return UFCX_SIGNATURE; }
 /// not known)
 consteval std::string_view git_commit_hash() { return DOLFINX_GIT_COMMIT_HASH; }
 
-/// Return true if assertions are enabled in the calling translation unit.
-consteval bool has_debug()
-{
-#ifndef NDEBUG
-  return true;
-#else
-  return false;
-#endif
-}
-
 /// Return true if assertions are enabled in the linked DOLFINx library.
-bool has_debug_library();
+bool has_debug();
 
 /// Return true if DOLFINx is compiled with PETSc
 consteval bool has_petsc()

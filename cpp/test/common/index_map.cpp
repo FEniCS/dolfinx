@@ -420,7 +420,7 @@ void test_index_map_preconditions()
   CHECK(submap_to_map == valid_indices);
   CHECK_FALSE(owners_changed);
 
-  if (!dolfinx::has_debug_library())
+  if (!dolfinx::has_debug())
     return;
 
   const int mpi_size = dolfinx::MPI::size(MPI_COMM_WORLD);
@@ -505,7 +505,7 @@ void test_local_global_index_conversion()
   const std::vector<std::int32_t> local_two = {0, 1};
   CHECK_THROWS_AS(map.local_to_global(local_two, global),
                   std::invalid_argument);
-  if (dolfinx::has_debug_library())
+  if (dolfinx::has_debug())
   {
     const std::vector<std::int32_t> local_negative = {-1};
     const std::vector<std::int32_t> local_out_of_range = {2};

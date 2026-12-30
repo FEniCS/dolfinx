@@ -6,7 +6,7 @@
 
 #include "defines.h"
 
-bool dolfinx::has_debug_library()
+bool dolfinx::has_debug()
 {
 #ifndef NDEBUG
   return true;
