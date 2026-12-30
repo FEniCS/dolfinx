@@ -430,7 +430,11 @@ class MatrixCSR(Generic[Scalar]):
         self.data[:] = x
 
     def scatter_reverse(self) -> None:
-        """Scatter and accumulate ghost values."""
+        """Accumulate ghost-row values on their owners.
+
+        Ghost-row values are always added to the owned entries, and the
+        ghost rows are then set to zero.
+        """
         self._cpp_object.scatter_reverse()
 
     def eliminate_zeros(self, tol: float = 0) -> None:
