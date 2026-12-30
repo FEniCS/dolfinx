@@ -113,7 +113,7 @@ void declare_function_space(nb::module_& m, std::string type)
               auto&& [collapsed_fs, dofs] = self.collapse(num_threads);
               std::vector<nanobind::ndarray<std::int32_t, nanobind::numpy>>
                   collapsed_map;
-              for (auto d : dofs)
+              for (auto& d : dofs)
               {
                 collapsed_map.push_back(
                     dolfinx_wrappers::as_nbarray(std::move(d), {d.size()}));

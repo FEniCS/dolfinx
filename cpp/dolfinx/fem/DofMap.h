@@ -142,7 +142,7 @@ public:
   /// @param[in] topology Mesh topology that the dofmap is defined on
   /// @param[in] reorder_fn Graph re-ordering function to apply to the
   /// dof data
-  /// @param[in] num_threads Number of threads. Must be >= 1.
+  /// @param[in] num_threads Number of threads to use. Must be >= 1.
   /// @return The collapsed dofmap
   std::pair<DofMap, std::vector<std::int32_t>>
   collapse(MPI_Comm comm, const mesh::Topology& topology,

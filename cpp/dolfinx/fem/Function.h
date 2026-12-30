@@ -117,7 +117,7 @@ public:
 
   /// @brief Collapse a subfunction (view into a Function) to a
   /// stand-alone Function.
-  /// @param[in] num_threads Number of threads. Must be >= 1.
+  /// @param[in] num_threads Number of threads to use. Must be >= 1.
   /// @return New collapsed Function.
   Function collapse(int num_threads = 1) const
   {

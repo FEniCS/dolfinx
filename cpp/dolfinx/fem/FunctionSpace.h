@@ -187,7 +187,7 @@ public:
 
   /// Collapse a subspace and return a new function space and a map from
   /// new to old dofs
-  /// @param[in] num_threads Number of threads. Must be >= 1.
+  /// @param[in] num_threads Number of threads to use. Must be >= 1.
   /// @return The new function space and a map from new to old dofs
   std::pair<FunctionSpace, std::vector<std::vector<std::int32_t>>>
   collapse(int num_threads = 1) const
