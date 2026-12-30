@@ -106,29 +106,21 @@ def assemble_vector_ufc(b, kernel, mesh, dofmap, num_cells, dtype):
             b[dofmap[cell, j]] += b_local[j]
 
 
+skip_cffi_complex = pytest.mark.skipif(
+    cffi.__version_info__ >= (1, 17),
+    reason="Numba cannot type CFFI complex arguments, see map_type in "
+    "numba/core/typing/cffi_utils.py. From cffi 1.17 the complex ctypes "
+    "are named _cffi_{float,double}_complex_t.",
+)
+
+
 @pytest.mark.parametrize(
     "dtype",
     [
         np.float32,
         np.float64,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.skipif(
-                cffi.__version_info__ >= (1, 17),
-                reason="Numba cannot type CFFI complex arguments, see map_type in "
-                "numba/core/typing/cffi_utils.py. From cffi 1.17 the complex ctypes "
-                "are named _cffi_{float,double}_complex_t.",
-            ),
-        ),
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.skipif(
-                cffi.__version_info__ >= (1, 17),
-                reason="Numba cannot type CFFI complex arguments, see map_type in "
-                "numba/core/typing/cffi_utils.py. From cffi 1.17 the complex ctypes "
-                "are named _cffi_{float,double}_complex_t.",
-            ),
-        ),
+        pytest.param(np.complex64, marks=skip_cffi_complex),
+        pytest.param(np.complex128, marks=skip_cffi_complex),
     ],
 )
 def test_custom_mesh_loop_rank1(dtype) -> None:

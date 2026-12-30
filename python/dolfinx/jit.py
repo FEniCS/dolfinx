@@ -42,12 +42,12 @@ DOLFINX_DEFAULT_JIT_OPTIONS: dict[str, tuple[_JITOptionValue, str]] = {
 if sys.platform.startswith("win32"):
     DOLFINX_DEFAULT_JIT_OPTIONS["cffi_extra_compile_args"] = (
         ["-O2"],
-        "Extra C compiler arguments to pass to CFFI",
+        "Extra compiler arguments to pass to CFFI",
     )
 else:
     DOLFINX_DEFAULT_JIT_OPTIONS["cffi_extra_compile_args"] = (
         ["-O2", "-g0"],
-        "Extra C compiler arguments to pass to CFFI",
+        "Extra compiler arguments to pass to CFFI",
     )
 
 
@@ -214,13 +214,12 @@ def ffcx_jit(
     -  ``$XDG_CONFIG_HOME/ffcx/ffcx_options.json`` (user options),
     -  ``FFCX_DEFAULT_OPTIONS`` in ``ffcx.options``.
 
-    On Windows, complex kernels are always generated and compiled as C++,
-    because the Microsoft compiler does not support the C99 complex types.
-    Elsewhere, kernels are C unless the FFCx option ``language`` is
-    ``"C++"``.
-
     ``$XDG_CONFIG_HOME`` is ``~/.config/`` if the environment variable is
     not set.
+
+    On Windows, the FFCx option ``language`` is changed from ``"C"`` to
+    ``"C++"`` for complex scalar types, because the Microsoft compiler
+    does not support the C99 complex types.
 
     For example, ``dolfinx_jit_options.json`` could contain:
 
@@ -237,8 +236,7 @@ def ffcx_jit(
     p_ffcx = ffcx.get_options(form_compiler_options)
     p_jit = get_options(jit_options)
 
-    # MSVC does not support the C99 complex types, so complex kernels
-    # must be C++
+    # MSVC does not support the C99 complex types
     if (
         sys.platform.startswith("win32")
         and p_ffcx["language"] == "C"

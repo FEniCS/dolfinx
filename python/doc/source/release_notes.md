@@ -148,15 +148,16 @@ the number of threads.
 
 Forms and expressions with complex scalar types are supported on
 Windows. The Microsoft compiler does not support the C99 complex types,
-so on Windows DOLFINx generates and compiles complex kernels as C++. On
-all platforms, C++ kernels can be selected for any scalar type with
+so on Windows the Python interface generates and compiles complex
+kernels as C++. Pass `--language C++` when running `ffcx` directly to
+generate complex kernels for this compiler. On all platforms, C++
+kernels can be selected for any scalar type with
 `form_compiler_options={"language": "C++"}`.
 
 **Breaking changes**
 
 - `has_complex_ufcx_kernels` (C++ and Python) and the C++ macro
-  `DOLFINX_NO_STDC_COMPLEX_KERNELS` have been removed. Complex kernels
-  are supported with all compilers.
+  `DOLFINX_NO_STDC_COMPLEX_KERNELS` have been removed.
 
 [#4822](https://github.com/FEniCS/dolfinx/pull/4822).
 
