@@ -353,7 +353,7 @@ parallel_minmax(const R& values, int num_threads)
 template <typename T>
   requires(!std::same_as<T, bool>)
 std::vector<T> concatenate(std::vector<std::vector<T>>&& chunks,
-                           int num_threads = 1)
+                           int num_threads)
 {
   if (chunks.size() == 1)
     return std::move(chunks.front());

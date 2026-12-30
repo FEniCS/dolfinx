@@ -152,8 +152,7 @@ std::tuple<graph::AdjacencyList<std::int64_t>, std::vector<T>,
 create_new_vertices(MPI_Comm comm,
                     const graph::AdjacencyList<int>& shared_edges,
                     const mesh::Mesh<T>& mesh,
-                    std::span<const std::int8_t> marked_edges,
-                    int num_threads = 1)
+                    std::span<const std::int8_t> marked_edges, int num_threads)
 {
   // Take marked_edges and use to create new vertices
   std::shared_ptr<const common::IndexMap> edge_index_map

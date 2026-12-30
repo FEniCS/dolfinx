@@ -433,7 +433,7 @@ std::tuple<graph::AdjacencyList<std::int64_t>, std::vector<T>,
            std::optional<std::vector<std::int8_t>>>
 compute_refinement_data(const mesh::Mesh<T>& mesh,
                         std::optional<std::span<const std::int32_t>> edges,
-                        Option option, int num_threads = 1)
+                        Option option, int num_threads)
 {
   if (num_threads < 1)
     throw std::invalid_argument("num_threads must be >= 1.");
