@@ -93,6 +93,21 @@ void reorder_list(std::span<T> list, std::span<const std::int32_t> nodemap,
       });
 }
 
+/// @brief Set `x` to `max(x, v)`, when other threads may do the same.
+///
+/// The final value does not depend on the order of the calls.
+/// @param[in,out] x Value to update.
+/// @param[in] v Candidate value.
+inline void atomic_max(std::int32_t& x, std::int32_t v)
+{
+  std::atomic_ref<std::int32_t> a(x);
+  std::int32_t current = a.load(std::memory_order_relaxed);
+  while (current < v
+         and !a.compare_exchange_weak(current, v, std::memory_order_relaxed))
+  {
+  }
+}
+
 /// @brief Collect the links of a list of nodes.
 /// @param[in] graph Graph to read the links from.
 /// @param[in] nodes Nodes of `graph` to collect the links of.
@@ -180,9 +195,9 @@ compute_vertex_coords_boundary(
 
   // Geometry node of each boundary vertex, temporarily held in
   // `vertex_to_pos`. It is read from a cell of a boundary facet that
-  // holds the vertex, and concurrent stores may race on which node is
-  // kept. The cells agree on the vertex coordinates, unless the geometry
-  // is discontinuous.
+  // holds the vertex. The cells share the node, unless the geometry is
+  // discontinuous. Keep the highest node, so the result does not depend
+  // on the number of threads.
   const std::int32_t num_vertices = topology->index_map(0)->size_local()
                                     + topology->index_map(0)->num_ghosts();
   std::vector<std::int32_t> vertex_to_pos(num_vertices, -1);
@@ -224,8 +239,7 @@ compute_vertex_coords_boundary(
                 assert(it != cell_vertices.end());
                 const std::size_t local_pos
                     = std::ranges::distance(cell_vertices.begin(), it);
-                std::atomic_ref<std::int32_t>(vertex_to_pos[v])
-                    .store(x_dofmap(c, local_pos), std::memory_order_relaxed);
+                atomic_max(vertex_to_pos[v], x_dofmap(c, local_pos));
               }
             }
           });
@@ -668,9 +682,9 @@ compute_vertex_coords(const mesh::Mesh<T>& mesh, int num_threads)
   assert(topology);
   const int tdim = topology->dim();
 
-  // Get all vertex 'node' indices. Cells sharing a vertex store the
-  // same node, so concurrent stores agree, unless the geometry is
-  // discontinuous.
+  // Get all vertex 'node' indices. Cells sharing a vertex share its
+  // node, unless the geometry is discontinuous. Keep the highest node, so
+  // the result does not depend on the number of threads.
   const std::int32_t num_vertices = topology->index_map(0)->size_local()
                                     + topology->index_map(0)->num_ghosts();
   std::vector<std::int32_t> vertex_to_node(num_vertices);
@@ -689,10 +703,7 @@ compute_vertex_coords(const mesh::Mesh<T>& mesh, int num_threads)
             auto x_dofs = md::submdspan(x_dofmap, c, md::full_extent);
             std::span<const std::int32_t> vertices = c_to_v->links(c);
             for (std::size_t i = 0; i < vertices.size(); ++i)
-            {
-              std::atomic_ref<std::int32_t>(vertex_to_node[vertices[i]])
-                  .store(x_dofs[i], std::memory_order_relaxed);
-            }
+              atomic_max(vertex_to_node[vertices[i]], x_dofs[i]);
           }
         });
   }

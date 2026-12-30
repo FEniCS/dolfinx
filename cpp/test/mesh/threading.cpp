@@ -19,6 +19,7 @@
 #include "cube.h"
 #include <algorithm>
 #include <array>
+#include <basix/finite-element.h>
 #include <basix/mdspan.h>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -28,6 +29,7 @@
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/fem/CoordinateElement.h>
+#include <dolfinx/fem/interpolate_geometry.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <dolfinx/graph/ordering.h>
 #include <dolfinx/graph/partition.h>
@@ -374,6 +376,42 @@ TEST_CASE("Threaded geometry utilities match serial", "[mesh][threading]")
                     std::invalid_argument);
     CHECK_THROWS_AS(mesh::exterior_facet_indices(*mesh.topology(), 0, 0),
                     std::invalid_argument);
+  }
+}
+
+TEST_CASE("Threaded vertex coordinates match serial on a discontinuous "
+          "geometry",
+          "[mesh][threading]")
+{
+  // Each cell has its own nodes, moved by a cell-dependent amount, so the
+  // coordinates of a vertex depend on the cell they are read from
+  auto mesh0 = std::make_shared<mesh::Mesh<double>>(
+      mesh::create_box<double>(MPI_COMM_WORLD, {{{0, 0, 0}, {1, 1, 1}}},
+                               {64, 64, 2}, mesh::CellType::tetrahedron, {}));
+  const fem::CoordinateElement<double> cmap(
+      mesh::CellType::tetrahedron, 1, basix::element::lagrange_variant::unset,
+      true);
+  mesh::Mesh<double> mesh = fem::interpolate_geometry<double>(mesh0, cmap);
+  std::span<double> x = mesh.geometry().x();
+  auto x_dofmap = mesh.geometry().dofmaps().front();
+  for (std::size_t c = 0; c < x_dofmap.extent(0); ++c)
+    for (std::size_t i = 0; i < x_dofmap.extent(1); ++i)
+      x[3 * x_dofmap(c, i)] += 1e-3 * (c % 7);
+
+  const int tdim = mesh.topology()->dim();
+  mesh.topology_mutable()->create_connectivity(tdim - 1, tdim);
+  const std::vector<std::int32_t> facets
+      = mesh::exterior_facet_indices(*mesh.topology(), 0);
+  const auto coords_ref = mesh::impl::compute_vertex_coords(mesh, 1);
+  const auto boundary_ref = mesh::impl::compute_vertex_coords_boundary(
+      mesh, tdim - 1, 0, {facets}, 1);
+  for (int num_threads : {2, 7})
+  {
+    INFO("num_threads = " << num_threads);
+    CHECK(mesh::impl::compute_vertex_coords(mesh, num_threads) == coords_ref);
+    CHECK(mesh::impl::compute_vertex_coords_boundary(mesh, tdim - 1, 0,
+                                                     {facets}, num_threads)
+          == boundary_ref);
   }
 }
 
