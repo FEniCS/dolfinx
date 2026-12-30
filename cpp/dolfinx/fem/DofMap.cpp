@@ -55,7 +55,8 @@ fem::DofMap build_blocked_dofmap(
 {
   auto [index_map, bs, dofmaps]
       = build_dofmap_data(comm, topology, {layout}, reorder_fn, num_threads);
-  return DofMap(layout,
+  // Collapsed dofmap is not a view, so discard the parent data
+  return DofMap(layout.copy(),
                 std::make_shared<common::IndexMap>(std::move(index_map)), bs,
                 std::move(dofmaps.front()), bs);
 }
