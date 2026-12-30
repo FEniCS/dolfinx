@@ -564,14 +564,14 @@ T axpy_dot(T alpha, std::span<const T> x, std::span<T> y, std::span<const T> z,
            std::size_t n)
 {
   auto step
-      = [alpha, x, y](std::size_t k, [[maybe_unused]] std::span<const T> z) -> T
+      = [alpha, x, y](std::size_t k, [[maybe_unused]] std::span<const T> w) -> T
   {
     const T yk = sub_mul(y[k], alpha, x[k]);
     y[k] = yk;
     if constexpr (Norm)
       return conj_mul(yk, yk);
     else
-      return conj_mul(z[k], yk);
+      return conj_mul(w[k], yk);
   };
 
   // Independent partial sums, so that the reduction vectorises without
