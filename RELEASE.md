@@ -58,11 +58,10 @@ rather than a new minor version. Additions are fine. For a patch release of
 fixes cherry-picked onto `release`, compare `release` with the previous tag in
 the series.
 
-ufcx and FFCx have separate version numbers that move forward independently.
-FFCx's version, in its `pyproject.toml`, follows the FFCx row below. The ufcx
-version, in `cmake/CMakeLists.txt` and the `ufcx.h` macros, follows the ufcx
-row alone, and changes more slowly. For example, FFCx `0.12.0` can
-ship ufcx `0.11.0`. DOLFINx requests the ufcx version, not the FFCx one.
+The ufcx version, in `cmake/CMakeLists.txt` and the `ufcx.h` macros, tracks the
+FFCx version in `pyproject.toml`. For example, FFCx `0.12.0` ships ufcx
+`0.12.0`. The FFCx and ufcx rows below together decide the version, so an
+incompatible change to either requires a new minor version of FFCx.
 
 | Component | Interface | Check |
 | --- | --- | --- |
@@ -96,8 +95,8 @@ ship ufcx `0.11.0`. DOLFINx requests the ufcx version, not the FFCx one.
 At the current phase of development (<1.0), Basix, FFCx and DOLFINx get a new
 minor version `0.+1.0` only if [ABI checks](#abi-checks) found an incompatible
 change, and a patch version `0.0.+1` otherwise. Each component is decided
-separately, e.g. Basix `0.11.1` alongside DOLFINx `0.12.0`. ufcx is versioned
-apart from FFCx in the same way, see [ABI checks](#abi-checks).
+separately, e.g. Basix `0.11.1` alongside DOLFINx `0.12.0`. ufcx has the same
+version as FFCx.
 
 UFL uses year-based numbering and releases are made by both FEniCS and
 Firedrake teams. The version number should be bumped as follows:
@@ -163,10 +162,8 @@ obvious errors, and commit and push.
 3. In `pyproject.toml` replace the `fenics-basix` and `fenics-ufl` lower bounds
    with ranges.
 
-4. Set the ufcx version, in `cmake/CMakeLists.txt` and the `ufcx.h` macros,
-   from the `ufcx.h` result of [ABI checks](#abi-checks). If the ABI changed,
-   bump its minor version, e.g. from `0.11.0` to `0.12.0`. Otherwise keep the
-   previous release's, e.g. `0.11.0`. Set `UFCX_VERSION_IS_RELEASE` to `true`.
+4. Set the ufcx version, in `cmake/CMakeLists.txt` and the `ufcx.h` macros, to
+   the FFCx version, e.g. `0.12.0`. Set `UFCX_VERSION_IS_RELEASE` to `true`.
 
 ### DOLFINx version bump
 
@@ -177,8 +174,8 @@ obvious errors, and commit and push.
 3. Check the `find_package(Basix)` call in `cpp/CMakeLists.txt` requires the
    minor version of the Basix release, e.g. `0.12`, or `0.11` if Basix made a
    patch release. Check `find_package(ufcx)` and
-   `find_package(UFCxPython)` require the ufcx version chosen in the FFCx bump,
-   e.g. `0.11` and `0.11...<0.12`.
+   `find_package(UFCxPython)` require the minor version of the FFCx release,
+   e.g. `0.12` and `0.12...<0.13`.
 
 4. In `python/pyproject.toml` update the version, e.g. `0.12.0`, and replace
    the `fenics-basix`, `fenics-ffcx` and `fenics-ufl` lower bounds with ranges.
@@ -279,18 +276,17 @@ component that made a patch release keeps its development version, e.g.
 - Python versions are e.g. `0.13.0.dev0` and CMake versions e.g. `0.13.0.0`.
 - Dependencies on other components are lower bounds only, e.g.
   `fenics-basix>=0.13.0.dev0` and `fenics-ufl>=2026.4.0.dev0`.
-- In `ufcx.h` set `UFCX_VERSION_IS_RELEASE` to `false`, and give the ufcx
-  version in `cmake/CMakeLists.txt` its fourth component, e.g. `0.11.0.0`. Do
-  not bump the ufcx version itself. The first PR that changes the `ufcx.h` ABI
-  bumps its minor version instead.
+- The ufcx version, in `cmake/CMakeLists.txt` and the `ufcx.h` macros, is bumped
+  with the FFCx version, e.g. to `0.13.0.0` and `0.13.0`. In `ufcx.h` set
+  `UFCX_VERSION_IS_RELEASE` to `false`.
 - After a new Basix minor release, the DOLFINx `find_package(Basix)` call
   requires the next minor version, e.g. `0.13`. Basix only satisfies requests
   for its own minor version, so once Basix `main` is bumped DOLFINx `main` no
   longer configures. Make the Basix and DOLFINx bumps paired PRs, each pointing
   `fenicsx-refs.env` at the other's branch, and merge them together. After a
-  Basix patch release, neither changes. An FFCx PR that bumps the ufcx version
-  needs a paired DOLFINx PR updating `find_package(ufcx)` and
-  `find_package(UFCxPython)` in the same way.
+  Basix patch release, neither changes. The FFCx bump also needs a paired
+  DOLFINx PR, updating `find_package(ufcx)` and `find_package(UFCxPython)` in
+  the same way.
 - `python/doc/source/release_notes.md` gets a new section, e.g.
   `## v0.13.0 (draft)`.
 
