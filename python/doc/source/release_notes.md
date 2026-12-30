@@ -2,6 +2,35 @@
 
 ## v0.13.0 (draft)
 
+### Threaded mesh geometry utilities
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+In C++, `mesh::locate_entities`, `mesh::locate_entities_boundary`,
+`mesh::exterior_facet_indices` and `mesh::compute_incident_entities`
+accept an optional `num_threads`. Computing cell centroids for geometric
+partitioning uses the mesh construction threads. The results do not
+depend on the number of threads.
+
+**Breaking changes**
+
+- `locate_entities_boundary` no longer creates the vertex-to-cell
+  connectivity. Create it before passing located vertices to
+  `fem.locate_dofs_topological`, which otherwise raises an error:
+
+  ```python
+  msh.topology.create_connectivity(0, msh.topology.dim)
+  vertices = mesh.locate_entities_boundary(msh, 0, marker)
+  dofs = fem.locate_dofs_topological(V, 0, vertices)
+  ```
+
+- The C++ overloads of `mesh::exterior_facet_indices` and
+  `mesh::locate_entities` without a facet or entity type index are
+  deprecated. Pass the index, which is `0` for a mesh with one type of
+  facet or entity.
+
+[#4776](https://github.com/FEniCS/dolfinx/pull/4776).
+
 ### Faster and more robust GJK distance computations
 
 **Authors**: [Garth N. Wells](https://github.com/garth-wells)
