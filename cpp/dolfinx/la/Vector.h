@@ -563,7 +563,8 @@ template <bool Norm, dolfinx::scalar T>
 T axpy_dot(T alpha, std::span<const T> x, std::span<T> y, std::span<const T> z,
            std::size_t n)
 {
-  auto step = [alpha, x, y, z](std::size_t k) -> T
+  auto step
+      = [alpha, x, y](std::size_t k, [[maybe_unused]] std::span<const T> z) -> T
   {
     const T yk = sub_mul(y[k], alpha, x[k]);
     y[k] = yk;
@@ -580,10 +581,10 @@ T axpy_dot(T alpha, std::span<const T> x, std::span<T> y, std::span<const T> z,
   std::size_t k = 0;
   for (; k + num_lanes <= n; k += num_lanes)
     for (std::size_t l = 0; l < num_lanes; ++l)
-      acc[l] += step(k + l);
+      acc[l] += step(k + l, z);
   T sum = std::accumulate(acc.begin(), acc.end(), T(0));
   for (; k < n; ++k)
-    sum += step(k);
+    sum += step(k, z);
   for (; k < y.size(); ++k)
     y[k] = sub_mul(y[k], alpha, x[k]);
   return sum;
