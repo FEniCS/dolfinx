@@ -31,6 +31,17 @@ depend on the number of threads.
 
 [#4776](https://github.com/FEniCS/dolfinx/pull/4776).
 
+### Threaded bounding box trees
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+Building a `geometry::BoundingBoxTree` for the entities of a mesh is
+faster, including with one thread. In C++, the constructor accepts an
+optional `num_threads`. The tree does not depend on the number of
+threads.
+
+[#4777](https://github.com/FEniCS/dolfinx/pull/4777).
+
 ### Faster and more robust GJK distance computations
 
 **Authors**: [Garth N. Wells](https://github.com/garth-wells)
