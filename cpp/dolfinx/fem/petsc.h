@@ -13,6 +13,7 @@
 #include "assembler.h"
 #include "pack.h"
 #include "sparsitypattern.h"
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <concepts>
