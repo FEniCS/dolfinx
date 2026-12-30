@@ -32,6 +32,7 @@
 # - Use HHJ and second-kind Nédélec elements on a curved surface.
 # - Use shared-facet ghosting for interior facet integrals.
 # - Store cell diameters in a piecewise constant function.
+# - Interpolate an expression into a custom element inside a form.
 #
 # The displacement formulation uses Cartesian rotations with drilling
 # stabilisation. The tangential-displacement normal-normal-stress (TDNNS)
@@ -58,7 +59,7 @@ import numpy as np
 
 import basix
 import ufl
-from basix.ufl import blocked_element, element, enriched_element, mixed_element
+from basix.ufl import blocked_element, custom_element, element, enriched_element, mixed_element
 from dolfinx import default_real_type, fem, has_hdf5, mesh
 from dolfinx.fem.petsc import LinearProblem
 from dolfinx.io import gmsh as gmshio
@@ -362,72 +363,41 @@ def import_surface(R: float, length: float, *, pinched: bool) -> tuple[gmshio.Me
 # $\eta\cdot m=0$. Set $\sigma_{mm}=0$ on the other panel edges and
 # on both cylinder rims, where the director is free.
 
-# Degree-one Regge interpolation reproduces affine strains, so it is
-# implemented here by adding a correction for each quadratic monomial.
-# Let $J$ be the cell Jacobian and $D_\xi u$ the gradient of $u$ with
-# respect to the reference coordinates $\xi$. For quadratic geometry and
-# displacement, the pulled-back membrane strain
-# $\operatorname{sym}(J^T D_\xi u)$ is quadratic in $\xi$. The corrections
-# for $\xi_1^2$, $\xi_1\xi_2$ and $\xi_2^2$ are computed once on the
-# reference triangle. The pseudoinverse $J^\dagger$ then gives the map
-# $J^\dagger T$ from the interpolated strain to the tangent frame.
+# The membrane strain is interpolated with {py:class}`ufl.Interpolate`
+# inside the form, and FFCx generates the interpolation in the kernel.
+# For quadratic geometry and displacement the pulled-back strain is
+# quadratic. The two-point edge moments of the Basix Regge element are
+# exact for it, but its cell moment uses the centroid, which is exact
+# only for affine strains. A custom element evaluates the cell moment
+# with a rule exact for quadratics.
 
 
 # +
-def regge_interpolator(surface: mesh.Mesh, J, T):
-    """Construct the Regge membrane strain interpolant."""
-    cell = surface.basix_cell()
-    regge = basix.create_element(basix.ElementFamily.Regge, cell, 1)
-    vertices = basix.cell.geometry(cell)
-    symmetric_tensors = np.array([[[1, 0], [0, 0]], [[0, 1], [1, 0]], [[0, 0], [0, 1]]])
-    reference_coordinates = element("DG", cell, 1, shape=(2,), dtype=default_real_type)
-    V_reference = fem.functionspace(surface, reference_coordinates)
-    xi = fem.Function(V_reference, dtype=PETSc.ScalarType)
-    # Store the reference coordinates at each cell's DG1 nodes.
-    # FFCx does not support UFL's CellCoordinate.
-    assert reference_coordinates.basix_element is not None
-    xi.x.array.reshape(-1, 2)[V_reference.dofmap.list] = reference_coordinates.basix_element.points
-    quadratic_powers = ((0, 0), (0, 1), (1, 1))
-    num_edge_points = sum(len(points) for points in regge.x[1])
-    vertex_basis = regge.tabulate(0, vertices)[0].transpose(0, 2, 1)
-    corrections = []
-    for i, j in quadratic_powers:
-        values = regge.points[:, i] * regge.points[:, j]
-        # The interior moments use the cell mean. Supply the exact mean of
-        # the quadratic in place of its value at the centroid.
-        values[num_edge_points:] = 1 / (6 if i == j else 12)
-        interpolated = []
-        for tensor in symmetric_tensors:
-            dofs = regge.interpolation_matrix @ (tensor.reshape(-1, 1) * values).ravel()
-            vertex_values = (vertex_basis @ dofs).reshape(3, 2, 2)
-            affine = (
-                ufl.as_matrix(vertex_values[0])
-                + xi[0] * ufl.as_matrix(vertex_values[1] - vertex_values[0])
-                + xi[1] * ufl.as_matrix(vertex_values[2] - vertex_values[0])
-            )
-            interpolated.append(affine - xi[i] * xi[j] * ufl.as_matrix(tensor))
-        corrections.append(interpolated)
-
-    def regge_membrane(w):
-        """Return the interpolated membrane strain in the tangent frame."""
-        reference_gradient = ufl.grad(w) * J
-        reference_strain = ufl.sym(J.T * reference_gradient)
-        # Reference derivatives of the two affine factors.
-        dJ = [ufl.dot(ufl.grad(J), J[:, i]) for i in range(2)]
-        d_gradient = [ufl.dot(ufl.grad(reference_gradient), J[:, i]) for i in range(2)]
-        for (i, j), correction in zip(quadratic_powers, corrections, strict=True):
-            coefficient = dJ[i].T * d_gradient[j]
-            if i != j:
-                coefficient += dJ[j].T * d_gradient[i]
-            coefficient = ufl.sym(coefficient)
-            reference_strain += sum(
-                coefficient[a, b] * term
-                for (a, b), term in zip(quadratic_powers, correction, strict=True)
-            )
-        tangent_map = ufl.JacobianInverse(surface) * T
-        return tangent_map.T * reference_strain * tangent_map
-
-    return regge_membrane
+def regge_space(surface: mesh.Mesh) -> fem.FunctionSpace:
+    """Create the degree-one Regge space of the membrane strain."""
+    regge = basix.create_element(basix.ElementFamily.Regge, surface.basix_cell(), 1)
+    points, weights = basix.make_quadrature(regge.cell_type, 2)
+    x = [list(points_e) for points_e in regge.x]
+    M = [list(matrices_e) for matrices_e in regge.M]
+    # Evaluate the cell moment with a degree-two rule, not at the centroid
+    x[2][0] = points
+    M[2][0] = regge.M[2][0] * (weights / weights.sum())[np.newaxis, np.newaxis, :, np.newaxis]
+    exact_regge = custom_element(
+        regge.cell_type,
+        [2, 2],
+        regge.wcoeffs,
+        x,
+        M,
+        regge.interpolation_nderivs,
+        regge.map_type,
+        regge.sobolev_space,
+        regge.discontinuous,
+        regge.embedded_subdegree,
+        regge.embedded_superdegree,
+        regge.polyset_type,
+        dtype=default_real_type,
+    )
+    return fem.functionspace(surface, exact_regge)
 
 
 # -
@@ -489,7 +459,6 @@ def solve_shell(
     omega = ufl.as_vector((0.2, -0.3, 0.4))
 
     X = ufl.SpatialCoordinate(surface)
-    J = ufl.Jacobian(surface)
     n_cell = ufl.CellNormal(surface)
     radial = ufl.as_vector((X[0], 0, X[2]))
     n = ufl.conditional(ufl.gt(ufl.real(ufl.dot(n_cell, radial)), 0), n_cell, -n_cell)
@@ -644,7 +613,12 @@ def solve_shell(
             - ufl.inner(eta_m, moment_mm) * ds
         )
 
-    regge_membrane = regge_interpolator(surface, J, T)
+    V_regge = regge_space(surface)
+
+    def regge_membrane(w):
+        """Return the Regge membrane strain in the tangent frame."""
+        return T.T * ufl.Interpolate(ufl.sym(ufl.grad(w)), V_regge) * T
+
     rigid_membrane = regge_membrane(ufl.cross(omega, X))
     assert integral(ufl.inner(rigid_membrane, rigid_membrane) * dx) < (area * 1000 * eps**2)
 
