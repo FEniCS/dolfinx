@@ -142,6 +142,21 @@ the number of threads.
 - In C++, `graph::reorder_rcm` takes a required `num_threads` argument.
   In Python, `graph.reorder_rcm` accepts an optional `num_threads`.
 
+### Faster threaded mesh construction
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+Large arrays that threads fill when creating a mesh and its entities are
+no longer filled with zeros on one thread first.
+[#4843](https://github.com/FEniCS/dolfinx/pull/4843).
+
+**Breaking changes**
+
+- In C++, `sort_by_perm` for column-major data returns a
+  `common::uninit_vector<std::int32_t>`, which is a `std::vector` with a
+  different allocator. Code that stores the result as a
+  `std::vector<std::int32_t>` needs to change, e.g. to use `auto`.
+
 ### Complex numbers on Windows
 
 **Authors**: [Garth N. Wells](https://github.com/garth-wells)
