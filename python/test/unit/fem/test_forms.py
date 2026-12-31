@@ -197,7 +197,8 @@ def test_derivative_block() -> None:
     assert all(isinstance(F_i, ufl_form) and len(F_i.arguments()) == 1 for F_i in F_block)
 
     with pytest.raises(ValueError):
-        derivative_block(F_block, f0)  # second argument not a sequence
+        # Second argument not a sequence
+        derivative_block(F_block, f0)  # type: ignore[no-matching-overload]
 
     with pytest.raises(ValueError):
         derivative_block(F_block, [f0, f1], [u0])  # third argument has wrong length
