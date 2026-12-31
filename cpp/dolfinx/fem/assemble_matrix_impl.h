@@ -49,6 +49,52 @@ struct AllEntities
   }
 };
 
+/// @brief Zero the rows and columns of an element matrix that have a
+/// Dirichlet boundary condition.
+///
+/// @param[in,out] Ab Element matrix, row-major with shape `(bs0 *
+/// dofs0.size(), bs1 * dofs1.size())`.
+/// @param[in] dofs0 Row block dofs.
+/// @param[in] bs0 Row block size.
+/// @param[in] bc0 Row markers (unrolled). If empty, no rows are zeroed.
+/// @param[in] dofs1 Column block dofs.
+/// @param[in] bs1 Column block size.
+/// @param[in] bc1 Column markers (unrolled). If empty, no columns are
+/// zeroed.
+void zero_bc_dofs(auto& Ab, const auto& dofs0, auto bs0,
+                  std::span<const std::int8_t> bc0, const auto& dofs1, auto bs1,
+                  std::span<const std::int8_t> bc1)
+{
+  const std::size_t ndim0 = bs0 * dofs0.size();
+  const std::size_t ndim1 = bs1 * dofs1.size();
+  if (!bc0.empty())
+  {
+    for (std::size_t i = 0; i < dofs0.size(); ++i)
+    {
+      for (int k = 0; k < bs0; ++k)
+      {
+        if (bc0[bs0 * dofs0[i] + k])
+          std::fill_n(std::next(Ab.begin(), ndim1 * (bs0 * i + k)), ndim1, 0);
+      }
+    }
+  }
+
+  if (!bc1.empty())
+  {
+    for (std::size_t j = 0; j < dofs1.size(); ++j)
+    {
+      for (int k = 0; k < bs1; ++k)
+      {
+        if (bc1[bs1 * dofs1[j] + k])
+        {
+          for (std::size_t row = 0; row < ndim0; ++row)
+            Ab[row * ndim1 + bs1 * j + k] = 0;
+        }
+      }
+    }
+  }
+}
+
 /// @brief Execute kernel over cells and accumulate result in a matrix.
 ///
 /// @note This function must not perform any dynamic (heap) memory
@@ -167,39 +213,7 @@ void assemble_cells_matrix(
     if (p1t_set)
       P1T(Ab, cell_info1, cell1, ndim0); // A =  B P1_T
 
-    // Zero rows and columns for BCs
-    if (!bc0.empty())
-    {
-      for (std::size_t i = 0; i < num_dofs0; ++i)
-      {
-        for (int k = 0; k < bs0; ++k)
-        {
-          if (bc0[bs0 * dofs0[i] + k])
-          {
-            // Zero row bs0 * i + k
-            const int row = bs0 * i + k;
-            std::fill_n(std::next(Ab.begin(), ndim1 * row), ndim1, T(0));
-          }
-        }
-      }
-    }
-
-    if (!bc1.empty())
-    {
-      for (std::size_t j = 0; j < num_dofs1; ++j)
-      {
-        for (int k = 0; k < bs1; ++k)
-        {
-          if (bc1[bs1 * dofs1[j] + k])
-          {
-            // Zero column bs1 * j + k
-            int col = bs1 * j + k;
-            for (std::size_t row = 0; row < ndim0; ++row)
-              Ab[row * ndim1 + col] = 0;
-          }
-        }
-      }
-    }
+    zero_bc_dofs(Ab, dofs0, bs0, bc0, dofs1, bs1, bc1);
 
     mat_set(dofs0, bs0, dofs1, bs1, Ab);
   }
@@ -338,39 +352,7 @@ void assemble_entities_matrix(
     if (p1t_set)
       P1T(Ab, cell_info1, cell1, ndim0);
 
-    // Zero rows and columns for BCs
-    if (!bc0.empty())
-    {
-      for (std::size_t i = 0; i < num_dofs0; ++i)
-      {
-        for (int k = 0; k < bs0; ++k)
-        {
-          if (bc0[bs0 * dofs0[i] + k])
-          {
-            // Zero row bs0 * i + k
-            const int row = bs0 * i + k;
-            std::fill_n(std::next(Ab.begin(), ndim1 * row), ndim1, T(0));
-          }
-        }
-      }
-    }
-
-    if (!bc1.empty())
-    {
-      for (std::size_t j = 0; j < num_dofs1; ++j)
-      {
-        for (int k = 0; k < bs1; ++k)
-        {
-          if (bc1[bs1 * dofs1[j] + k])
-          {
-            // Zero column bs1 * j + k
-            int col = bs1 * j + k;
-            for (std::size_t row = 0; row < ndim0; ++row)
-              Ab[row * ndim1 + col] = 0;
-          }
-        }
-      }
-    }
+    zero_bc_dofs(Ab, dofs0, bs0, bc0, dofs1, bs1, bc1);
 
     mat_set(dofs0, bs0, dofs1, bs1, Ab);
   }
@@ -618,38 +600,7 @@ void assemble_interior_facets_matrix(
       }
     }
 
-    // Zero rows and columns for BCs
-    if (!bc0.empty())
-    {
-      for (std::size_t i = 0; i < dmapjoint0.size(); ++i)
-      {
-        for (int k = 0; k < bs0; ++k)
-        {
-          if (bc0[bs0 * dmapjoint0[i] + k])
-          {
-            // Zero row bs0 * i + k
-            std::fill_n(std::next(Ab.begin(), num_cols * (bs0 * i + k)),
-                        num_cols, T(0));
-          }
-        }
-      }
-    }
-
-    if (!bc1.empty())
-    {
-      for (std::size_t j = 0; j < dmapjoint1.size(); ++j)
-      {
-        for (int k = 0; k < bs1; ++k)
-        {
-          if (bc1[bs1 * dmapjoint1[j] + k])
-          {
-            // Zero column bs1 * j + k
-            for (std::size_t m = 0; m < num_rows; ++m)
-              Ab[m * num_cols + bs1 * j + k] = 0;
-          }
-        }
-      }
-    }
+    zero_bc_dofs(Ab, dmapjoint0, bs0, bc0, dmapjoint1, bs1, bc1);
 
     // The common case is that a cell exists on both sides of the
     // facet for both the test and trial function domains, in which

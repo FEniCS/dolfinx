@@ -67,6 +67,18 @@ auto geometry_pack()
           x_coords.data(), x_coords.size() / 3, 3)};
 }
 
+/// Form argument on the test dofmap, without permutation data. The
+/// transform is held by reference.
+template <int bs = 1>
+auto form_arg(auto entities, const auto& transform)
+{
+  return fem::FormArgument{fem::DofMapPack{dofmap3_t(dofs.data(), num_cells),
+                                           std::integral_constant<int, bs>{},
+                                           entities},
+                           transform,
+                           {}};
+}
+
 /// Element vector entry for local dof `i`, component `k`, on a cell with
 /// gathered coordinates `cdofs`. Coordinate-dependent, so a wrong
 /// geometry gather is caught.
@@ -238,7 +250,6 @@ TEST_CASE("Assemble cells into a matrix (block sizes and bcs)",
 {
   constexpr std::array<std::int32_t, 2> cells = {0, 1};
   std::span<const std::int32_t> c(cells);
-  auto none = std::span<const std::uint32_t>();
   auto unset = std::function<void(std::span<T>, std::span<const std::uint32_t>,
                                   std::int32_t, int)>();
 
@@ -275,21 +286,15 @@ TEST_CASE("Assemble cells into a matrix (block sizes and bcs)",
     };
   };
 
-  auto arg = [&c, &unset, &none]()
-  {
-    return fem::FormArgument{fem::DofMapPack{dofmap3_t(dofs.data(), num_cells),
-                                             std::integral_constant<int, bs>{},
-                                             c},
-                             unset, none};
-  };
+  auto arg = form_arg<bs>(c, unset);
 
   std::array<T, ndim * ndim> Ab;
   std::array<T, 3 * num_dofs_cell> cdofs_b;
 
   auto all = std::views::iota(std::int32_t(0), std::int32_t(cells.size()));
   std::map<std::pair<std::int32_t, std::int32_t>, T> full;
-  fem::impl::assemble_cells_matrix(collect(full), geometry_pack(), c, all,
-                                   arg(), arg(), {}, {}, kernel, {}, {},
+  fem::impl::assemble_cells_matrix(collect(full), geometry_pack(), c, all, arg,
+                                   arg, {}, {}, kernel, {}, {},
                                    std::span<T>(Ab), std::span<T>(cdofs_b));
 
   // Every (test, trial) dof pair sharing a cell is touched, and no
@@ -304,7 +309,7 @@ TEST_CASE("Assemble cells into a matrix (block sizes and bcs)",
   bc0[0] = 1;
   std::map<std::pair<std::int32_t, std::int32_t>, T> zeroed;
   fem::impl::assemble_cells_matrix(collect(zeroed), geometry_pack(), c, all,
-                                   arg(), arg(), bc0, {}, kernel, {}, {},
+                                   arg, arg, bc0, {}, kernel, {}, {},
                                    std::span<T>(Ab), std::span<T>(cdofs_b));
 
   for (const auto& [rc, v] : zeroed)
@@ -585,17 +590,6 @@ struct Insertions
     };
   }
 };
-
-/// Scalar form argument on the test dofmap, without permutation data.
-/// The transform is held by reference.
-auto form_arg(auto entities, const auto& transform)
-{
-  return fem::FormArgument{fem::DofMapPack{dofmap3_t(dofs.data(), num_cells),
-                                           std::integral_constant<int, 1>{},
-                                           entities},
-                           transform,
-                           {}};
-}
 
 /// Dofs of a cell.
 std::vector<std::int32_t> cell_dofs(std::int32_t cell)

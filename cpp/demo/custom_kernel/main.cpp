@@ -305,11 +305,10 @@ double assemble_vector0(std::shared_ptr<const fem::FunctionSpace<T>> V,
 //
 // The second route calls the implementation-level cell loops directly. The
 // caller must now provide all data that a `Form` would normally organise:
-// geometry and field dofmaps, lists of cells and the positions in them to
-// assemble over, degree-of-freedom transformations, coefficients, constants,
-// permutation data and correctly sized work buffers. This demo has no
-// coefficients, constants, boundary conditions or required permutations, so
-// the corresponding views and callbacks are empty.
+// geometry and field dofmaps, active cells, degree-of-freedom transformations,
+// coefficients, constants, permutation data and correctly sized work buffers.
+// This demo has no coefficients, constants, boundary conditions or required
+// permutations, so the corresponding views and callbacks are empty.
 //
 // The advantage is that `kernel` retains its concrete type as it passes into
 // `assemble_cells_matrix` or `assemble_cells_vector`. Together with the static
