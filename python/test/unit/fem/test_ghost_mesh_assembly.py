@@ -5,8 +5,6 @@
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 """Unit tests for assembly."""
 
-import sys
-
 from mpi4py import MPI
 
 import numpy as np
@@ -84,23 +82,9 @@ def test_ghost_mesh_assembly(mode, dx, ds) -> None:
     "dtype",
     [
         np.float32,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        np.complex64,
         np.float64,
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        np.complex128,
     ],
 )
 def test_ghost_mesh_dS_assembly(mode, dS, dtype) -> None:

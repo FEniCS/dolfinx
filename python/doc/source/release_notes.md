@@ -142,6 +142,25 @@ the number of threads.
 - In C++, `graph::reorder_rcm` takes a required `num_threads` argument.
   In Python, `graph.reorder_rcm` accepts an optional `num_threads`.
 
+### Complex numbers on Windows
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+Forms and expressions with complex scalar types are supported on
+Windows. The Microsoft compiler does not support the C99 complex types,
+so on Windows the Python interface generates and compiles complex
+kernels as C++. Pass `--language C++` when running `ffcx` directly to
+generate complex kernels for this compiler. On all platforms, C++
+kernels can be selected for any scalar type with
+`form_compiler_options={"language": "C++"}`.
+
+**Breaking changes**
+
+- `has_complex_ufcx_kernels` (C++ and Python) and the C++ macro
+  `DOLFINX_NO_STDC_COMPLEX_KERNELS` have been removed.
+
+[#4822](https://github.com/FEniCS/dolfinx/pull/4822).
+
 ### Intel macOS wheels
 
 DOLFINx has stopped building wheels for Intel Macs (`macosx_x86_64`).
@@ -227,6 +246,19 @@ Python wrappers by `dolfinx.has_debug_wrappers`.
 - `dolfinx.has_debug` in Python previously reported the build mode of
   the wrappers. Use `dolfinx.has_debug_wrappers` for this.
 - In C++, `dolfinx::has_debug` is no longer `consteval`.
+
+### Removed low-level dofmap binding
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+**Breaking changes**
+
+- `dolfinx.cpp.fem.build_dofmap` is removed. It did not correct the dof
+  ordering on each cell for elements that need it, e.g. Lagrange elements
+  of degree 3 or higher. Use `dolfinx.fem.functionspace` and its `dofmap`
+  instead.
+
+[#4848](https://github.com/FEniCS/dolfinx/pull/4848).
 
 ## v0.12.0
 

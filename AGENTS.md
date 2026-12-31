@@ -307,10 +307,9 @@ graph BT
   `std::ranges::distance`/`std::ranges::advance`, which dispatch on
   the C++20 concept and stay O(1) for these views, or track the index
   with a plain counter incremented alongside the iterator.
-- **Windows**: Windows is continuously tested on GitHub with the most
-  important missing feature being the lack of C99 `_Complex` support
-  denoted by existence of `DOLFINX_NO_STDC_COMPLEX_KERNELS` macro
-  variable.
+- **Windows**: Windows is continuously tested on GitHub. MSVC does not
+  support C99 `_Complex`, so complex kernels are generated and compiled
+  as C++ there (FFCx option `"language": "C++"`, set by `dolfinx.jit`).
 - **PETSc support is optional**: Tests should avoid depending on PETSc
   unless the functionality under test is PETSc-specific; PETSc-related
   functionality in the main library should be isolated so it can be

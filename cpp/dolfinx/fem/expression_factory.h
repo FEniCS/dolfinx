@@ -71,12 +71,10 @@ Expression<T, U> create_expression(
     tabulate_tensor = reinterpret_cast<kptr_t>(e.tabulate_tensor_float32);
   else if constexpr (std::is_same_v<T, double>)
     tabulate_tensor = reinterpret_cast<kptr_t>(e.tabulate_tensor_float64);
-#ifndef DOLFINX_NO_STDC_COMPLEX_KERNELS
   else if constexpr (std::is_same_v<T, std::complex<float>>)
     tabulate_tensor = reinterpret_cast<kptr_t>(e.tabulate_tensor_complex64);
   else if constexpr (std::is_same_v<T, std::complex<double>>)
     tabulate_tensor = reinterpret_cast<kptr_t>(e.tabulate_tensor_complex128);
-#endif // DOLFINX_NO_STDC_COMPLEX_KERNELS
   else
     throw std::invalid_argument("Type not supported.");
 

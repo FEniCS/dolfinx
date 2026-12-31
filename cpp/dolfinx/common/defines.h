@@ -117,17 +117,4 @@ consteval bool has_superlu_dist()
 #endif
 }
 
-/// Return true if DOLFINx supports UFCx kernels with arguments of type C99
-/// _Complex. When DOLFINx was built with MSVC this returns false. This
-/// returning false does not preclude using DOLFINx with kernels accepting
-/// std::complex.
-consteval bool has_complex_ufcx_kernels()
-{
-#ifdef DOLFINX_NO_STDC_COMPLEX_KERNELS
-  return false;
-#else
-  return true;
-#endif
-}
-
 } // namespace dolfinx
