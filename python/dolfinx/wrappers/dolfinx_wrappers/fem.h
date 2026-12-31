@@ -1288,11 +1288,15 @@ void declare_real_functions(nb::module_& m)
       {
         dolfinx::fem::ElementDofLayout layout
             = dolfinx::fem::create_element_dof_layout(element);
+        dolfinx::fem::create_dof_entities(topology, layout, num_threads);
 
         std::function<void(std::span<std::int32_t>, std::uint32_t)> permute_inv
             = nullptr;
         if (element.needs_dof_permutations())
+        {
+          topology.create_cell_permutations(num_threads);
           permute_inv = element.dof_permutation_fn(true, true);
+        }
         return dolfinx::fem::create_dofmap(comm.get(), layout, topology,
                                            permute_inv, nullptr, num_threads);
       },
@@ -1313,6 +1317,8 @@ void declare_real_functions(nb::module_& m)
         {
           layouts.push_back(
               dolfinx::fem::create_element_dof_layout(*elements[i]));
+          dolfinx::fem::create_dof_entities(topology, layouts.back(),
+                                            num_threads);
         }
 
         return dolfinx::fem::create_dofmaps(comm.get(), layouts, topology,

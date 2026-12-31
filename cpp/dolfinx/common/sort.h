@@ -467,8 +467,7 @@ template <std::ranges::input_range R>
   requires std::ranges::contiguous_range<std::ranges::range_reference_t<R>>
            and std::integral<
                std::ranges::range_value_t<std::ranges::range_reference_t<R>>>
-common::uninit_vector<std::int32_t> sort_by_perm(const R& x,
-                                                 int num_threads = 1)
+common::uninit_vector<std::int32_t> sort_by_perm(const R& x, int num_threads)
 {
   using T = std::ranges::range_value_t<std::ranges::range_reference_t<R>>;
   if (num_threads < 1)

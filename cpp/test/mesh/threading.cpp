@@ -186,6 +186,105 @@ TEST_CASE("Threaded mesh creation matches serial", "[mesh][threading]")
   }
 }
 
+TEST_CASE("Threaded mixed-topology mesh creation matches serial",
+          "[mesh][threading]")
+{
+  // An n x n x 2 grid of cubes, alternating in x and y between one
+  // hexahedron and two prisms. Most of the ~11n^2 facets unmatched
+  // within a cell type are shared by the two types, enough to sort on
+  // several threads. Two layers give vertices not on the boundary.
+  constexpr std::int64_t n = 60;
+  constexpr std::int64_t layer_size = (n + 1) * (n + 1);
+  std::vector<std::vector<std::int64_t>> cells(2);
+  for (std::int64_t i = 0; i < 2 * n * n; ++i)
+  {
+    const std::int64_t ix = i % n;
+    const std::int64_t iy = (i / n) % n;
+    const std::int64_t v0 = (i / (n * n)) * layer_size + iy * (n + 1) + ix;
+    const std::int64_t v1 = v0 + 1;
+    const std::int64_t v2 = v0 + n + 1;
+    const std::int64_t v3 = v2 + 1;
+    const std::int64_t v4 = v0 + layer_size;
+    const std::int64_t v5 = v1 + layer_size;
+    const std::int64_t v6 = v2 + layer_size;
+    const std::int64_t v7 = v3 + layer_size;
+    if ((ix + iy) % 2 == 0)
+      cells[0].insert(cells[0].end(), {v0, v1, v2, v3, v4, v5, v6, v7});
+    else
+    {
+      cells[1].insert(cells[1].end(),
+                      {v0, v1, v2, v4, v5, v6, v1, v3, v2, v5, v7, v6});
+    }
+  }
+
+  const std::vector<double> x = mesh::impl::create_geom<double>(
+      MPI_COMM_SELF, {{{0, 0, 0}, {n, n, 2}}}, {n, n, 2});
+
+  // Vertices on the boundary of the grid
+  std::vector<std::int64_t> boundary;
+  for (std::int64_t v = 0; v < 3 * layer_size; ++v)
+  {
+    const std::int64_t ix = v % (n + 1);
+    const std::int64_t iy = (v / (n + 1)) % (n + 1);
+    const std::int64_t iz = v / layer_size;
+    if (ix == 0 or ix == n or iy == 0 or iy == n or iz != 1)
+      boundary.push_back(v);
+  }
+
+  const std::vector types{mesh::CellType::hexahedron, mesh::CellType::prism};
+  const std::vector elements{fem::CoordinateElement<double>(types[0], 1),
+                             fem::CoordinateElement<double>(types[1], 1)};
+  const std::vector layouts{elements[0].create_dof_layout(),
+                            elements[1].create_dof_layout()};
+
+  // Boundary vertices, which are computed when cells are reordered
+  auto boundary_vertices = [&cells, &types, &layouts](int num_threads)
+  {
+    std::vector<std::vector<std::int64_t>> c = cells;
+    std::vector<std::span<std::int64_t>> c_v(c.begin(), c.end());
+    std::vector<std::vector<std::int64_t>> original(2);
+    for (std::size_t i = 0; i < types.size(); ++i)
+      original[i].resize(c[i].size() / mesh::num_cell_vertices(types[i]));
+    return mesh::impl::reorder_cells(graph::Reorder{}, {}, 3, 2, types, layouts,
+                                     std::vector<std::vector<int>>(2), c, c_v,
+                                     original, std::nullopt, num_threads);
+  };
+
+  auto create = [&cells, &elements, &x](int num_threads)
+  {
+    return mesh::create_mesh(
+        MPI_COMM_SELF, MPI_COMM_SELF,
+        std::vector<std::span<const std::int64_t>>(cells.begin(), cells.end()),
+        elements, MPI_COMM_SELF, std::span<const double>(x), {x.size() / 3, 3},
+        graph::Partitioner{.fn = graph::partition_fn(nullptr)},
+        mesh::GhostMode::none, 2, num_threads);
+  };
+
+  CHECK(boundary_vertices(1) == boundary);
+  const mesh::Mesh<double> mesh0 = create(1);
+  for (int num_threads : {2, 7})
+  {
+    INFO("num_threads = " << num_threads);
+    CHECK(boundary_vertices(num_threads) == boundary);
+
+    const mesh::Mesh<double> mesh1 = create(num_threads);
+    CHECK(mesh1.topology()->original_cell_index
+          == mesh0.topology()->original_cell_index);
+    for (int i : {0, 1})
+    {
+      CHECK(*mesh1.topology()->connectivity({3, i}, {0, 0})
+            == *mesh0.topology()->connectivity({3, i}, {0, 0}));
+      auto dofs0 = mesh0.geometry().dofmaps().at(i);
+      auto dofs1 = mesh1.geometry().dofmaps().at(i);
+      CHECK(std::ranges::equal(std::span(dofs1.data_handle(), dofs1.size()),
+                               std::span(dofs0.data_handle(), dofs0.size())));
+    }
+    CHECK(mesh1.geometry().input_global_indices()
+          == mesh0.geometry().input_global_indices());
+    CHECK(std::ranges::equal(mesh1.geometry().x(), mesh0.geometry().x()));
+  }
+}
+
 TEST_CASE("Threaded connectivity includes ghost vertices", "[mesh][threading]")
 {
   MPI_Comm comm = MPI_COMM_WORLD;
@@ -220,6 +319,10 @@ TEST_CASE("Mesh creation rejects num_threads < 1", "[mesh][threading]")
   auto [cells, x] = test::cube(comm, n);
   std::array<std::size_t, 2> xshape = {x.size() / 3, 3};
   CHECK_THROWS_AS(build(comm, cells, x, xshape, 0), std::invalid_argument);
+
+  // Also when there is nothing to reorder
+  CHECK_THROWS_AS(mesh::impl::reorder_list(std::span<std::int64_t>{}, {}, 0),
+                  std::invalid_argument);
 }
 
 TEST_CASE("Cell reordering uses the graph of retained cells",

@@ -21,6 +21,14 @@ from dolfinx.fem.element import finiteelement
 from dolfinx.mesh import CellType, create_mesh, create_unit_cube
 
 
+def randomly_oriented_cell(cell):
+    """Randomly swap and reflect the axes of a tensor-product cell."""
+    tdim = {4: 2, 8: 3}[len(cell)]
+    vertices = np.reshape(cell, (2,) * tdim).transpose(random.sample(range(tdim), tdim))
+    axes = [i for i in range(tdim) if random.random() < 0.5]
+    return np.flip(vertices, axes).flatten().tolist()
+
+
 def randomly_ordered_mesh(cell_type):
     """Create a randomly ordered mesh to use in the test."""
     random.seed(6)
@@ -70,7 +78,7 @@ def randomly_ordered_mesh(cell_type):
                 for y in range(N - 1):
                     a = N * y + x
                     cell = [order[i] for i in [a, a + 1, a + N, a + N + 1]]
-                    cells.append(cell)
+                    cells.append(randomly_oriented_cell(cell))
 
         elif cell_type == "tetrahedron":
             cells = []
@@ -108,7 +116,7 @@ def randomly_ordered_mesh(cell_type):
                                 a + N + 1 + N**2,
                             ]
                         ]
-                        cells.append(cell)
+                        cells.append(randomly_oriented_cell(cell))
 
         # On process 0, input mesh data and distribute to other
         # processes
@@ -188,6 +196,40 @@ def test_dof_positions(cell_type, space_type) -> None:
                     assert np.allclose(j, entities[entity_dim][i], atol=1e-06)
                 else:
                     entities[entity_dim][i] = j
+
+
+@pytest.mark.parametrize(
+    "cell_type, degree",
+    [("triangle", 3), ("tetrahedron", 4), ("quadrilateral", 3), ("hexahedron", 3)],
+)
+def test_collapse_blocked_subspace(cell_type, degree) -> None:
+    """A collapsed blocked sub-space matches the space created directly.
+
+    The degrees are the lowest with several dofs in the interior of each
+    edge and (in 3D) face, which need permuting.
+    """
+    mesh = randomly_ordered_mesh(cell_type)
+    gdim = mesh.geometry.dim
+    Pk = element("Lagrange", cell_type, degree, shape=(gdim,), dtype=default_real_type)
+    P1 = element("Lagrange", cell_type, 1, dtype=default_real_type)
+    W0 = functionspace(mesh, mixed_element([Pk, P1])).sub(0)
+    V, dofs = W0.collapse()
+    assert V.dofmap.bs == gdim
+
+    def f(x):
+        return np.sin(x[:gdim])
+
+    v = Function(V)
+    v.interpolate(f)
+    u = Function(functionspace(mesh, Pk))
+    u.interpolate(f)
+    e = mesh.comm.allreduce(assemble_scalar(form(ufl.inner(v - u, v - u) * ufl.dx)), op=MPI.SUM)
+    assert np.isclose(e, 0.0, atol=np.finfo(default_real_type).eps)
+
+    # The map takes the collapsed dofs of each cell to its parent dofs
+    cell_dofs = gdim * V.dofmap.list[:, :, np.newaxis] + np.arange(gdim)
+    parent_dofs = dofs[0][cell_dofs].reshape(len(cell_dofs), -1)
+    np.testing.assert_array_equal(parent_dofs, W0.dofmap.list)
 
 
 def random_evaluation_mesh(cell_type, dtype=default_real_type):

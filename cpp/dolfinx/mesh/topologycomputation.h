@@ -73,6 +73,6 @@ compute_entities(const Topology& topology, int dim, CellType entity_type,
 /// entry. The second entry is otherwise nullptr.
 std::array<std::shared_ptr<graph::AdjacencyList<std::int32_t>>, 2>
 compute_connectivity(const Topology& topology, std::array<int, 2> d0,
-                     std::array<int, 2> d1, int num_threads = 1);
+                     std::array<int, 2> d1, int num_threads);
 
 } // namespace dolfinx::mesh
