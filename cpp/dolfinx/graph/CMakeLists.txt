@@ -1,6 +1,12 @@
 target_sources(
   dolfinx
-  PRIVATE kmeans.cpp ordering.cpp partition.cpp partitioners.cpp sfc.cpp utils.cpp
+  PRIVATE
+    kmeans.cpp
+    ordering.cpp
+    partition.cpp
+    partitioners.cpp
+    sfc.cpp
+    utils.cpp
 )
 
 target_sources(
