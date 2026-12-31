@@ -219,6 +219,9 @@ compute_vertex_coords_boundary(
     const std::span<const std::int32_t> facets_i(facets[i]);
     auto f_to_v = topology->connectivity({tdim - 1, i}, {0, 0});
     assert(f_to_v);
+    // Atomic updates are needed only if the loop over facets is split
+    const bool atomic
+        = common::num_sub_ranges(facets_i.size(), num_threads) > 1;
     for (int j = 0; j < num_cell_types; ++j)
     {
       // Null when the cell type does not have the facet type
@@ -232,7 +235,7 @@ compute_vertex_coords_boundary(
       common::for_each_range(
           facets_i.size(), num_threads,
           [facets_i, &f_to_v, &f_to_c, &c_to_v, x_dofmap, &vertex_to_pos,
-           atomic = num_threads > 1](std::size_t i0, std::size_t i1)
+           atomic](std::size_t i0, std::size_t i1)
           {
             for (std::int32_t f : facets_i.subspan(i0, i1 - i0))
             {
@@ -702,10 +705,13 @@ compute_vertex_coords(const mesh::Mesh<T>& mesh, int num_threads)
     auto x_dofmap = mesh.geometry().dofmaps().at(cell_type_idx);
     auto c_to_v = topology->connectivity({tdim, cell_type_idx}, {0, 0});
     assert(c_to_v);
+    // Atomic updates are needed only if the loop over cells is split
+    const bool atomic
+        = common::num_sub_ranges(c_to_v->num_nodes(), num_threads) > 1;
     common::for_each_range(
         c_to_v->num_nodes(), num_threads,
-        [x_dofmap, &c_to_v, &vertex_to_node,
-         atomic = num_threads > 1](std::int64_t c0, std::int64_t c1)
+        [x_dofmap, &c_to_v, &vertex_to_node, atomic](std::int64_t c0,
+                                                     std::int64_t c1)
         {
           for (std::int64_t c = c0; c < c1; ++c)
           {
