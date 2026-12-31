@@ -1569,8 +1569,7 @@ partition_cells(MPI_Comm comm, MPI_Comm commt,
 
       // Distribute cells (topology, includes higher-order 'nodes') to
       // destination rank
-      common::uninit_vector<int> src_ranks;
-      std::tie(cells1[i], src_ranks, original_idx1[i], ghost_owners[i])
+      std::tie(cells1[i], std::ignore, original_idx1[i], ghost_owners[i])
           = graph::build::distribute(
               comm, cells[i], {num_cells, num_cell_nodes}, dest_i, num_threads);
       logger().debug("Got {} cells from distribution", cells1[i].size());
@@ -1845,7 +1844,7 @@ Mesh<typename std::remove_reference_t<typename U::value_type>> create_mesh(
   }
 
   // Cell 'node' indices (global), as a single flat array
-  common::uninit_vector<std::int64_t> nodes2_storage;
+  std::vector<std::int64_t> nodes2_storage;
   const std::span<const std::int64_t> nodes2
       = common::view_or_concatenate(cells1, nodes2_storage);
 

@@ -432,7 +432,7 @@ std::vector<T> collect(std::int64_t n, int num_threads, const F& f)
 template <typename T, typename A>
 std::span<const T>
 view_or_concatenate(const std::vector<std::vector<T, A>>& chunks,
-                    std::vector<T, A>& storage)
+                    std::vector<T>& storage)
 {
   if (chunks.size() == 1)
     return chunks.front();

@@ -148,7 +148,8 @@ the number of threads.
 
 Large arrays that threads fill when creating a mesh and its entities are
 no longer filled with zeros on one thread first.
-[#4843](https://github.com/FEniCS/dolfinx/pull/4843).
+[#4843](https://github.com/FEniCS/dolfinx/pull/4843),
+[#4845](https://github.com/FEniCS/dolfinx/pull/4845).
 
 **Breaking changes**
 
@@ -156,6 +157,8 @@ no longer filled with zeros on one thread first.
   `common::uninit_vector<std::int32_t>`, which is a `std::vector` with a
   different allocator. Code that stores the result as a
   `std::vector<std::int32_t>` needs to change, e.g. to use `auto`.
+- In C++, `graph::build::distribute` returns the received rows and their
+  source ranks as `common::uninit_vector`, with the same effect.
 
 ### Complex numbers on Windows
 

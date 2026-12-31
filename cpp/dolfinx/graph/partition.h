@@ -9,7 +9,7 @@
 #include "AdjacencyList.h"
 #include <array>
 #include <cstdint>
-#include <dolfinx/common/threading.h>
+#include <dolfinx/common/uninit_vector.h>
 #include <functional>
 #include <mpi.h>
 #include <optional>
@@ -197,7 +197,8 @@ namespace build
 /// receive it as a ghost.
 /// @param[in] num_threads Number of threads to use. Must be >= 1.
 /// @throws std::invalid_argument If `num_threads < 1`.
-/// @return
+/// @return (1) and (2) are common::uninit_vector%s, so that threads do
+/// not wait for a zero-fill.
 /// 1. Received rows for this process, flattened row-major with shape
 ///    (num_nodes, degree). Rows owned by this process come first,
 ///    followed by any ghost rows.

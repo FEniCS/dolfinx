@@ -15,12 +15,11 @@
 #include <dolfinx/common/Timer.h>
 #include <dolfinx/common/local_range.h>
 #include <dolfinx/common/log.h>
-#include <dolfinx/common/threading.h>
+#include <dolfinx/common/uninit_vector.h>
 #include <exception>
 #include <functional>
 #include <iterator>
 #include <limits>
-#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <thread>
