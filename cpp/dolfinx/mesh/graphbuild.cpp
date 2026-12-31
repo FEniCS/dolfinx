@@ -598,17 +598,22 @@ match_facets(std::span<const std::int32_t> perm, std::size_t p0, std::size_t p1,
        &unmatched_facets, &local_cells, &edges,
        &attached](std::size_t first, std::size_t last)
       {
-        // All facets in [first, last) are the same facet. Sort the
-        // attached cells, so that the result does not depend on the order
-        // in which the facets were built.
+        // All facets in [first, last) are the same facet
         const std::size_t cell_count = last - first;
+        const bool unmatched = !max_facet_to_cell_links
+                               or cell_count < static_cast<std::size_t>(
+                                      *max_facet_to_cell_links);
+
+        // Sort the attached cells, so that the result does not depend on
+        // the order in which the facets were built. The order of the two
+        // cells of a matched facet has no effect.
         attached.clear();
         for (std::size_t i = first; i < last; ++i)
           attached.push_back(facet_cells[perm[i]]);
-        std::ranges::sort(attached);
+        if (cell_count > 2 or (unmatched and cell_count == 2))
+          std::ranges::sort(attached);
 
-        if (!max_facet_to_cell_links
-            or cell_count < static_cast<std::size_t>(*max_facet_to_cell_links))
+        if (unmatched)
         {
           // Store unmatched facets and the attached cell
           for (std::int32_t cell : attached)
