@@ -154,6 +154,52 @@ the number of threads.
 - In C++, `graph::reorder_rcm` takes a required `num_threads` argument.
   In Python, `graph.reorder_rcm` accepts an optional `num_threads`.
 
+### Explicit thread counts in lower-level C++ functions
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+**Breaking changes**
+
+- The following C++ functions require a `num_threads` argument. Pass `1`
+  to use one thread.
+
+  - `fem::build_dofmap_data`
+  - `graph::build::distribute`, `graph::build::compute_local_to_global`
+    and `graph::build::compute_local_to_local`
+  - `mesh::compute_connectivity`
+  - `mesh::create_geometry`, which also requires `reorder_fn`. Pass
+    `nullptr`, the previous default, to skip the reordering.
+  - `sort_by_perm` for column-major data
+
+- `graph::build::compute_local_to_local` requires `local1_to_global` to
+  be sorted. This is checked only in debug builds.
+
+[#4834](https://github.com/FEniCS/dolfinx/pull/4834).
+
+### Correct dofmaps for collapsed vector-valued subspaces
+
+**Authors**: [Jørgen S. Dokken](https://github.com/jorgensd) and [Garth N.
+Wells](https://github.com/garth-wells)
+
+Collapsing a vector-valued subspace of a mixed space gave a wrong dofmap when
+the element permutes its dofs, e.g. Lagrange elements of degree 3 or higher.
+Functions in the collapsed space, such as the velocity of a P3–P2 Taylor–Hood
+pair, were silently wrong. Versions 0.2.0 to 0.12.0 are affected.
+
+**Breaking changes**
+
+- The C++ function `fem::DofMap::collapse` has a new required argument,
+  `permute_inv`, after `topology`. Pass `nullptr` if the element does not
+  permute its dofs. `FunctionSpace::collapse` is unchanged.
+- The C++ functions `fem::create_dofmap` and `fem::create_dofmaps` take a
+  `const` topology and no longer create the mesh entities and cell
+  permutations that they need. Call the new `fem::create_dof_entities`
+  first, and `mesh::Topology::create_cell_permutations` if the element
+  permutes its dofs. `fem::create_functionspace` and the Python interface
+  are unchanged.
+
+[#4840](https://github.com/FEniCS/dolfinx/pull/4840).
+
 ### Complex numbers on Windows
 
 **Authors**: [Garth N. Wells](https://github.com/garth-wells)

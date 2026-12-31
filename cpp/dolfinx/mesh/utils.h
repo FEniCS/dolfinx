@@ -68,10 +68,13 @@ namespace impl
 /// @param[in] nodemap Map from old to new index, i.e. for an old index
 /// `i` the new index is `nodemap[i]`.
 /// @param[in] num_threads Number of threads. Must be >= 1.
+/// @throws std::invalid_argument If `num_threads < 1`.
 template <typename T>
 void reorder_list(std::span<T> list, std::span<const std::int32_t> nodemap,
-                  int num_threads = 1)
+                  int num_threads)
 {
+  if (num_threads < 1)
+    throw std::invalid_argument("num_threads must be >= 1.");
   if (nodemap.empty())
     return;
 
