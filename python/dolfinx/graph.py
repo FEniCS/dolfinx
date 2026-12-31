@@ -194,7 +194,11 @@ class GraphPartitioner:
 
 
 class GeometricPartitioner:
-    """A partitioner using positions, without graph edges or ghosting."""
+    """A partitioner using positions, without graph edges.
+
+    It computes only the owner of each node. When it is used to create a
+    mesh, ghost cells are added by the mesh creation, if requested.
+    """
 
     def __init__(self, partitioner: _cpp.graph.GeometricPartitioner):
         """Wrap a native handle. Use the partitioner factories instead."""

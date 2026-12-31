@@ -29,6 +29,7 @@
 #include <random>
 #include <span>
 #include <stdexcept>
+#include <tuple>
 #include <vector>
 
 using namespace dolfinx;
@@ -65,9 +66,6 @@ TEST_CASE("Geometric cell partitioner", "[geometric_partitioner]")
     return c;
   };
 
-  // graph::geom_partition_fn has no cell topology, so it never ghosts
-  // regardless of the requested mode; compare against the unghosted
-  // baseline.
   std::array<std::int64_t, 5> c0n
       = counts(graph::partition_graph, mesh::GhostMode::none);
   std::array<std::int64_t, 5> c1
@@ -105,6 +103,83 @@ TEST_CASE("Geometric cell partitioner", "[geometric_partitioner]")
       CHECK(c2[d] == c0[d]);
 #endif
   }
+}
+
+TEST_CASE("Ghost cells with a geometric partitioner", "[geometric_partitioner]")
+{
+  MPI_Comm comm = MPI_COMM_WORLD;
+  const int rank = dolfinx::MPI::rank(comm);
+  const int size = dolfinx::MPI::size(comm);
+  constexpr std::int64_t n = 8;
+  fem::CoordinateElement<double> element(mesh::CellType::tetrahedron, 1);
+
+  auto create = [&element, comm](MPI_Comm commt, auto& cells, auto& x,
+                                 const graph::AnyPartitionFunction& part,
+                                 mesh::GhostMode ghost_mode)
+  {
+    return mesh::create_mesh(
+        comm, commt,
+        std::vector<std::span<const std::int64_t>>{
+            std::span<const std::int64_t>(cells)},
+        std::vector<fem::CoordinateElement<double>>{element}, comm, x,
+        {x.size() / 3, 3}, graph::Partitioner{.fn = part}, ghost_mode, 2, 1);
+  };
+
+  for (auto partition :
+       {&graph::partition_sfc_morton, &graph::partition_sfc_hilbert,
+        &graph::partition_kmeans})
+  {
+    // Cells on all ranks, and on rank 0 only
+    for (bool root : {false, true})
+    {
+      std::vector<std::int64_t> cells;
+      std::vector<double> x;
+      MPI_Comm commt = comm;
+      if (!root)
+        std::tie(cells, x) = test::cube(comm, n);
+      else if (rank == 0)
+        std::tie(cells, x) = test::cube(MPI_COMM_SELF, n);
+      if (root)
+        commt = rank == 0 ? MPI_COMM_SELF : MPI_COMM_NULL;
+
+      mesh::Mesh<double> mesh0
+          = create(commt, cells, x, partition, mesh::GhostMode::none);
+      mesh::Mesh<double> mesh1
+          = create(commt, cells, x, partition, mesh::GhostMode::shared_facet);
+      auto map0 = mesh0.topology()->index_map(3);
+      auto map1 = mesh1.topology()->index_map(3);
+      CHECK(map0->num_ghosts() == 0);
+      CHECK(map1->size_global() == 6 * n * n * n);
+
+      // Ghosting does not change the number of owned cells
+      CHECK(map1->size_local() == map0->size_local());
+      if (size > 1)
+        CHECK(map1->num_ghosts() > 0);
+
+      // The owner of a facet has both cells of an interior facet, so
+      // facets with one cell are on the exterior of the cube
+      mesh1.topology_mutable()->create_entities(2);
+      mesh1.topology_mutable()->create_connectivity(2, 3);
+      auto f_to_c = mesh1.topology()->connectivity(2, 3);
+      std::int64_t num_exterior = 0;
+      for (int f = 0; f < mesh1.topology()->index_map(2)->size_local(); ++f)
+        num_exterior += f_to_c->num_links(f) == 1;
+      MPI_Allreduce(MPI_IN_PLACE, &num_exterior, 1, MPI_INT64_T, MPI_SUM, comm);
+      CHECK(num_exterior == 12 * n * n);
+    }
+  }
+
+  // Failure on one rank gives an exception on all ranks
+  auto [cells, x] = test::cube(comm, n);
+  graph::geom_partition_fn short_part
+      = [rank](MPI_Comm, int, std::span<const double> x, int gdim,
+               std::optional<std::span<const std::int32_t>>)
+  { return std::vector<int>(x.size() / gdim - (rank == 0 ? 1 : 0), 0); };
+  CHECK_THROWS_AS(create(comm, cells, x, short_part, mesh::GhostMode::none),
+                  std::runtime_error);
+  CHECK_THROWS_AS(
+      create(comm, cells, x, short_part, mesh::GhostMode::shared_facet),
+      std::runtime_error);
 }
 
 TEST_CASE("SFC point partition", "[partition_sfc]")

@@ -115,8 +115,8 @@ PartitioningFunc = typing.Callable[
 
 # float64 to match the C++ span<double> interface. Unlike
 # PartitioningFunc/HybridPartitioningFunc, the return is a plain
-# destination rank per node, not an AdjacencyList: a geometric
-# partitioner never ghosts.
+# destination rank per node, not an AdjacencyList: ghost cells are
+# added by the mesh creation.
 GeometricPartitioningFunc = typing.Callable[
     [_MPI.Comm, int, npt.NDArray[np.float64], npt.NDArray[np.int32] | None],
     npt.NDArray[np.int32],
@@ -156,10 +156,10 @@ def create_geometric_cell_partitioner(
     (mean of its vertex positions), letting position-based partitioners
     be used where :func:`create_mesh` otherwise expects graph edges.
 
-    The returned partitioner has no access to the dual graph, so it
-    never ghosts: the mesh always has ``GhostMode.none`` regardless of
-    what was requested. Use :func:`create_hybrid_cell_partitioner` if
-    the partitioner also needs the dual graph, e.g. to support ghosting.
+    ``part`` computes only the owner of each cell. If ghost cells are
+    requested, :func:`create_mesh` builds the dual graph and adds them.
+    Use :func:`create_hybrid_cell_partitioner` if the partitioner itself
+    needs the dual graph.
 
     ``part`` also receives optional node weights, matching
     :data:`PartitioningFunc`; :func:`create_mesh` supplies its

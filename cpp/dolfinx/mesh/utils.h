@@ -30,6 +30,7 @@
 #include <dolfinx/graph/AdjacencyList.h>
 #include <dolfinx/graph/ordering.h>
 #include <dolfinx/graph/partition.h>
+#include <dolfinx/graph/partitioners.h>
 #include <exception>
 #include <format>
 #include <functional>
@@ -1363,15 +1364,15 @@ std::vector<double> compute_cell_centroids(
 /// graph::hybrid_partition_fn.
 /// @param[in] ghosting Flag to enable ghosting of the output cell
 /// distribution. Passed on to `partitioner` if it holds a
-/// graph::partition_fn or a graph::hybrid_partition_fn; has no
-/// effect if it holds a graph::geom_partition_fn, which can never
-/// ghost.
+/// graph::partition_fn or a graph::hybrid_partition_fn. If it holds a
+/// graph::geom_partition_fn, the ghost cells are computed here from the
+/// cell owners and the mesh dual graph.
 /// @param[in] max_facet_to_cell_links Bound on the number of cells a
 /// facet must be connected to for it to be considered *matched* (not
 /// on boundary for non-branching meshes). Used to build the mesh dual
 /// graph if `partitioner` holds a graph::partition_fn or a
-/// graph::hybrid_partition_fn; has no effect if it holds a
-/// graph::geom_partition_fn, which never needs the dual graph.
+/// graph::hybrid_partition_fn, or if `ghosting` is true. A
+/// graph::geom_partition_fn does not need the dual graph otherwise.
 /// @param[in] num_threads Number of threads to use. Must be >= 1.
 /// @param[in] commg Communicator that `x` is distributed on. Used only
 /// if `partitioner` holds a graph::geom_partition_fn or a
@@ -1420,6 +1421,11 @@ partition_cells(MPI_Comm comm, MPI_Comm commt,
     const bool needs_centroids
         = std::holds_alternative<graph::geom_partition_fn>(partitioner.fn)
           or std::holds_alternative<graph::hybrid_partition_fn>(partitioner.fn);
+    // A geometric partitioner computes only the owner of each cell, so
+    // ghost cells must be found from the dual graph
+    const bool geom_ghosting
+        = ghosting and dolfinx::MPI::size(comm) > 1
+          and std::holds_alternative<graph::geom_partition_fn>(partitioner.fn);
     std::vector<std::vector<std::int64_t>> topology(num_cell_types);
     std::vector<std::span<const std::int64_t>> topology_view(num_cell_types);
     if (needs_centroids or commt != MPI_COMM_NULL)
@@ -1455,12 +1461,22 @@ partition_cells(MPI_Comm comm, MPI_Comm commt,
           {
             int size = dolfinx::MPI::size(comm);
             const auto& p = std::get<graph::geom_partition_fn>(partitioner.fn);
-            dest = graph::regular_adjacency_list(
-                p(comm, size, std::span<const double>(centroid), xshape[1],
-                  partitioner.node_weights),
-                1);
+            std::vector<int> part
+                = p(comm, size, std::span<const double>(centroid), xshape[1],
+                    partitioner.node_weights);
+            if (part.size() * xshape[1] != centroid.size())
+            {
+              throw std::runtime_error("Geometric partitioner must return one "
+                                       "destination for each cell.");
+            }
+            dest = graph::regular_adjacency_list(std::move(part), 1);
           },
           error);
+
+      // The ghost computation below is collective over `commt`, so it
+      // must not start if the partitioner failed on any rank
+      if (geom_ghosting)
+        mpi_check(comm, "Cell partitioning", error);
     }
 
     if (commt != MPI_COMM_NULL)
@@ -1475,12 +1491,13 @@ partition_cells(MPI_Comm comm, MPI_Comm commt,
       try_locally(
           [&dest, &comm, &commt, &celltypes, &topology_view,
            &max_facet_to_cell_links, &num_threads, &partitioner, &centroid,
-           &ghosting, &local_dual_graph]
+           &ghosting, &local_dual_graph, geom_ghosting]
           {
             int size = dolfinx::MPI::size(comm);
             // Shared by the graph::partition_fn and
-            // graph::hybrid_partition_fn alternatives below: neither has any
-            // other way to obtain the mesh dual graph.
+            // graph::hybrid_partition_fn alternatives below, which have no
+            // other way to obtain the mesh dual graph, and by the ghosting
+            // for a graph::geom_partition_fn.
             auto dual_graph
                 = [&commt, &celltypes, &topology_view, &max_facet_to_cell_links,
                    &num_threads, size,
@@ -1494,11 +1511,24 @@ partition_cells(MPI_Comm comm, MPI_Comm commt,
               return std::move(distributed);
             };
 
-            // `dest` is already correct for graph::geom_partition_fn (set
-            // above); skip the visit's dispatch (and the AdjacencyList
-            // copy an unconditional assignment would cost) for that case.
-            if (!std::holds_alternative<graph::geom_partition_fn>(
-                    partitioner.fn))
+            // For graph::geom_partition_fn, `dest` holds the cell owners
+            // (set above). Add the ranks that need a cell as a ghost, if
+            // required, and skip the visit's dispatch.
+            if (geom_ghosting)
+            {
+              graph::AdjacencyList<std::int64_t> g = dual_graph();
+              const std::int64_t num_nodes = g.num_nodes();
+              std::vector<std::int64_t> node_disp(dolfinx::MPI::size(commt) + 1,
+                                                  0);
+              MPI_Allgather(&num_nodes, 1, MPI_INT64_T, node_disp.data() + 1, 1,
+                            MPI_INT64_T, commt);
+              std::partial_sum(node_disp.begin(), node_disp.end(),
+                               node_disp.begin());
+              dest = graph::compute_destination_ranks(commt, g, node_disp,
+                                                      dest.array());
+            }
+            else if (!std::holds_alternative<graph::geom_partition_fn>(
+                         partitioner.fn))
             {
               dest = std::visit(
                   [&dual_graph, &commt, size, &centroid, &partitioner,
@@ -1666,8 +1696,9 @@ partition_cells(MPI_Comm comm, MPI_Comm commt,
 /// graph::AnyPartitionFunction.
 /// @param[in] ghost_mode Ghost mode of the created mesh, passed to
 /// `partitioner` if it holds a graph::partition_fn or a
-/// graph::hybrid_partition_fn. Has no effect if it holds a
-/// graph::geom_partition_fn, which can never ghost.
+/// graph::hybrid_partition_fn. If it holds a graph::geom_partition_fn,
+/// this function builds the mesh dual graph to find the ghost cells
+/// when ghosting is requested.
 /// @param[in] max_facet_to_cell_links Bound on the number of cells a
 /// facet can be connected to.
 /// @param[in] num_threads Number threads to use in mesh construction.

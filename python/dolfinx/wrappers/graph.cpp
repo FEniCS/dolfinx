@@ -312,9 +312,10 @@ void graph(nb::module_& m)
       "partitioning function. Pass the result as create_mesh's "
       "partitioner argument; create_mesh supplies the cell centroids "
       "itself from whatever coordinate data it is given. The resulting "
-      "partitioner never ghosts: it has no cell topology, so it cannot "
-      "build the mesh dual graph. Use create_hybrid_cell_partitioner for "
-      "a partitioner that also needs the dual graph.");
+      "partitioner computes only the owner of each cell; create_mesh "
+      "adds ghost cells, if requested. Use "
+      "create_hybrid_cell_partitioner for a partitioner that also needs "
+      "the dual graph.");
 
   m.def(
       "create_hybrid_cell_partitioner",

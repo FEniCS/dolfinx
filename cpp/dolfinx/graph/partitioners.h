@@ -146,7 +146,7 @@ graph::partition_fn repartitioner(double ipc2redist = 1000.0,
 /// `nparts` must equal the communicator size.
 ///
 /// @note ::geom_partition_fn has no graph, so this has no `ghosting`
-/// parameter and is never asked to ghost.
+/// parameter. mesh::create_mesh adds ghost cells, if requested.
 ///
 /// @param[in] comm MPI Communicator that the graph is distributed
 /// across.
