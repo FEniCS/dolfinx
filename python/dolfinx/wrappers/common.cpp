@@ -63,7 +63,6 @@ void common(nb::module_& m)
   // DOLFINx templates that they instantiate.
   m.attr("git_commit_hash") = dolfinx::git_commit_hash();
   m.attr("has_adios2") = dolfinx::has_adios2();
-  m.attr("has_complex_ufcx_kernels") = dolfinx::has_complex_ufcx_kernels();
   m.attr("has_debug") = dolfinx::has_debug();
   m.attr("has_debug_wrappers") = dolfinx::has_debug_caller();
   m.attr("has_hdf5") = dolfinx::has_hdf5();

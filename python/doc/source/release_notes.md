@@ -142,6 +142,49 @@ the number of threads.
 - In C++, `graph::reorder_rcm` takes a required `num_threads` argument.
   In Python, `graph.reorder_rcm` accepts an optional `num_threads`.
 
+### Correct dofmaps for collapsed vector-valued subspaces
+
+**Authors**: [Jørgen S. Dokken](https://github.com/jorgensd) and [Garth N.
+Wells](https://github.com/garth-wells)
+
+Collapsing a vector-valued subspace of a mixed space gave a wrong dofmap when
+the element permutes its dofs, e.g. Lagrange elements of degree 3 or higher.
+Functions in the collapsed space, such as the velocity of a P3–P2 Taylor–Hood
+pair, were silently wrong. Versions 0.2.0 to 0.12.0 are affected.
+
+**Breaking changes**
+
+- The C++ function `fem::DofMap::collapse` has a new required argument,
+  `permute_inv`, after `topology`. Pass `nullptr` if the element does not
+  permute its dofs. `FunctionSpace::collapse` is unchanged.
+- The C++ functions `fem::create_dofmap` and `fem::create_dofmaps` take a
+  `const` topology and no longer create the mesh entities and cell
+  permutations that they need. Call the new `fem::create_dof_entities`
+  first, and `mesh::Topology::create_cell_permutations` if the element
+  permutes its dofs. `fem::create_functionspace` and the Python interface
+  are unchanged.
+
+[#4840](https://github.com/FEniCS/dolfinx/pull/4840).
+
+### Complex numbers on Windows
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+Forms and expressions with complex scalar types are supported on
+Windows. The Microsoft compiler does not support the C99 complex types,
+so on Windows the Python interface generates and compiles complex
+kernels as C++. Pass `--language C++` when running `ffcx` directly to
+generate complex kernels for this compiler. On all platforms, C++
+kernels can be selected for any scalar type with
+`form_compiler_options={"language": "C++"}`.
+
+**Breaking changes**
+
+- `has_complex_ufcx_kernels` (C++ and Python) and the C++ macro
+  `DOLFINX_NO_STDC_COMPLEX_KERNELS` have been removed.
+
+[#4822](https://github.com/FEniCS/dolfinx/pull/4822).
+
 ### Intel macOS wheels
 
 DOLFINx has stopped building wheels for Intel Macs (`macosx_x86_64`).
@@ -227,6 +270,19 @@ Python wrappers by `dolfinx.has_debug_wrappers`.
 - `dolfinx.has_debug` in Python previously reported the build mode of
   the wrappers. Use `dolfinx.has_debug_wrappers` for this.
 - In C++, `dolfinx::has_debug` is no longer `consteval`.
+
+### Removed low-level dofmap binding
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+**Breaking changes**
+
+- `dolfinx.cpp.fem.build_dofmap` is removed. It did not correct the dof
+  ordering on each cell for elements that need it, e.g. Lagrange elements
+  of degree 3 or higher. Use `dolfinx.fem.functionspace` and its `dofmap`
+  instead.
+
+[#4848](https://github.com/FEniCS/dolfinx/pull/4848).
 
 ## v0.12.0
 
