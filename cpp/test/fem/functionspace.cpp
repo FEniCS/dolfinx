@@ -19,13 +19,19 @@
 #include <dolfinx/fem/FunctionSpace.h>
 #include <dolfinx/fem/dofmapbuilder.h>
 #include <dolfinx/fem/functionspace_factory.h>
+#include <dolfinx/graph/AdjacencyList.h>
+#include <dolfinx/graph/partition.h>
 #include <dolfinx/mesh/Mesh.h>
 #include <dolfinx/mesh/Topology.h>
 #include <dolfinx/mesh/cell_types.h>
 #include <dolfinx/mesh/generation.h>
 #include <dolfinx/mesh/types.h>
+#include <dolfinx/mesh/utils.h>
 #include <memory>
 #include <mpi.h>
+#include <numeric>
+#include <set>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
@@ -49,6 +55,47 @@ std::shared_ptr<const fem::FiniteElement<double>> create_mixed_element()
       std::vector<fem::BasixElementData<double>>{
           {P2, std::vector<std::size_t>{2}}, {P1}},
       2);
+}
+
+// Reordering function that keeps the order and copies the dof graph to
+// `graph`
+auto copy_graph(graph::AdjacencyList<std::int32_t>& graph)
+{
+  return [&graph](const graph::AdjacencyList<std::int32_t>& g)
+  {
+    graph = g;
+    std::vector<int> map(g.num_nodes());
+    std::iota(map.begin(), map.end(), 0);
+    return map;
+  };
+}
+
+// Check that the dof graph connects the owned dofs that share a cell
+void check_dof_graph(const mesh::Topology& topology,
+                     const std::vector<fem::ElementDofLayout>& layouts)
+{
+  // The order is kept, so the graph uses the returned dof indices
+  graph::AdjacencyList<std::int32_t> graph(0);
+  auto [map, bs, dofmaps] = fem::build_dofmap_data(
+      topology.comm(), topology, layouts, copy_graph(graph), 1);
+
+  const std::int32_t num_owned = map.size_local();
+  std::vector<std::set<std::int32_t>> links(num_owned);
+  REQUIRE(dofmaps.size() == layouts.size());
+  for (std::size_t k = 0; k < layouts.size(); ++k)
+  {
+    const std::size_t width = layouts[k].num_dofs();
+    for (std::size_t c = 0; c < dofmaps[k].size(); c += width)
+    {
+      std::span<const std::int32_t> dofs(dofmaps[k].data() + c, width);
+      for (std::int32_t i : dofs)
+        for (std::int32_t j : dofs)
+          if (i != j and i < num_owned and j < num_owned)
+            links[i].insert(j);
+    }
+  }
+
+  CHECK(graph == graph::AdjacencyList<std::int32_t>(links));
 }
 } // namespace
 
@@ -127,21 +174,58 @@ TEST_CASE("Threaded dofmap data matches serial", "[functionspace]")
       fem::CoordinateElement<double>(mesh::CellType::tetrahedron, 2)
           .create_dof_layout()};
 
-  auto [map0, bs0, dofmaps0]
-      = fem::build_dofmap_data(MPI_COMM_WORLD, *topology, layouts, nullptr, 1);
+  graph::AdjacencyList<std::int32_t> graph(0);
+  auto [map0, bs0, dofmaps0] = fem::build_dofmap_data(
+      MPI_COMM_WORLD, *topology, layouts, copy_graph(graph), 1);
+  const graph::AdjacencyList<std::int32_t> graph0 = graph;
   for (int num_threads : {2, 3, 64})
   {
     auto [map, bs, dofmaps] = fem::build_dofmap_data(
-        MPI_COMM_WORLD, *topology, layouts, nullptr, num_threads);
+        MPI_COMM_WORLD, *topology, layouts, copy_graph(graph), num_threads);
     CHECK(bs == bs0);
     CHECK(map.size_local() == map0.size_local());
     CHECK(std::ranges::equal(map.ghosts(), map0.ghosts()));
     CHECK(dofmaps == dofmaps0);
+    CHECK(graph == graph0);
   }
 
   CHECK_THROWS_AS(
       fem::build_dofmap_data(MPI_COMM_WORLD, *topology, layouts, nullptr, 0),
       std::invalid_argument);
+}
+
+TEST_CASE("Dof graph connects dofs that share a cell", "[functionspace]")
+{
+  mesh::Mesh<double> mesh = mesh::create_box<double>(
+      MPI_COMM_WORLD, {{{0, 0, 0}, {1, 1, 1}}}, {4, 4, 4},
+      mesh::CellType::tetrahedron, {}, mesh::GhostMode::shared_facet);
+  mesh.topology()->create_entities(1);
+  check_dof_graph(*mesh.topology(), {fem::CoordinateElement<double>(
+                                         mesh::CellType::tetrahedron, 2)
+                                         .create_dof_layout()});
+}
+
+TEST_CASE("Dof graph for a mesh with two cell types", "[functionspace]")
+{
+  // Two triangles on [0, 1]^2 and a quadrilateral on [1, 2]x[0, 1]
+  const std::vector<std::int64_t> triangles{0, 1, 2, 1, 2, 3};
+  const std::vector<std::int64_t> quads{1, 4, 3, 5};
+  const std::vector<double> x{0, 0, 1, 0, 0, 1, 1, 1, 2, 0, 2, 1};
+  const std::vector<fem::CoordinateElement<double>> elements{
+      fem::CoordinateElement<double>(mesh::CellType::triangle, 1),
+      fem::CoordinateElement<double>(mesh::CellType::quadrilateral, 1)};
+  mesh::Mesh<double> mesh = mesh::create_mesh(
+      MPI_COMM_SELF, MPI_COMM_SELF, {triangles, quads}, elements, MPI_COMM_SELF,
+      x, {x.size() / 2, 2},
+      graph::Partitioner{.fn = graph::partition_fn(nullptr)},
+      mesh::GhostMode::none, 2, 1);
+  mesh.topology_mutable()->create_entities(1);
+  check_dof_graph(
+      *mesh.topology(),
+      {fem::CoordinateElement<double>(mesh::CellType::triangle, 2)
+           .create_dof_layout(),
+       fem::CoordinateElement<double>(mesh::CellType::quadrilateral, 2)
+           .create_dof_layout()});
 }
 
 TEST_CASE("Nested component of an element dof layout", "[functionspace]")

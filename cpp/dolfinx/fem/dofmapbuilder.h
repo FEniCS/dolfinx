@@ -34,8 +34,9 @@ class DofMap;
 /// @param[in] element_dof_layouts The element dof layouts for each cell
 /// type in `topology`.
 /// @param[in] reorder_fn Graph reordering function that is applied to
-/// the dofmaps. If empty (`nullptr`), no graph reordering is applied.
-/// @param[in] num_threads Number of threads to use. Must be >= 1.
+/// the dofmaps. If empty (`nullptr`), the dofmaps are not reordered.
+/// @param[in] num_threads Number of threads to use. Must be >= 1. It is
+/// not passed to `reorder_fn`.
 /// @return The index map, block size, and dofmaps for each element type
 /// @note The dofmaps are not un-permuted. If the element needs dof
 /// permutations, the caller must apply the inverse permutation to the
