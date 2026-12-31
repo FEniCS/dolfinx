@@ -24,6 +24,8 @@
 #include <dolfinx/mesh/cell_types.h>
 #include <dolfinx/mesh/utils.h>
 #include <numeric>
+#include <optional>
+#include <random>
 #include <span>
 #include <stdexcept>
 #include <vector>
@@ -170,6 +172,59 @@ TEST_CASE("SFC point partition", "[partition_sfc]")
     graph::AdjacencyList<std::int32_t> part1 = graph::regular_adjacency_list(
         partition(comm, 1, x, 1, std::nullopt), 1);
     CHECK(std::ranges::all_of(part1.array(), [](int p) { return p == 0; }));
+  }
+}
+
+TEST_CASE("SFC point partition balance", "[partition_sfc]")
+{
+  // Points on all ranks cover the whole domain, in no particular order,
+  // with points on rank 0 only in the second case
+  MPI_Comm comm = MPI_COMM_WORLD;
+  const int rank = dolfinx::MPI::rank(comm);
+  constexpr int nparts = 7;
+
+  for (bool all_ranks : {true, false})
+  {
+    for (int gdim = 1; gdim <= 3; ++gdim)
+    {
+      const int num_points = all_ranks or rank == 0 ? 20000 : 0;
+      std::mt19937 generator(rank);
+      std::vector<double> x(num_points * gdim);
+      for (double& v : x)
+        v = generator() / 4294967296.0;
+      std::vector<std::int32_t> weights(num_points);
+      for (std::int32_t& w : weights)
+        w = 1 + generator() % 5;
+      const std::vector<std::int32_t> ones(num_points, 1);
+
+      for (auto partition :
+           {&graph::partition_sfc_morton, &graph::partition_sfc_hilbert})
+      {
+        auto check_balance = [&](const std::vector<int>& part,
+                                 const std::vector<std::int32_t>& w)
+        {
+          REQUIRE(part.size() == std::size_t(num_points));
+          std::vector<std::int64_t> local(nparts, 0), total(nparts, 0);
+          for (int i = 0; i < num_points; ++i)
+            local.at(part[i]) += w[i];
+          MPI_Allreduce(local.data(), total.data(), nparts, MPI_INT64_T,
+                        MPI_SUM, comm);
+          const std::int64_t sum
+              = std::accumulate(total.begin(), total.end(), std::int64_t(0));
+          CHECK(*std::ranges::max_element(total) * nparts <= 1.05 * sum);
+        };
+
+        const std::vector<int> part
+            = partition(comm, nparts, x, gdim, std::nullopt);
+        check_balance(part, ones);
+        CHECK(partition(comm, nparts, x, gdim,
+                        std::span<const std::int32_t>(ones))
+              == part);
+        check_balance(partition(comm, nparts, x, gdim,
+                                std::span<const std::int32_t>(weights)),
+                      weights);
+      }
+    }
   }
 }
 

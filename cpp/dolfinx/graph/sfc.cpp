@@ -78,7 +78,7 @@ struct MortonKey
 constexpr int pcx_rank_limit = 10000;
 
 /// Number of samples per output partition.
-constexpr int oversample = 32;
+constexpr int oversample = 256;
 
 /// @brief A plan for routing values to the MPI rank that "owns" them,
 /// via a sparse neighbourhood exchange.
@@ -777,18 +777,22 @@ partition_by_curve(MPI_Comm comm, int nparts, std::span<const double> x,
 
   if (n > 0)
   {
-    // Sample j is the first point whose cumulative weight exceeds
-    // target j. With weights, targets are computed in double, since
-    // local_total * j can overflow std::int64_t -- harmless here, as it
-    // only picks which local point becomes sample j, not a value
-    // needing exactness.
+    // Divide the local cumulative weight into n equal ranges. Sample j
+    // is the first point whose cumulative weight exceeds target j,
+    // which lies in range j. The position in the range differs between
+    // ranks: if ranks have points from the same region, e.g. for a mesh
+    // with cells in no particular order, using the same position would
+    // give almost the same samples on every rank, and so splitters that
+    // are no better than from the samples of one rank. Targets are
+    // computed in double, since the product can overflow std::int64_t
+    // -- harmless here, as it only picks which local point becomes
+    // sample j, not a value needing exactness.
+    const double shift = (rank + 0.5) / size;
     std::vector<std::int64_t> targets(n);
     for (std::size_t j = 0; j < n; ++j)
     {
-      targets[j]
-          = weights ? static_cast<std::int64_t>(static_cast<double>(local_total)
-                                                * static_cast<double>(j) / n)
-                    : static_cast<std::int64_t>((j * num_points) / n);
+      targets[j] = static_cast<std::int64_t>(static_cast<double>(local_total)
+                                             * (j + shift) / n);
     }
 
     if (!weights)
