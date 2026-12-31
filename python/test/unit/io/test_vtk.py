@@ -39,6 +39,12 @@ def test_save_1d_mesh_subdir(tempdir) -> None:
         vtk.write_mesh(mesh, 1)
 
 
+@pytest.mark.parametrize("mode", [FileMode.read, FileMode.append, "r", "a"])
+def test_unsupported_file_mode(tempdir, mode) -> None:
+    with pytest.raises(ValueError, match="VTKFile only supports write mode"):
+        VTKFile(MPI.COMM_WORLD, Path(tempdir, "unsupported.pvd"), mode)
+
+
 @pytest.mark.parametrize("cell_type", cell_types_2D)
 def test_save_2d_mesh(tempdir, cell_type) -> None:
     mesh = create_unit_square(MPI.COMM_WORLD, 32, 32, cell_type=cell_type)
