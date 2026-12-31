@@ -1,6 +1,6 @@
 target_sources(
   dolfinx
-  PRIVATE ordering.cpp partition.cpp partitioners.cpp sfc.cpp utils.cpp
+  PRIVATE kmeans.cpp ordering.cpp partition.cpp partitioners.cpp sfc.cpp utils.cpp
 )
 
 target_sources(
@@ -10,6 +10,7 @@ target_sources(
       FILES
         AdjacencyList.h
         dolfinx_graph.h
+        kmeans.h
         ordering.h
         partition.h
         partitioners.h

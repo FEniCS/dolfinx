@@ -34,6 +34,7 @@ __all__ = [
     "distribute",
     "partition",
     "partition_hilbert",
+    "partition_kmeans",
     "partition_morton",
     "partitioner",
     "reorder_hilbert",
@@ -297,6 +298,7 @@ if _partitioner_kahip is not None:
 
 partition_morton = GeometricPartitioner(_cpp.graph.partition_morton)
 partition_hilbert = GeometricPartitioner(_cpp.graph.partition_hilbert)
+partition_kmeans = GeometricPartitioner(_cpp.graph.partition_kmeans)
 _partitioner_parmetis_geom = getattr(_cpp.graph, "partitioner_parmetis_geom", None)
 if _partitioner_parmetis_geom is not None:
     partitioner_parmetis_geom = GeometricPartitioner(_partitioner_parmetis_geom)

@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/graph/AdjacencyList.h>
+#include <dolfinx/graph/kmeans.h>
 #include <dolfinx/graph/ordering.h>
 #include <dolfinx/graph/partition.h>
 #include <dolfinx/graph/partitioners.h>
@@ -235,8 +236,9 @@ void graph(nb::module_& m)
       m, "GeometricPartitioner",
       "Cell partitioner using cell positions rather than the mesh dual "
       "graph, e.g. create_geometric_cell_partitioner's result, or the "
-      "partition_morton, partition_hilbert and partitioner_parmetis_geom "
-      "built-ins. Pass it as create_mesh's partitioner argument; it is "
+      "partition_morton, partition_hilbert, partition_kmeans and "
+      "partitioner_parmetis_geom built-ins. Pass it as create_mesh's "
+      "partitioner argument; it is "
       "also directly callable for low-level use, e.g. via "
       "compute_cell_centroids.")
       .def(
@@ -257,13 +259,15 @@ void graph(nb::module_& m)
           "Compute the destination rank for each row of x (cell centroids, "
           "not raw node coordinates -- see compute_cell_centroids).");
 
-  // partition_morton, partition_hilbert and partitioner_parmetis_geom
-  // take no configuration, so they are plain GeometricPartitioner
-  // attributes rather than factory functions.
+  // partition_morton, partition_hilbert, partition_kmeans and
+  // partitioner_parmetis_geom take no configuration, so they are plain
+  // GeometricPartitioner attributes rather than factory functions.
   m.attr("partition_morton")
       = GeometricPartitioner{dolfinx::graph::partition_sfc_morton};
   m.attr("partition_hilbert")
       = GeometricPartitioner{dolfinx::graph::partition_sfc_hilbert};
+  m.attr("partition_kmeans")
+      = GeometricPartitioner{dolfinx::graph::partition_kmeans};
 #ifdef HAS_PARMETIS
   m.attr("partitioner_parmetis_geom")
       = GeometricPartitioner{dolfinx::graph::parmetis::geom_partitioner};
