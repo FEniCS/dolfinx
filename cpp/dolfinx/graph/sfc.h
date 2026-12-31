@@ -22,7 +22,8 @@ namespace dolfinx::graph
 /// @brief Partition points into `nparts` groups using a Morton ('Z-order')
 /// space-filling curve.
 ///
-/// Points are ordered by their Morton keys in the global bounding box and
+/// Points are ordered by their Morton keys in the smallest cube (square in
+/// 2D) that holds the global bounding box, with the same lower corner, and
 /// divided into groups with approximately equal numbers of points or total
 /// weight. For improved spatial locality, see ::partition_sfc_hilbert.
 ///

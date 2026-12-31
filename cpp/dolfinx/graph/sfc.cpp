@@ -478,13 +478,15 @@ std::vector<std::uint64_t> compute_sfc_keys(std::span<const double> x,
                                             std::size_t num_points,
                                             const std::array<double, 6>& extent)
 {
+  // Use the same scale for all directions. Scaling each direction by its
+  // own width would stretch the curve with the bounding box, e.g. for a
+  // long channel or a thin plate, and partitions would be long and thin,
+  // with large interfaces.
   constexpr double range = (1 << nbits) - 1;
-  std::array<double, gdim> scale;
+  double width = 0;
   for (int d = 0; d < gdim; ++d)
-  {
-    const double width = extent[3 + d] + extent[d];
-    scale[d] = width > 0 ? range / width : 0;
-  }
+    width = std::max(width, extent[3 + d] + extent[d]);
+  const double scale = width > 0 ? range / width : 0;
 
   std::vector<std::uint64_t> keys(num_points);
   for (std::size_t i = 0; i < num_points; ++i)
@@ -492,8 +494,7 @@ std::vector<std::uint64_t> compute_sfc_keys(std::span<const double> x,
     std::array<std::uint32_t, gdim> c;
     for (int d = 0; d < gdim; ++d)
     {
-      c[d] = static_cast<std::uint32_t>(scale[d]
-                                        * (x[gdim * i + d] + extent[d]));
+      c[d] = static_cast<std::uint32_t>(scale * (x[gdim * i + d] + extent[d]));
     }
     keys[i] = Key::template compute<gdim>(c);
   }

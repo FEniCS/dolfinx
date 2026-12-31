@@ -329,6 +329,39 @@ TEST_CASE("SFC curve properties", "[partition_sfc]")
   CHECK(max_step(curve_order(&graph::partition_sfc_morton)) > 1);
 }
 
+TEST_CASE("SFC partition of a long domain", "[partition_sfc]")
+{
+  // Partitions of a grid of 64 x 8 points should be squares of 8 x 8
+  // points, and not follow the shape of the domain
+  constexpr int k = 8;
+  std::vector<double> x;
+  for (int i = 0; i < k * k; ++i)
+  {
+    for (int j = 0; j < k; ++j)
+      x.insert(x.end(), {double(i), double(j)});
+  }
+
+  for (auto partition :
+       {&graph::partition_sfc_morton, &graph::partition_sfc_hilbert})
+  {
+    const std::vector<int> part
+        = partition(MPI_COMM_SELF, k, x, 2, std::nullopt);
+    REQUIRE(part.size() == x.size() / 2);
+
+    std::vector<int> block_part(k, -1);
+    for (std::size_t p = 0; p < part.size(); ++p)
+    {
+      int& b = block_part[p / (k * k)];
+      if (b < 0)
+        b = part[p];
+      CHECK(part[p] == b);
+    }
+    std::ranges::sort(block_part);
+    for (int i = 0; i < k; ++i)
+      CHECK(block_part[i] == i);
+  }
+}
+
 TEST_CASE("Geometric cell reordering", "[geometric_partitioner]")
 {
   const std::vector<std::int64_t> cells = {0, 1, 2, 1, 3, 2};
