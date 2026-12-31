@@ -207,7 +207,7 @@ int main(int argc, char* argv[])
 
     // Get list of all boundary facets
     mesh->topology()->create_connectivity(1, 2);
-    std::vector bfacets = mesh::exterior_facet_indices(*mesh->topology());
+    std::vector bfacets = mesh::exterior_facet_indices(*mesh->topology(), 0);
 
     // Get facets with boundary condition on u
     std::vector<std::int32_t> dfacets = mesh::locate_entities_boundary(

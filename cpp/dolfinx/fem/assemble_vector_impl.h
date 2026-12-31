@@ -18,6 +18,7 @@
 #include <concepts>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
+#include <dolfinx/common/dispatch.h>
 #include <dolfinx/mesh/Geometry.h>
 #include <dolfinx/mesh/Mesh.h>
 #include <dolfinx/mesh/Topology.h>
@@ -118,6 +119,10 @@ void assemble_cells_vector(
                  and std::ranges::size(cells0) == num_cells;
   }
 
+  // Zero once, then during the scatter: a per-cell fill of run-time
+  // length is a memset call, costly next to a low-order kernel.
+  std::ranges::fill(be_b, T(0));
+
   // Iterate over active cells
   for (std::size_t index = 0; index < num_cells; ++index)
   {
@@ -128,20 +133,22 @@ void assemble_cells_vector(
     gather_cell_coordinates(geometry, c, cdofs_b.data());
 
     // Tabulate vector for cell
-    std::ranges::fill(be_b, T(0));
     kernel(be_b.data(), coeffs_data + index * cstride, constants.data(),
            cdofs_b.data(), nullptr, nullptr, nullptr);
     if (p0_set)
       P0(std::span<T>(be_b), cell_info0, c0, 1);
 
-    // Scatter cell vector to 'global' vector array
+    // Scatter cell vector to 'global' vector array, and zero it
     const std::int32_t* dofs
         = dmap_ptr + static_cast<std::ptrdiff_t>(c0) * ndofs;
     for (std::size_t i = 0; i < ndofs; ++i)
     {
       const std::int32_t dof = bs * dofs[i];
       for (int k = 0; k < bs; ++k)
+      {
         b[dof + k] += be_b[bs * i + k];
+        be_b[bs * i + k] = T(0);
+      }
     }
   }
 }
@@ -221,6 +228,10 @@ void assemble_entities_vector(
   const T* coeffs_data = coeffs.data_handle();
   const std::size_t cstride = coeffs.extent(1);
 
+  // Zeroed here and then as it is scattered (see
+  // assemble_cells_vector)
+  std::ranges::fill(be_b, T(0));
+
   for (std::size_t f = 0; f < entities.extent(0); ++f)
   {
     // Cell in the integration domain, local facet index relative to the
@@ -235,18 +246,23 @@ void assemble_entities_vector(
     std::uint8_t perm = perms.empty() ? 0 : perms(cell, local_entity);
 
     // Tabulate element vector
-    std::ranges::fill(be_b, T(0));
     kernel(be_b.data(), coeffs_data + f * cstride, constants.data(),
            cdofs_b.data(), &local_entity, &perm, nullptr);
     if (p0_set)
       P0(std::span<T>(be_b), cell_info0, cell0, 1);
 
-    // Add to global vector
+    // Add to global vector, and zero the element vector
     const std::int32_t* dofs
         = dmap_ptr + static_cast<std::ptrdiff_t>(cell0) * num_dofs;
     for (std::size_t i = 0; i < num_dofs; ++i)
+    {
+      const std::int32_t dof = bs * dofs[i];
       for (int k = 0; k < bs; ++k)
-        b[bs * dofs[i] + k] += be_b[bs * i + k];
+      {
+        b[dof + k] += be_b[bs * i + k];
+        be_b[bs * i + k] = T(0);
+      }
+    }
   }
 }
 
@@ -340,7 +356,9 @@ void assemble_interior_facets_vector(
     std::span dmap1 = cells0[1] >= 0 ? std::span(&dmap(cells0[1], 0), dmap_size)
                                      : std::span<const std::int32_t>();
 
-    // Tabulate element vector
+    // Tabulate element vector. Zeroed per facet, not during the scatter
+    // (see assemble_cells_vector): a side absent from the test function
+    // domain is not scattered.
     std::ranges::fill(be_b, T(0));
     std::array perm = perms.empty()
                           ? std::array<std::uint8_t, 2>{0, 0}
@@ -381,12 +399,6 @@ void assemble_interior_facets_vector(
 ///
 /// @param[in,out] b Vector to be modified.
 /// @param[in] a Bilinear form that generates A.
-/// @param[in] bs0 Block size for the test function dofmap, as
-/// `std::integral_constant<int, BS0>` if known at compile time, or a
-/// plain `int` for the runtime-determined value.
-/// @param[in] bs1 Block size for the trial function dofmap, as
-/// `std::integral_constant<int, BS1>` if known at compile time, or a
-/// plain `int` for the runtime-determined value.
 /// @param[in] constants Constants that appear in `a`.
 /// @param[in] coefficients Coefficients that appear in `a`.
 /// @param[in] bc_values1 Boundary condition 'values'.
@@ -397,22 +409,15 @@ void assemble_interior_facets_vector(
 /// @param[in] alpha Scaling to apply.
 template <dolfinx::scalar T, std::floating_point U, typename V>
   requires AssemblyVector<V, T>
-void lift_bc(V&& b, const Form<T, U>& a, auto bs0, auto bs1,
-             std::span<const T> constants,
+void lift_bc(V&& b, const Form<T, U>& a, std::span<const T> constants,
              const std::map<std::pair<IntegralType, int>,
                             std::pair<std::span<const T>, int>>& coefficients,
              std::span<const T> bc_values1,
              std::span<const std::int8_t> bc_markers1, std::span<const T> x0,
              T alpha)
 {
-  // Deduce runtime block sizes as fallback when compile-time sizes
-  // not given. The block size of the dofmap and indexmap is the same
-  // on all sub-topologies.
-  assert(bs0 == a.function_spaces()[0]->dofmaps().front()->bs());
-  assert(bs1 == a.function_spaces()[1]->dofmaps().front()->bs());
-
-  auto lifting_fn = [bs0, bs1, alpha, &b, &bc_values1, &bc_markers1,
-                     &x0](auto rows, auto cols, auto Ae)
+  auto lifting_fn = [alpha, &b, &bc_values1, &bc_markers1,
+                     &x0](auto rows, auto bs0, auto cols, auto bs1, auto Ae)
   {
     const std::size_t nc = cols.size() * bs1;
     for (std::size_t i = 0; i < cols.size(); ++i)
@@ -522,7 +527,7 @@ void assemble_vector(
       std::span cells0 = L.domain_arg(IntegralType::cell, 0, i, cell_type_idx);
       auto& [coeffs, cstride] = coefficients.at({IntegralType::cell, i});
       assert(cells.size() * cstride == coeffs.size());
-      impl::dispatch_bs(
+      common::impl::dispatch_bs(
           bs,
           [&b, &geometry, &cells, &dofs, &cells0, &P0, &cell_info0, &fn,
            &constants, &coeffs, cstride, &be_b1, &cdofs_b1](auto bs)
@@ -567,7 +572,7 @@ void assemble_vector(
 
       mdspanx22_t facets_mdspan(facets.data(), facets.size() / 4, 2, 2);
       mdspanx22_t facets1_mdspan(facets1.data(), facets1.size() / 4, 2, 2);
-      impl::dispatch_bs(
+      common::impl::dispatch_bs(
           bs,
           [&b, &geometry, &facets_mdspan, &dofs, &facets1_mdspan, &P0,
            &cell_info0, &fn, &constants, &coeffs, &facets, cstride,
@@ -611,7 +616,7 @@ void assemble_vector(
         std::span e1 = L.domain_arg(itg_type, 0, i, 0);
         mdspanx2_t entities1(e1.data(), e1.size() / 2, 2);
         assert((entities.size() / 2) * cstride == coeffs.size());
-        impl::dispatch_bs(
+        common::impl::dispatch_bs(
             bs,
             [&b, &geometry, &entities, &dofs, &entities1, &P0, &cell_info0, &fn,
              &constants, &coeffs, cstride, &perms, &be_b1, &cdofs_b1](auto bs)

@@ -10,6 +10,7 @@
 #include "dolfinx_wrappers/caster_mpi.h"
 #include "dolfinx_wrappers/mpi_wrappers.h"
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
@@ -158,7 +159,8 @@ void mesh(nb::module_& m)
       nb::arg("topology"), nb::arg("dim"), nb::arg("entity_type"),
       nb::arg("num_threads"));
   m.def("compute_connectivity", &dolfinx::mesh::compute_connectivity,
-        nb::arg("topology"), nb::arg("d0"), nb::arg("d1"));
+        nb::arg("topology"), nb::arg("d0"), nb::arg("d1"),
+        nb::arg("num_threads"));
 
   // dolfinx::mesh::EntityMap class
   nb::class_<dolfinx::mesh::EntityMap>(m, "EntityMap", "EntityMap object")
@@ -278,7 +280,7 @@ void mesh(nb::module_& m)
            &dolfinx::mesh::Topology::create_cell_permutations,
            nb::arg("num_threads"))
       .def("create_connectivity", &dolfinx::mesh::Topology::create_connectivity,
-           nb::arg("d0"), nb::arg("d1"))
+           nb::arg("d0"), nb::arg("d1"), nb::arg("num_threads"))
       .def(
           "get_entity_permutations",
           [](const dolfinx::mesh::Topology& self, int dim)
@@ -441,7 +443,7 @@ void mesh(nb::module_& m)
         std::vector<double> centroid
             = dolfinx::mesh::impl::compute_cell_centroids(
                 comm.get(), num_vertices_per_cell, cells, commg.get(),
-                std::span<const double>(x.data(), x.size()), gdim);
+                std::span<const double>(x.data(), x.size()), gdim, 1);
         std::array<std::size_t, 2> cshape
             = {centroid.size() / static_cast<std::size_t>(gdim),
                static_cast<std::size_t>(gdim)};
@@ -457,8 +459,13 @@ void mesh(nb::module_& m)
       "in the same order as cells.");
 
   m.def(
-      "exterior_facet_indices", [](const dolfinx::mesh::Topology& t)
-      { return as_nbarray(dolfinx::mesh::exterior_facet_indices(t)); },
+      "exterior_facet_indices",
+      [](const dolfinx::mesh::Topology& t)
+      {
+        if (t.entity_types(t.dim() - 1).size() > 1)
+          throw std::runtime_error("Multiple facet types in mesh.");
+        return as_nbarray(dolfinx::mesh::exterior_facet_indices(t, 0));
+      },
       nb::arg("topology"));
   m.def(
       "compute_incident_entities",
