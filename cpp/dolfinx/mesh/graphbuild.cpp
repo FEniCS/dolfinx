@@ -17,6 +17,7 @@
 #include <dolfinx/common/log.h>
 #include <dolfinx/common/sort.h>
 #include <dolfinx/common/threading.h>
+#include <dolfinx/common/uninit_vector.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <iterator>
 #include <memory>
@@ -429,7 +430,7 @@ graph::AdjacencyList<std::int64_t> compute_nonlocal_dual_graph(
             }
           }
         });
-    const std::vector<std::int32_t> sort_order
+    const common::uninit_vector<std::int32_t> sort_order
         = dolfinx::sort_by_perm(keys, num_threads);
     timer0.stop();
     timer0.flush();
@@ -831,7 +832,8 @@ mesh::build_local_dual_graph(
   // 3) Sort facets by vertex key
   common::Timer timer3("Compute local part of mesh dual graph: 3");
 
-  std::vector<std::int32_t> perm = dolfinx::sort_by_perm(facets, num_threads);
+  common::uninit_vector<std::int32_t> perm
+      = dolfinx::sort_by_perm(facets, num_threads);
 
   timer3.stop();
   timer3.flush();
@@ -870,7 +872,7 @@ mesh::build_local_dual_graph(
 
   facets_storage.reset();
   cell_storage.reset();
-  perm = std::vector<std::int32_t>();
+  perm = common::uninit_vector<std::int32_t>();
 
   // Concatenate the unmatched facets. Edges are consumed per range
   // below, not joined.

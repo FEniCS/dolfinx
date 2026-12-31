@@ -18,6 +18,7 @@
 #include <dolfinx/common/math.h>
 #include <dolfinx/common/sort.h>
 #include <dolfinx/common/threading.h>
+#include <dolfinx/common/uninit_vector.h>
 #include <dolfinx/fem/ElementDofLayout.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <dolfinx/graph/partition.h>
@@ -204,7 +205,7 @@ std::vector<std::int64_t> mesh::impl::reorder_cells(
     }
 
     // Compute row permutation
-    const std::vector<std::int32_t> perm
+    const common::uninit_vector<std::int32_t> perm
         = dolfinx::sort_by_perm(facets0, num_threads);
 
     // For facets in facets0 that appear only once, store the facet

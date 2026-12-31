@@ -17,6 +17,7 @@
 #include <dolfinx/common/log.h>
 #include <dolfinx/common/sort.h>
 #include <dolfinx/common/threading.h>
+#include <dolfinx/common/uninit_vector.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <format>
 #include <functional>
@@ -333,7 +334,7 @@ build_candidates(std::int32_t e0, std::int32_t e1,
 /// empty if rows are already in entity index order.
 /// @param[in] num_threads Number of threads to use.
 /// @returns Entity index remap, index map and shared entities.
-std::tuple<std::vector<std::int32_t>, common::IndexMap,
+std::tuple<common::uninit_vector<std::int32_t>, common::IndexMap,
            std::vector<std::int32_t>>
 get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
                    std::span<const std::int32_t> entity_list,
@@ -522,7 +523,7 @@ get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
   // Number owned entities first, then the others, each in entity
   // order. Each range marks and counts its owned entities, then numbers
   // its entities from the counts of the ranges before it.
-  std::vector<std::int32_t> local_index(entity_count);
+  common::uninit_vector<std::int32_t> local_index(entity_count);
   std::vector<std::vector<std::int32_t>> interprocess_t(
       common::num_sub_ranges(entity_count, num_threads));
   std::vector<std::int32_t> owned_offsets;
@@ -685,14 +686,14 @@ get_local_indexing(MPI_Comm comm, const common::IndexMap& vertex_map,
 /// @param[out] entity_index Entity label of each instance.
 /// @return First instance of each entity labelled, in label order, and
 /// the positions `[begin, end)` of `sort_order` labelled.
-std::pair<std::vector<std::int32_t>, std::array<std::size_t, 2>>
+std::pair<common::uninit_vector<std::int32_t>, std::array<std::size_t, 2>>
 label_entities(std::span<const std::int32_t> sort_order, std::size_t p0,
                std::size_t p1, std::span<const std::span<std::int32_t>> keys,
                std::span<std::int32_t> entity_index)
 {
   // At most one entity per instance. Reserving avoids regrowth; only
   // the pages written are touched.
-  std::vector<std::int32_t> first_instance;
+  common::uninit_vector<std::int32_t> first_instance;
   first_instance.reserve(p1 - p0);
   const std::array<std::size_t, 2> labelled = dolfinx::for_each_run(
       sort_order, p0, p1, [keys](std::int32_t a, std::int32_t b)
@@ -820,7 +821,7 @@ compute_entities_by_key_matching(
   // An instance of each entity, in entity index order. All instances of
   // an entity hold the same (globally oriented) vertex list, so any one
   // of them describes the entity (see ::label_entities)
-  std::vector<std::int32_t> first_instance;
+  common::uninit_vector<std::int32_t> first_instance;
   {
     // Sorted vertex keys, column-major (one span per vertex)
     std::unique_ptr<std::int32_t[]> entity_list_sorted_storage
@@ -896,7 +897,7 @@ compute_entities_by_key_matching(
         "Compute entities by key matching: number entities");
 
     // Sort the list, so that instances of an entity are consecutive
-    const std::vector<std::int32_t> sort_order
+    const common::uninit_vector<std::int32_t> sort_order
         = dolfinx::sort_by_perm(entity_list_sorted, num_threads);
 
     // Label uniquely. Each range labels its entities from zero; a
@@ -904,7 +905,8 @@ compute_entities_by_key_matching(
     // instance of each entity is grouped by the range that labelled it.
     const int num_ranges
         = common::num_sub_ranges(sort_order.size(), num_threads);
-    std::vector<std::vector<std::int32_t>> first_instance_t(num_ranges);
+    std::vector<common::uninit_vector<std::int32_t>> first_instance_t(
+        num_ranges);
     std::vector<std::array<std::size_t, 2>> labelled_t(num_ranges);
     const std::vector<std::int32_t> label_offsets
         = common::for_each_range_offsets(

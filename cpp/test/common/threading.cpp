@@ -6,11 +6,13 @@
 
 #include <algorithm>
 #include <array>
+#include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/threading.h>
+#include <dolfinx/common/uninit_vector.h>
 #include <functional>
 #include <limits>
 #include <mutex>
@@ -126,42 +128,38 @@ TEST_CASE("for_each_range passes increasing sub-range indices", "[threading]")
     CHECK((ranges.size() == 1 or r[2] - r[1] >= min_size));
 }
 
-TEST_CASE("Concatenate sub-range buffers", "[threading]")
+TEMPLATE_TEST_CASE("Concatenate sub-range buffers", "[threading]",
+                   std::vector<int>, dolfinx::common::uninit_vector<int>)
 {
+  using V = TestType;
+
   SECTION("No buffers")
   {
-    CHECK(dolfinx::common::concatenate(std::vector<std::vector<int>>{}, 1)
-              .empty());
+    CHECK(dolfinx::common::concatenate(std::vector<V>{}, 1).empty());
   }
 
   SECTION("A single buffer retains its storage")
   {
-    std::vector<std::vector<int>> chunks{{1, 2, 3}};
+    std::vector<V> chunks{{1, 2, 3}};
     const int* storage = chunks.front().data();
-    std::vector<int> joined
-        = dolfinx::common::concatenate(std::move(chunks), 1);
+    V joined = dolfinx::common::concatenate(std::move(chunks), 1);
     CHECK(joined.data() == storage);
-    CHECK(joined == std::vector<int>{1, 2, 3});
+    CHECK(joined == V{1, 2, 3});
   }
 
   SECTION("Order is kept, including empty buffers")
   {
-    std::vector<std::vector<int>> chunks{{}, {1, 2}, {}, {3}, {}};
-    CHECK(dolfinx::common::concatenate(std::move(chunks), 1)
-          == std::vector<int>{1, 2, 3});
+    std::vector<V> chunks{{}, {1, 2}, {}, {3}, {}};
+    CHECK(dolfinx::common::concatenate(std::move(chunks), 1) == V{1, 2, 3});
   }
 
   SECTION("Joined using multiple threads")
   {
     // Large enough for several threads
-    std::vector<std::vector<int>> chunks{std::vector<int>(20000, 1),
-                                         {},
-                                         std::vector<int>(5000, 2),
-                                         std::vector<int>(30000, 3)};
-    const std::vector<int> joined
-        = dolfinx::common::concatenate(std::vector(chunks), 1);
+    std::vector<V> chunks{V(20000, 1), {}, V(5000, 2), V(30000, 3)};
+    const V joined = dolfinx::common::concatenate(std::vector(chunks), 1);
     CHECK(dolfinx::common::concatenate(std::move(chunks), 3) == joined);
-    for (const std::vector<int>& c : chunks)
+    for (const V& c : chunks)
       CHECK(c.capacity() == 0);
   }
 
@@ -169,9 +167,9 @@ TEST_CASE("Concatenate sub-range buffers", "[threading]")
   {
     // concatenate takes an rvalue reference, so `chunks` is not moved
     // from
-    std::vector<std::vector<int>> chunks{{1, 2}, {3}};
+    std::vector<V> chunks{{1, 2}, {3}};
     dolfinx::common::concatenate(std::move(chunks), 1);
-    for (const std::vector<int>& c : chunks)
+    for (const V& c : chunks)
       CHECK(c.capacity() == 0);
   }
 }

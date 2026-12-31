@@ -7,6 +7,7 @@
 #pragma once
 
 #include "threading.h"
+#include "uninit_vector.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -18,7 +19,6 @@
 #include <functional>
 #include <iterator>
 #include <limits>
-#include <memory>
 #include <numeric>
 #include <optional>
 #include <ranges>
@@ -356,14 +356,14 @@ void counting_sort(const R& rows, std::span<std::int32_t> out,
 /// @pre `width < x.front().size()`, or common::num_sub_ranges of
 /// `x.front().size()` and `num_threads` is greater than one.
 template <typename S>
-std::vector<std::int32_t> banded_sort(std::span<const S> x,
-                                      typename S::value_type x0_min,
-                                      std::uint64_t width, int num_threads)
+common::uninit_vector<std::int32_t>
+banded_sort(std::span<const S> x, typename S::value_type x0_min,
+            std::uint64_t width, int num_threads)
 {
   const S x0 = x.front();
   const std::size_t n = x0.size();
   const int num_ranges = common::num_sub_ranges(n, num_threads);
-  std::vector<std::int32_t> perm(n);
+  common::uninit_vector<std::int32_t> perm(n);
   if (num_ranges == 1)
   {
     counting_sort(
@@ -379,8 +379,7 @@ std::vector<std::int32_t> banded_sort(std::span<const S> x,
   { return unsigned_distance(x0[i], x0_min) >> shift; };
 
   // Scatter rows into bands, in input order within a band
-  std::unique_ptr<std::int32_t[]> banded
-      = std::make_unique_for_overwrite<std::int32_t[]>(n);
+  common::uninit_vector<std::int32_t> banded(n);
   const std::vector<std::int32_t> band_size = common::counting_scatter(
       n, num_bands, num_threads,
       [&band](std::size_t i0, std::size_t i1, std::span<std::int32_t> count)
@@ -414,7 +413,7 @@ std::vector<std::int32_t> banded_sort(std::span<const S> x,
           const std::size_t r0 = band_start[b0], r1 = band_start[b1];
           if (r0 == r1)
             continue;
-          std::span<const std::int32_t> rows_in(banded.get() + r0, r1 - r0);
+          std::span<const std::int32_t> rows_in(banded.data() + r0, r1 - r0);
           std::span<std::int32_t> rows_out(perm.data() + r0, r1 - r0);
 
           // Buckets [bucket0, bucket_last] of the group
@@ -457,7 +456,8 @@ std::vector<std::int32_t> banded_sort(std::span<const S> x,
 /// @param[in] num_threads Maximum number of threads to use; small
 /// inputs use fewer (see common::num_sub_ranges). Must be >= 1.
 /// @return Permutation array such that `x[k][perm[i]] <=
-/// x[k][perm[i + 1]]` for every column `k`.
+/// x[k][perm[i + 1]]` for every column `k`. It is a
+/// common::uninit_vector, so that threads do not wait for a zero-fill.
 /// @pre All columns in `x` have equal length.
 /// @note Stable: rows that compare equal on every column retain their
 /// relative order from the input, so the result does not depend on
@@ -467,7 +467,7 @@ template <std::ranges::input_range R>
   requires std::ranges::contiguous_range<std::ranges::range_reference_t<R>>
            and std::integral<
                std::ranges::range_value_t<std::ranges::range_reference_t<R>>>
-std::vector<std::int32_t> sort_by_perm(const R& x, int num_threads)
+common::uninit_vector<std::int32_t> sort_by_perm(const R& x, int num_threads)
 {
   using T = std::ranges::range_value_t<std::ranges::range_reference_t<R>>;
   if (num_threads < 1)
@@ -484,7 +484,7 @@ std::vector<std::int32_t> sort_by_perm(const R& x, int num_threads)
   if (width < shape0 or common::num_sub_ranges(shape0, num_threads) > 1)
     return sort_impl::banded_sort(std::span(cols), x0_min, width, num_threads);
 
-  std::vector<std::int32_t> perm(shape0);
+  common::uninit_vector<std::int32_t> perm(shape0);
   std::iota(perm.begin(), perm.end(), 0);
   sort_impl::radix_sort_rows(std::span(perm), std::span(cols));
 
