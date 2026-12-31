@@ -91,8 +91,8 @@ def test_real_function_space_vector(cell_type, dtype) -> None:
 @pytest.mark.parametrize(
     "ftype, stype",
     [
-        pytest.param(np.float32, np.complex64, marks=pytest.mark.xfail_win32_complex),
-        pytest.param(np.float64, np.complex128, marks=pytest.mark.xfail_win32_complex),
+        (np.float32, np.complex64),
+        (np.float64, np.complex128),
     ],
 )
 def test_complex_real_space(ftype, stype) -> None:
