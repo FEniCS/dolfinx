@@ -653,14 +653,14 @@ mesh::impl::vertex_order(std::span<const std::int64_t> cells,
   };
 
   // Sample pairs of consecutive cells, and count the pairs that are far
-  // apart. Data for vertices closer than `far` fits in cache.
-  constexpr std::int64_t far = 4096;
+  // apart. Data for vertices closer than `max_gap` fits in cache.
+  constexpr std::int64_t max_gap = 4096;
   const std::size_t stride = (num_cells / 10000) | 1;
   std::size_t num_far = 0;
   std::size_t num_pairs = 0;
   for (std::size_t c = 1; c < num_cells; c += stride)
   {
-    num_far += std::abs(lowest_vertex(c) - lowest_vertex(c - 1)) > far;
+    num_far += std::abs(lowest_vertex(c) - lowest_vertex(c - 1)) > max_gap;
     ++num_pairs;
   }
   if (4 * num_far < num_pairs)
