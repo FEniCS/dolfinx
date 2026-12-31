@@ -10,6 +10,7 @@
 #include <concepts>
 #include <cstdint>
 #include <dolfinx/common/types.h>
+#include <dolfinx/la/utils.h>
 #include <ranges>
 #include <span>
 #include <type_traits>
@@ -145,7 +146,7 @@ struct DofMapPack
 template <class T>
 concept DofMapPackBase = requires(const std::remove_cvref_t<T>& t) {
   requires MDSpan2Int32<decltype(t.map)>;
-  { t.bs } -> std::convertible_to<int>;
+  requires la::BlockSize<decltype(t.bs)>;
 };
 /// @endcond
 
@@ -315,60 +316,6 @@ void gather_cell_coordinates(GeometryPack<XD, U> geometry, std::int32_t cell,
     for (std::size_t k = 0; k < 3; ++k)
       cdofs[3 * i + k] = src[k];
   }
-}
-
-/// @brief Call `f` with the dofmap block size as a compile-time
-/// constant for the common block sizes, and as a plain `int`
-/// otherwise.
-///
-/// The kernels loop over the block size when scattering the element
-/// tensor, so `std::integral_constant<int, N>` lets that loop unroll
-/// and the offsets fold. Other block sizes take the run-time path.
-///
-/// @param[in] bs Dofmap block size.
-/// @param[in] f Callable invoked with the block size.
-template <class F>
-void dispatch_bs(int bs, F&& f)
-{
-  switch (bs)
-  {
-  case 1:
-    return f(std::integral_constant<int, 1>{});
-  case 3:
-    return f(std::integral_constant<int, 3>{});
-  default:
-    return f(bs);
-  }
-}
-
-/// @brief Call `f` with the test and trial function block sizes as
-/// compile-time constants when they are equal and one of the common
-/// block sizes, and as plain `int`s otherwise.
-///
-/// See the single block size overload. Only matching sizes are
-/// specialised; the mixed cases would multiply instantiations for a
-/// case a bilinear form rarely has.
-///
-/// @param[in] bs0 Test function dofmap block size.
-/// @param[in] bs1 Trial function dofmap block size.
-/// @param[in] f Callable invoked with the two block sizes.
-template <class F>
-void dispatch_bs(int bs0, int bs1, F&& f)
-{
-  if (bs0 == bs1)
-  {
-    switch (bs0)
-    {
-    case 1:
-      return f(std::integral_constant<int, 1>{},
-               std::integral_constant<int, 1>{});
-    case 3:
-      return f(std::integral_constant<int, 3>{},
-               std::integral_constant<int, 3>{});
-    }
-  }
-
-  return f(bs0, bs1);
 }
 } // namespace impl
 } // namespace dolfinx::fem

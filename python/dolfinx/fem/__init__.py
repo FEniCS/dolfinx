@@ -12,6 +12,7 @@ Note:
 
 from dolfinx.cpp.fem import IntegralType as IntegralType
 from dolfinx.fem.assemble import (
+    MatrixInsertionCallback,
     apply_lifting,
     assemble_matrix,
     assemble_matrix_fn,
@@ -79,6 +80,7 @@ __all__ = [
     "Function",
     "FunctionSpace",
     "IntegralType",
+    "MatrixInsertionCallback",
     "apply_lifting",
     "assemble_matrix",
     "assemble_matrix_fn",

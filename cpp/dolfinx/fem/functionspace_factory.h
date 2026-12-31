@@ -72,7 +72,9 @@ ElementDofLayout create_element_dof_layout(const fem::FiniteElement<T>& element,
 /// @param[in] topology Mesh topology
 /// @param[in] permute_inv Function to un-permute dofs. `nullptr`
 /// when transformation is not required.
-/// @param[in] reorder_fn Graph reordering function called on the dofmap
+/// @param[in] reorder_fn Graph reordering function called on the
+/// dofmap. If empty, the dofmap is not reordered.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
 /// @return A new dof map
 DofMap
 create_dofmap(MPI_Comm comm, const ElementDofLayout& layout,
@@ -80,7 +82,8 @@ create_dofmap(MPI_Comm comm, const ElementDofLayout& layout,
               const std::function<void(std::span<std::int32_t>, std::uint32_t)>&
                   permute_inv,
               const std::function<std::vector<int>(
-                  const graph::AdjacencyList<std::int32_t>&)>& reorder_fn);
+                  const graph::AdjacencyList<std::int32_t>&)>& reorder_fn,
+              int num_threads);
 
 /// @brief Create a set of dofmaps on a given topology
 /// @param[in] comm MPI communicator
@@ -88,7 +91,9 @@ create_dofmap(MPI_Comm comm, const ElementDofLayout& layout,
 /// @param[in] topology Mesh topology
 /// @param[in] permute_inv Function to un-permute dofs. `nullptr`
 /// when transformation is not required.
-/// @param[in] reorder_fn Graph reordering function called on the dofmaps
+/// @param[in] reorder_fn Graph reordering function called on the
+/// dofmaps. If empty, the dofmaps are not reordered.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
 /// @return The list of new dof maps
 /// @note The number of layouts must match the number of cell types in the
 /// topology
@@ -98,15 +103,24 @@ std::vector<DofMap> create_dofmaps(
     const std::function<void(std::span<std::int32_t>, std::uint32_t)>&
         permute_inv,
     const std::function<std::vector<int>(
-        const graph::AdjacencyList<std::int32_t>&)>& reorder_fn);
+        const graph::AdjacencyList<std::int32_t>&)>& reorder_fn,
+    int num_threads);
 
-/// @brief NEW Create a function space from a fem::FiniteElement.
+/// @brief Create a function space from a fem::FiniteElement.
+/// @param[in] mesh Mesh that the space is defined on.
+/// @param[in] e Finite element. Its cell type must match the cell type
+/// of `mesh`.
+/// @param[in] reorder_fn Graph reordering function called on the
+/// dofmap. If empty, the dofmap is not reordered.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
+/// @return The function space.
 template <std::floating_point T>
 FunctionSpace<T> create_functionspace(
     std::shared_ptr<mesh::Mesh<T>> mesh,
     std::shared_ptr<const fem::FiniteElement<T>> e,
     std::function<std::vector<int>(const graph::AdjacencyList<std::int32_t>&)>
-        reorder_fn = nullptr)
+        reorder_fn = nullptr,
+    int num_threads = 1)
 {
   // TODO: check cell type of e (need to add method to fem::FiniteElement)
   assert(e);
@@ -122,8 +136,9 @@ FunctionSpace<T> create_functionspace(
   std::function<void(std::span<std::int32_t>, std::uint32_t)> permute_inv
       = e->needs_dof_permutations() ? e->dof_permutation_fn(true, true)
                                     : nullptr;
-  auto dofmap = std::make_shared<const DofMap>(create_dofmap(
-      mesh->comm(), layout, *mesh->topology(), permute_inv, reorder_fn));
+  auto dofmap = std::make_shared<const DofMap>(
+      create_dofmap(mesh->comm(), layout, *mesh->topology(), permute_inv,
+                    reorder_fn, num_threads));
 
   return FunctionSpace(mesh, e, dofmap);
 }
