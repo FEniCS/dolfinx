@@ -203,6 +203,15 @@ TEST_CASE("View or concatenate sub-range buffers", "[threading]")
     CHECK(v.data() == storage.data());
     CHECK(std::ranges::equal(v, std::vector<int>{1, 2, 3}));
   }
+
+  SECTION("Buffers with a different allocator from storage")
+  {
+    const std::vector<dolfinx::common::uninit_vector<int>> chunks{{1, 2}, {3}};
+    std::span<const int> v
+        = dolfinx::common::view_or_concatenate(chunks, storage);
+    CHECK(v.data() == storage.data());
+    CHECK(std::ranges::equal(v, std::vector<int>{1, 2, 3}));
+  }
 }
 
 TEST_CASE("counting_scatter", "[threading]")

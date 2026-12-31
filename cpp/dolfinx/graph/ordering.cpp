@@ -15,11 +15,11 @@
 #include <dolfinx/common/Timer.h>
 #include <dolfinx/common/local_range.h>
 #include <dolfinx/common/log.h>
+#include <dolfinx/common/uninit_vector.h>
 #include <exception>
 #include <functional>
 #include <iterator>
 #include <limits>
-#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <thread>
@@ -30,12 +30,10 @@ using namespace dolfinx;
 
 namespace
 {
-/// @brief Sort `v[start:]` by increasing node degree.
-void sort_by_degree(const graph::AdjacencyList<int>& graph, std::vector<int>& v,
-                    std::size_t start)
+/// @brief Sort `v` by increasing node degree.
+void sort_by_degree(const graph::AdjacencyList<int>& graph, std::span<int> v)
 {
-  std::ranges::sort(std::ranges::subrange(std::next(v.begin(), start), v.end()),
-                    [&graph](int a, int b)
+  std::ranges::sort(v, [&graph](int a, int b)
                     { return graph.num_links(a) < graph.num_links(b); });
 }
 //-----------------------------------------------------------------------------
@@ -55,7 +53,7 @@ void sort_by_degree(const graph::AdjacencyList<int>& graph, std::vector<int>& v,
 /// thread order gives the serial order.
 ///
 /// @return Nodes in level order, and level offsets.
-std::pair<std::vector<int>, std::vector<int>>
+std::pair<common::uninit_vector<int>, std::vector<int>>
 level_structure(const graph::AdjacencyList<int>& graph, int root, bool cm,
                 int num_threads)
 {
@@ -76,7 +74,7 @@ level_structure(const graph::AdjacencyList<int>& graph, int root, bool cm,
   const std::size_t min_level
       = num_threads < 3 ? std::numeric_limits<std::size_t>::max() : 4096;
 
-  std::vector<int> nodes = {root};
+  common::uninit_vector<int> nodes = {root};
   nodes.reserve(graph.num_nodes());
   std::vector<int> level_offsets{0};
   while (true)
@@ -99,7 +97,7 @@ level_structure(const graph::AdjacencyList<int>& graph, int root, bool cm,
         }
       }
       if (cm)
-        sort_by_degree(graph, nodes, start);
+        sort_by_degree(graph, std::span(nodes).subspan(start));
     }
   }
 
@@ -211,7 +209,7 @@ level_structure(const graph::AdjacencyList<int>& graph, int root, bool cm,
               }
             }
             if (cm)
-              sort_by_degree(graph, next, start);
+              sort_by_degree(graph, std::span(next).subspan(start));
           }
           std::swap(found[t], next);
         }
@@ -263,7 +261,7 @@ level_structure(const graph::AdjacencyList<int>& graph, int root, bool cm,
 // Reverse Cuthill-McKee algorithm, finding a reordering for the given
 // graph, operating only on nodes which are yet unlabelled (indicated
 // with -1 in the vector rlabel).
-std::vector<std::int32_t>
+common::uninit_vector<std::int32_t>
 rcm_reorder_unlabelled(const graph::AdjacencyList<std::int32_t>& graph,
                        std::span<const std::int32_t> rlabel, int num_threads)
 {
@@ -308,7 +306,8 @@ rcm_reorder_unlabelled(const graph::AdjacencyList<std::int32_t>& graph,
   // Cuthill-McKee numbering. Sorting each vertex's new neighbours, not
   // each level as a whole, keeps the discovery order the algorithm
   // relies on.
-  std::vector<int> rv = level_structure(graph, v, true, num_threads).first;
+  common::uninit_vector<int> rv
+      = level_structure(graph, v, true, num_threads).first;
 
   // Reverse the numbering -- the "reverse" in Reverse Cuthill-McKee --
   // which tends to reduce profile relative to plain Cuthill-McKee.
@@ -329,7 +328,7 @@ graph::reorder_rcm(const graph::AdjacencyList<std::int32_t>& graph,
 
   const std::int32_t n = graph.num_nodes();
   std::vector<std::int32_t> r(n, -1);
-  std::vector<std::int32_t> rv;
+  common::uninit_vector<std::int32_t> rv;
 
   // Repeat for each disconnected part of the graph
   int count = 0;

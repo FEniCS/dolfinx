@@ -411,7 +411,7 @@ reorder_cells(const graph::Reorder& reorder_fn,
               const std::vector<CellType>& celltypes,
               const std::vector<fem::ElementDofLayout>& doflayouts,
               const std::vector<std::vector<int>>& ghost_owners,
-              std::vector<std::vector<std::int64_t>>& cells,
+              std::vector<common::uninit_vector<std::int64_t>>& cells,
               std::vector<std::span<std::int64_t>>& cells_v,
               std::vector<std::vector<std::int64_t>>& original_idx,
               std::optional<LocalDualGraph> local_dual_graph, int num_threads);
@@ -1409,7 +1409,7 @@ common::uninit_vector<double> compute_cell_centroids(
 /// 4. Local dual graph and unmatched facets, when reusable after
 ///    redistribution.
 template <std::floating_point T>
-std::tuple<std::vector<std::vector<std::int64_t>>,
+std::tuple<std::vector<common::uninit_vector<std::int64_t>>,
            std::vector<std::vector<std::int64_t>>,
            std::vector<std::vector<int>>, std::optional<LocalDualGraph>>
 partition_cells(MPI_Comm comm, MPI_Comm commt,
@@ -1423,7 +1423,7 @@ partition_cells(MPI_Comm comm, MPI_Comm commt,
                 std::array<std::size_t, 2> xshape)
 {
   const std::int32_t num_cell_types = cells.size();
-  std::vector<std::vector<std::int64_t>> cells1(num_cell_types);
+  std::vector<common::uninit_vector<std::int64_t>> cells1(num_cell_types);
   std::vector<std::vector<std::int64_t>> original_idx1(num_cell_types);
   std::vector<std::vector<int>> ghost_owners(num_cell_types);
   std::optional<LocalDualGraph> local_dual_graph;
@@ -1587,8 +1587,7 @@ partition_cells(MPI_Comm comm, MPI_Comm commt,
 
       // Distribute cells (topology, includes higher-order 'nodes') to
       // destination rank
-      std::vector<int> src_ranks;
-      std::tie(cells1[i], src_ranks, original_idx1[i], ghost_owners[i])
+      std::tie(cells1[i], std::ignore, original_idx1[i], ghost_owners[i])
           = graph::build::distribute(
               comm, cells[i], {num_cells, num_cell_nodes}, dest_i, num_threads);
       logger().debug("Got {} cells from distribution", cells1[i].size());
@@ -1616,7 +1615,7 @@ partition_cells(MPI_Comm comm, MPI_Comm commt,
     std::int64_t num_owned = 0;
     for (std::int32_t i = 0; i < num_cell_types; ++i)
     {
-      cells1[i] = std::vector<std::int64_t>(cells[i].begin(), cells[i].end());
+      cells1[i].assign(cells[i].begin(), cells[i].end());
       std::int32_t num_cell_nodes = doflayouts[i].num_dofs();
       original_idx1[i].resize(cells1[i].size() / num_cell_nodes);
       num_owned += original_idx1[i].size();

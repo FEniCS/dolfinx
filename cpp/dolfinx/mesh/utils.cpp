@@ -43,7 +43,7 @@ std::vector<std::int64_t> mesh::impl::reorder_cells(
     const std::vector<CellType>& celltypes,
     const std::vector<fem::ElementDofLayout>& doflayouts,
     const std::vector<std::vector<int>>& ghost_owners,
-    std::vector<std::vector<std::int64_t>>& cells,
+    std::vector<common::uninit_vector<std::int64_t>>& cells,
     std::vector<std::span<std::int64_t>>& cells_v,
     std::vector<std::vector<std::int64_t>>& original_idx,
     std::optional<LocalDualGraph> local_dual_graph, int num_threads)

@@ -262,7 +262,9 @@ TEST_CASE("Threaded mixed-topology mesh creation matches serial",
   // Boundary vertices, which are computed when cells are reordered
   auto boundary_vertices = [&cells, &types, &layouts](int num_threads)
   {
-    std::vector<std::vector<std::int64_t>> c = cells;
+    std::vector<common::uninit_vector<std::int64_t>> c;
+    for (const std::vector<std::int64_t>& cells_i : cells)
+      c.emplace_back(cells_i.begin(), cells_i.end());
     std::vector<std::span<std::int64_t>> c_v(c.begin(), c.end());
     std::vector<std::vector<std::int64_t>> original(2);
     for (std::size_t i = 0; i < types.size(); ++i)

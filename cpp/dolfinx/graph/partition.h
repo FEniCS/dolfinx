@@ -9,6 +9,7 @@
 #include "AdjacencyList.h"
 #include <array>
 #include <cstdint>
+#include <dolfinx/common/uninit_vector.h>
 #include <functional>
 #include <mpi.h>
 #include <optional>
@@ -196,7 +197,8 @@ namespace build
 /// receive it as a ghost.
 /// @param[in] num_threads Number of threads to use. Must be >= 1.
 /// @throws std::invalid_argument If `num_threads < 1`.
-/// @return
+/// @return (1) and (2) are common::uninit_vector%s, so that threads do
+/// not wait for a zero-fill.
 /// 1. Received rows for this process, flattened row-major with shape
 ///    (num_nodes, degree). Rows owned by this process come first,
 ///    followed by any ghost rows.
@@ -205,7 +207,7 @@ namespace build
 /// 4. Owning rank of the ghost rows among (1). This has one entry per
 ///    ghost row -- the trailing rows of (1) -- not one entry per row
 ///    of (1).
-std::tuple<std::vector<std::int64_t>, std::vector<int>,
+std::tuple<common::uninit_vector<std::int64_t>, common::uninit_vector<int>,
            std::vector<std::int64_t>, std::vector<int>>
 distribute(MPI_Comm comm, std::span<const std::int64_t> list,
            std::array<std::size_t, 2> shape,
