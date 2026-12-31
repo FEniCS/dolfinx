@@ -6,14 +6,17 @@
 
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/graph/AdjacencyList.h>
+#include <dolfinx/graph/partition.h>
 #include <dolfinx/graph/partitioners.h>
 #include <dolfinx/graph/utils.h>
 #include <mpi.h>
 #include <numeric>
+#include <random>
 #include <stdexcept>
 #include <vector>
 
@@ -138,5 +141,35 @@ TEST_CASE("Invalid destination rank arguments", "[graph]")
       std::invalid_argument);
   CHECK_THROWS_AS(graph::compute_destination_ranks(
                       MPI_COMM_SELF, graph, node_disp, std::vector<int>{}),
+                  std::invalid_argument);
+}
+
+TEST_CASE("Local-to-local map", "[graph]")
+{
+  // Contiguous global indices from zero, and indices with gaps. There
+  // are enough of them to use several threads.
+  const std::int64_t stride = GENERATE(1, 3);
+  std::vector<std::int64_t> global1(50'000);
+  for (std::size_t i = 0; i < global1.size(); ++i)
+    global1[i] = stride * i;
+  std::vector<std::int64_t> global0 = global1;
+  std::mt19937 engine;
+  std::ranges::shuffle(global0, engine);
+
+  for (int num_threads : {1, 2, 7})
+  {
+    const std::vector<std::int32_t> map
+        = graph::build::compute_local_to_local(global0, global1, num_threads);
+    CHECK(std::ranges::equal(map, global0, {}, [&global1](std::int32_t i)
+                             { return global1[i]; }));
+  }
+}
+
+TEST_CASE("Local index maps reject num_threads < 1", "[graph]")
+{
+  // Includes empty input, e.g. a rank with no cells
+  CHECK_THROWS_AS(graph::build::compute_local_to_global({}, {}, 0),
+                  std::invalid_argument);
+  CHECK_THROWS_AS(graph::build::compute_local_to_local({}, {}, 0),
                   std::invalid_argument);
 }
