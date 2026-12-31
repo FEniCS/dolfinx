@@ -121,7 +121,7 @@ def σ(v, μ, λ):
 
 
 def create_problem(msh: Mesh, ρ: float, ω: float, μ: float, λ: float):
-    """Create the displacement space and the elasticity variational forms."""
+    """Create the displacement space and variational forms."""
     x = ufl.SpatialCoordinate(msh)
     f = ufl.as_vector((ρ * ω**2 * x[0], ρ * ω**2 * x[1], 0.0))
 
@@ -139,7 +139,7 @@ def create_problem(msh: Mesh, ρ: float, ω: float, μ: float, λ: float):
 
 
 def create_boundary_condition(V: FunctionSpace) -> DirichletBC:
-    """Create the homogeneous displacement condition on the two fixed faces."""
+    """Create homogeneous displacement BCs on the two fixed faces."""
     msh = V.mesh
     fdim = msh.topology.dim - 1
     facets = locate_entities_boundary(
@@ -203,7 +203,7 @@ def solve_elasticity(V: FunctionSpace, a: Form, L: Form, bc: DirichletBC) -> Fun
     solver.setFromOptions()
     solver.setOperators(A)
 
-    # Set a monitor, solve the linear system and display the solver configuration.
+    # Set a monitor, solve the system and display the solver configuration.
     uh = Function(V)
     solver.setMonitor(lambda _, its, rnorm: print(f"Iteration: {its}, rel. residual: {rnorm}"))
     solver.solve(b, uh.x.petsc_vec)
