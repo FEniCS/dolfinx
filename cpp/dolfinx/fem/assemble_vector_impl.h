@@ -396,27 +396,24 @@ void assemble_interior_facets_vector(
 /// @brief Find the entities of an integral that have a constrained trial
 /// function (column) dof, i.e. those that can contribute to lifting.
 ///
-/// @param[in] type Integral type.
 /// @param[in] entities1 Integration entities in the trial function mesh
 /// (see Form::domain_arg).
+/// @param[in] width Number of values in `entities1` for each entity: 1
+/// for a cell, 2 for a (cell, local index) pair and 4 for the two pairs
+/// of an interior facet.
 /// @param[in] dofmap1 Trial function dofmap.
 /// @param[in] bs1 Block size of `dofmap1`.
 /// @param[in] bc1 Markers for constrained trial function dofs
 /// (unrolled).
 /// @return Positions in the list of entities, in ascending order.
 inline std::vector<std::int32_t>
-constrained_entities(IntegralType type, std::span<const std::int32_t> entities1,
+constrained_entities(std::span<const std::int32_t> entities1, int width,
                      mdspan2_t dofmap1, int bs1,
                      std::span<const std::int8_t> bc1)
 {
-  // A cell is stored as its index, and any other entity as a (cell,
-  // local index) pair for each attached cell
-  const bool two_sided = type == IntegralType::interior_facet;
-  const std::size_t width = type == IntegralType::cell ? 1 : two_sided ? 4 : 2;
   const std::int32_t num_entities = entities1.size() / width;
-
   std::vector<std::int32_t> active;
-  auto find = [&active, &entities1, &dofmap1, &bc1, num_entities, two_sided,
+  auto find = [&active, &entities1, &dofmap1, &bc1, num_entities,
                width](auto bs, auto num_dofs)
   {
     auto has_bc = [&dofmap1, &bc1, bs, num_dofs](std::int32_t cell)
@@ -445,9 +442,9 @@ constrained_entities(IntegralType type, std::span<const std::int32_t> entities1,
     {
       // A negative index marks a cell that is not in the trial function
       // mesh
-      const std::int32_t* cells = entities1.data() + i * width;
+      const std::int32_t* cells = entities1.data() + std::size_t(i) * width;
       if ((cells[0] >= 0 and has_bc(cells[0]))
-          or (two_sided and cells[2] >= 0 and has_bc(cells[2])))
+          or (width == 4 and cells[2] >= 0 and has_bc(cells[2])))
       {
         active.push_back(i);
       }
@@ -532,13 +529,11 @@ void lift_bc(V&& b, const Form<T, U>& a, std::span<const T> constants,
   };
 
   // Only entities with a constrained trial function dof contribute
-  auto select = [&a, &bc_markers1](IntegralType type, int i, int cell_type_idx,
-                                   std::int32_t)
+  auto select = [&bc_markers1](std::span<const std::int32_t> entities1,
+                               int width, const DofMap& dofmap1)
   {
-    const DofMap& dofmap1
-        = *a.function_spaces().at(1)->dofmaps().at(cell_type_idx);
-    return constrained_entities(type, a.domain_arg(type, 1, i, cell_type_idx),
-                                dofmap1.map(), dofmap1.bs(), bc_markers1);
+    return constrained_entities(entities1, width, dofmap1.map(), dofmap1.bs(),
+                                bc_markers1);
   };
 
   // Use the matrix assembler to work on the vector b. No markers are

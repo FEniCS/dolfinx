@@ -27,6 +27,7 @@
 #include <dolfinx/fem/assembler.h>
 #include <functional>
 #include <map>
+#include <numeric>
 #include <ranges>
 #include <span>
 #include <type_traits>
@@ -585,6 +586,17 @@ struct Insertions
   }
 };
 
+/// Scalar form argument on the test dofmap, without permutation data.
+/// The transform is held by reference.
+auto form_arg(auto entities, const auto& transform)
+{
+  return fem::FormArgument{fem::DofMapPack{dofmap3_t(dofs.data(), num_cells),
+                                           std::integral_constant<int, 1>{},
+                                           entities},
+                           transform,
+                           {}};
+}
+
 /// Dofs of a cell.
 std::vector<std::int32_t> cell_dofs(std::int32_t cell)
 {
@@ -609,23 +621,15 @@ TEST_CASE("Assemble selected cells into a matrix", "[assembly_kernels]")
       = [](T* Ae, const T* w, const T*, const T* cdofs, const int*,
            const std::uint8_t*, void*) { Ae[0] = w[1] + 100 * cdofs[0]; };
 
-  auto arg = [&unset](std::span<const std::int32_t> e)
-  {
-    return fem::FormArgument{fem::DofMapPack{dofmap3_t(dofs.data(), num_cells),
-                                             std::integral_constant<int, 1>{},
-                                             e},
-                             unset,
-                             {}};
-  };
-
   auto run = [&](const fem::IndexList auto& active)
   {
     std::array<T, num_dofs_cell * num_dofs_cell> Ab;
     std::array<T, 3 * num_dofs_cell> cdofs_b;
     Insertions out;
     fem::impl::assemble_cells_matrix(
-        out.callback(), geometry_pack(), std::span(cells), active, arg(cells0),
-        arg(cells1), {}, {}, kernel, {},
+        out.callback(), geometry_pack(), std::span(cells), active,
+        form_arg(std::span(cells0), unset), form_arg(std::span(cells1), unset),
+        {}, {}, kernel, {},
         md::mdspan<const T, md::dextents<std::size_t, 2>>(coeffs.data(), 3, 2),
         std::span<T>(Ab), std::span<T>(cdofs_b));
     return out;
@@ -654,21 +658,12 @@ TEST_CASE("Assemble selected entities into a matrix", "[assembly_kernels]")
                    const std::uint8_t* perm, void*)
   { Ae[0] = w[0] + 100 * (*entity) + 1000 * static_cast<T>(*perm); };
 
-  auto arg = [&unset](entities_t e)
-  {
-    return fem::FormArgument{fem::DofMapPack{dofmap3_t(dofs.data(), num_cells),
-                                             std::integral_constant<int, 1>{},
-                                             e},
-                             unset,
-                             {}};
-  };
-
   std::array<T, num_dofs_cell * num_dofs_cell> Ab;
   std::array<T, 3 * num_dofs_cell> cdofs_b;
   Insertions out;
   fem::impl::assemble_entities_matrix(
       out.callback(), geometry_pack(), entities, std::vector<std::int32_t>{1},
-      arg(entities0), arg(entities), {}, {}, kernel, {},
+      form_arg(entities0, unset), form_arg(entities, unset), {}, {}, kernel, {},
       md::mdspan<const T, md::dextents<std::size_t, 2>>(coeffs.data(), 2, 1),
       perms_t(entity_perms.data(), num_cells, 3), std::span<T>(Ab),
       std::span<T>(cdofs_b));
@@ -697,15 +692,6 @@ TEST_CASE("Assemble selected interior facets into a matrix",
                 w[0] + 10 * w[1] + 100 * facet[1]);
   };
 
-  auto arg = [&unset](facets_t e)
-  {
-    return fem::FormArgument{fem::DofMapPack{dofmap3_t(dofs.data(), num_cells),
-                                             std::integral_constant<int, 1>{},
-                                             e},
-                             unset,
-                             {}};
-  };
-
   std::array<T, 4 * num_dofs_cell * num_dofs_cell> Ab;
   std::array<T, 2 * 3 * num_dofs_cell> cdofs_b;
   std::array<std::int32_t, 4 * num_dofs_cell> dofs_b;
@@ -713,8 +699,8 @@ TEST_CASE("Assemble selected interior facets into a matrix",
   Insertions out;
   fem::impl::assemble_interior_facets_matrix(
       out.callback(), geometry_pack(), facets, std::vector<std::int32_t>{1},
-      arg(facets), arg(trial_facets), {}, {}, kernel, {},
-      fcoeffs_t(coeffs.data(), 2, 2, 1), perms_t(), std::span<T>(Ab),
+      form_arg(facets, unset), form_arg(trial_facets, unset), {}, {}, kernel,
+      {}, fcoeffs_t(coeffs.data(), 2, 2, 1), perms_t(), std::span<T>(Ab),
       std::span<T>(cdofs_b), std::span<std::int32_t>(dofs_b),
       std::span<T>(Ae_block_b));
 
@@ -728,48 +714,40 @@ TEST_CASE("Assemble selected interior facets into a matrix",
 TEST_CASE("Find entities with a constrained column", "[assembly_kernels]")
 {
   using positions_t = std::vector<std::int32_t>;
+  constexpr int bs = 2;
   fem::impl::mdspan2_t dofmap(dofs.data(), num_cells, num_dofs_cell);
 
-  // Dof 0 is on cell 0 only, dof 3 on cell 1 only and dof 2 on both. Only
-  // the last component is marked. Block size 4 takes the run-time path.
-  for (int bs : {1, 2, 4})
+  // Block dof 0 is on cell 0 only, 3 on cell 1 only and 2 on both
+  auto find
+      = [&dofmap](std::span<const std::int32_t> entities1, int width, int dof)
   {
-    auto find = [&dofmap, bs](fem::IntegralType type,
-                              std::span<const std::int32_t> entities1, int dof)
-    {
-      std::vector<std::int8_t> bc1(bs * num_dofs, 0);
-      if (dof >= 0)
-        bc1[bs * dof + bs - 1] = 1;
-      return fem::impl::constrained_entities(type, entities1, dofmap, bs, bc1);
-    };
+    std::vector<std::int8_t> bc1(bs * num_dofs, 0);
+    bc1[bs * dof + 1] = 1;
+    return fem::impl::constrained_entities(entities1, width, dofmap, bs, bc1);
+  };
 
-    // A negative cell is not in the trial function mesh
-    constexpr std::array<std::int32_t, 4> cells = {1, 0, -1, 1};
-    CHECK(find(fem::IntegralType::cell, cells, 0) == positions_t{1});
-    CHECK(find(fem::IntegralType::cell, cells, 3) == positions_t{0, 3});
-    CHECK(find(fem::IntegralType::cell, cells, 2) == positions_t{0, 1, 3});
-    CHECK(find(fem::IntegralType::cell, cells, -1).empty());
-    CHECK(find(fem::IntegralType::cell, {}, 0).empty());
+  // Cells. A negative cell is not in the trial function mesh.
+  constexpr std::array<std::int32_t, 4> cells = {1, 0, -1, 1};
+  CHECK(find(cells, 1, 0) == positions_t{1});
+  CHECK(find(cells, 1, 3) == positions_t{0, 3});
+  CHECK(find(cells, 1, 2) == positions_t{0, 1, 3});
+  CHECK(find({}, 1, 0).empty());
+  CHECK(fem::impl::constrained_entities(
+            cells, 1, dofmap, bs, std::vector<std::int8_t>(bs * num_dofs, 0))
+            .empty());
 
-    // (cell, local index) pairs. The local index is not a cell.
-    constexpr std::array<std::int32_t, 6> entities = {1, 0, 0, 1, -1, 0};
-    for (auto type : {fem::IntegralType::exterior_facet,
-                      fem::IntegralType::vertex, fem::IntegralType::ridge})
-    {
-      CHECK(find(type, entities, 0) == positions_t{1});
-      CHECK(find(type, entities, 3) == positions_t{0});
-    }
+  // (cell, local index) pairs. The local index is not a cell.
+  constexpr std::array<std::int32_t, 6> entities = {1, 0, 0, 1, -1, 0};
+  CHECK(find(entities, 2, 0) == positions_t{1});
+  CHECK(find(entities, 2, 3) == positions_t{0});
 
-    // The second facet has no first cell and the third no second cell
-    constexpr std::array<std::int32_t, 12> facets
-        = {0, 0, 1, 0, -1, 1, 1, 1, 0, 2, -1, 2};
-    CHECK(find(fem::IntegralType::interior_facet, facets, 0)
-          == positions_t{0, 2});
-    CHECK(find(fem::IntegralType::interior_facet, facets, 3)
-          == positions_t{0, 1});
-    CHECK(find(fem::IntegralType::interior_facet, facets, 2)
-          == positions_t{0, 1, 2});
-  }
+  // Interior facets. The second has no first cell and the third no
+  // second cell.
+  constexpr std::array<std::int32_t, 12> facets
+      = {0, 0, 1, 0, -1, 1, 1, 1, 0, 2, -1, 2};
+  CHECK(find(facets, 4, 0) == positions_t{0, 2});
+  CHECK(find(facets, 4, 3) == positions_t{0, 1});
+  CHECK(find(facets, 4, 2) == positions_t{0, 1, 2});
 }
 
 TEST_CASE("Find cells with a constrained column (block dofs per cell)",
@@ -778,29 +756,19 @@ TEST_CASE("Find cells with a constrained column (block dofs per cell)",
   // Numbers of block dofs with and without a compile-time path
   for (std::size_t n : {1, 3, 4, 5, 6, 8, 10, 20})
   {
-    // Three cells with no shared block dofs, numbered in reverse
+    // Block dof d is on cell 2 - d / n
     std::vector<std::int32_t> dmap(3 * n);
-    std::ranges::copy(
-        std::views::iota(std::int32_t(0), std::int32_t(dmap.size()))
-            | std::views::reverse,
-        dmap.begin());
+    std::iota(dmap.rbegin(), dmap.rend(), 0);
     fem::impl::mdspan2_t dofmap(dmap.data(), 3, n);
-    constexpr std::array<std::int32_t, 3> cells = {2, 0, 1};
-    for (int bs : {1, 2, 3, 4})
+    constexpr std::array<std::int32_t, 3> cells = {2, 1, 0};
+    for (std::size_t bs : {1, 2, 3, 4})
     {
-      // Mark each component of each block dof in turn
-      for (std::size_t i = 0; i < dmap.size(); ++i)
+      for (std::size_t dof = 0; dof < bs * dmap.size(); ++dof)
       {
-        for (int k = 0; k < bs; ++k)
-        {
-          std::vector<std::int8_t> bc1(bs * dmap.size(), 0);
-          bc1[bs * dmap[i] + k] = 1;
-          const auto it = std::ranges::find(cells, std::int32_t(i / n));
-          CHECK(fem::impl::constrained_entities(fem::IntegralType::cell, cells,
-                                                dofmap, bs, bc1)
-                == std::vector<std::int32_t>{
-                    std::int32_t(std::ranges::distance(cells.begin(), it))});
-        }
+        std::vector<std::int8_t> bc1(bs * dmap.size(), 0);
+        bc1[dof] = 1;
+        CHECK(fem::impl::constrained_entities(cells, 1, dofmap, bs, bc1)
+              == std::vector{std::int32_t(dof / (bs * n))});
       }
     }
   }

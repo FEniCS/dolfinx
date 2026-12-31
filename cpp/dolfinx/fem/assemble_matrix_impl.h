@@ -38,11 +38,14 @@ namespace dolfinx::fem::impl
 struct AllEntities
 {
   /// @brief Positions of all entities.
-  /// @param[in] num_entities Number of entities in the integral domain.
+  /// @param[in] entities1 Entities in the trial function mesh.
+  /// @param[in] width Number of values in `entities1` for each entity.
   /// @return The range `[0, num_entities)`.
-  auto operator()(IntegralType, int, int, std::int32_t num_entities) const
+  auto operator()(std::span<const std::int32_t> entities1, int width,
+                  const DofMap&) const
   {
-    return std::views::iota(std::int32_t(0), num_entities);
+    return std::views::iota(std::int32_t(0),
+                            std::int32_t(entities1.size() / width));
   }
 };
 
@@ -688,10 +691,12 @@ void assemble_interior_facets_matrix(
 /// applied.
 /// @param[in] select Function returning the entities of an integral to
 /// assemble over, as an IndexList of positions in Form::domain. It is
-/// called with the integral type, the integral index, the cell type
-/// index and the number of entities. The default selects all entities.
+/// called with the entities in the trial function mesh (see
+/// Form::domain_arg), the number of values that represent each entity,
+/// and the trial function dofmap. The default selects all entities.
 template <dolfinx::scalar T, std::floating_point U,
-          std::invocable<IntegralType, int, int, std::int32_t> F = AllEntities>
+          std::invocable<std::span<const std::int32_t>, int, const DofMap&> F
+          = AllEntities>
 void assemble_matrix(
     la::MatSet<T> auto mat_set, const Form<T, U>& a,
     md::mdspan<const U, md::extents<std::size_t, md::dynamic_extent, 3>> x,
@@ -785,8 +790,7 @@ void assemble_matrix(
       std::span cells1 = a.domain_arg(IntegralType::cell, 1, i, cell_type_idx);
       auto& [coeffs, cstride] = coefficients.at({IntegralType::cell, i});
       assert(cells.size() * cstride == coeffs.size());
-      const IndexList auto active
-          = select(IntegralType::cell, i, cell_type_idx, cells.size());
+      const IndexList auto active = select(cells1, 1, *dofmap1);
       common::impl::dispatch_bs(
           bs0, bs1,
           [&mat_set, &geometry, &cells, &active, &dofs0, &cells0, &P0,
@@ -838,8 +842,7 @@ void assemble_matrix(
       std::span facets0 = a.domain_arg(IntegralType::interior_facet, 0, i, 0);
       std::span facets1 = a.domain_arg(IntegralType::interior_facet, 1, i, 0);
       assert((facets.size() / 4) * 2 * cstride == coeffs.size());
-      const IndexList auto active
-          = select(IntegralType::interior_facet, i, 0, facets.size() / 4);
+      const IndexList auto active = select(facets1, 4, *dofmap1);
       common::impl::dispatch_bs(
           bs0, bs1,
           [&mat_set, &geometry, &facets, &active, &dofs0, &facets0, &P0,
@@ -907,8 +910,7 @@ void assemble_matrix(
         std::span e1 = a.domain_arg(itg_type, 1, i, 0);
         mdspanx2_t entities1(e1.data(), e1.size() / 2, 2);
         assert((entities.size() / 2) * cstride == coeffs.size());
-        const IndexList auto active
-            = select(itg_type, i, 0, entities.extent(0));
+        const IndexList auto active = select(e1, 2, *dofmap1);
         common::impl::dispatch_bs(
             bs0, bs1,
             [&mat_set, &geometry, &entities, &active, &dofs0, &entities0, &P0,

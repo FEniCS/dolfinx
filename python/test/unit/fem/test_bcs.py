@@ -147,7 +147,6 @@ def test_lifting_coefficients(bs, ghost_mode):
 
     alpha = 0.5
     b = create_vector(V, dtype=a.dtype)
-    b.array[:] = 0
     apply_lifting(b.array, [a], [[bc]], alpha=alpha)
     b.scatter_reverse(la.InsertMode.add)
 
@@ -156,14 +155,10 @@ def test_lifting_coefficients(bs, ghost_mode):
     A = assemble_matrix(a)
     A.scatter_reverse()
     n = V.dofmap.index_map.size_local * V.dofmap.index_map_bs
-    values = np.zeros_like(b.array)
-    bc.set(values)
     g_bc = la.vector(A.index_map(1), V.dofmap.index_map_bs, dtype=a.dtype)
-    g_bc.array[:] = 0
-    g_bc.array[:n] = values[:n]
+    bc.set(g_bc.array[:n])
     g_bc.scatter_forward()
     b_ref = create_vector(V, dtype=a.dtype)
-    b_ref.array[:] = 0
     A.mult(g_bc, b_ref)
 
     assert mesh.comm.allreduce(np.abs(b_ref.array[:n]).sum(), op=MPI.SUM) > 0
