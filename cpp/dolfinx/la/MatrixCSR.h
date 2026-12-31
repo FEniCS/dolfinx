@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/MPI.h>
+#include <dolfinx/common/dispatch.h>
 #include <dolfinx/common/types.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <format>
@@ -107,16 +108,16 @@ public:
 
   /// @brief Create a callback for setting data blocks.
   ///
-  /// The callback satisfies la::MatSet, takes the same arguments as
-  /// `set()` and returns 0.
+  /// The callback satisfies la::MatSet and takes the same arguments as
+  /// `set()`.
   ///
   /// @return Callback for setting data blocks.
   auto mat_set_values() { return mat_insert_values<InsertMode::set>(); }
 
   /// @brief Create a callback for adding data blocks.
   ///
-  /// The callback satisfies la::MatSet, takes the same arguments as
-  /// `add()` and returns 0.
+  /// The callback satisfies la::MatSet and takes the same arguments as
+  /// `add()`.
   ///
   /// @return Callback for adding data blocks.
   auto mat_add_values() { return mat_insert_values<InsertMode::add>(); }
@@ -703,11 +704,8 @@ private:
   {
     return [this](const common::LocalIndexRange auto& rows, BlockSize auto bs0,
                   const common::LocalIndexRange auto& cols, BlockSize auto bs1,
-                  std::span<const value_type> x) -> int
-    {
-      this->template insert<Mode>(rows, bs0, cols, bs1, x);
-      return 0;
-    };
+                  std::span<const value_type> x)
+    { this->template insert<Mode>(rows, bs0, cols, bs1, x); };
   }
 };
 //-----------------------------------------------------------------------------
@@ -987,54 +985,30 @@ void MatrixCSR<Scalar, V, W, X>::mult(la::Vector<Scalar>& x,
   std::span<const std::int64_t> Arow_begin(Arow_ptr.data(), nrowslocal);
   std::span<const std::int64_t> Arow_end(Arow_ptr.data() + 1, nrowslocal);
 
+  // Apply the blocks in the given range of each row
+  auto spmv = [&Avalues, &Acols, &_x, &_y,
+               bs = _bs](std::span<const std::int64_t> row_begin,
+                         std::span<const std::int64_t> row_end)
+  {
+    common::impl::dispatch_bs(bs[1],
+                              [&Avalues, &Acols, &_x, &_y, &row_begin, &row_end,
+                               bs0 = bs[0]](auto bs1)
+                              {
+                                impl::spmv<Scalar>(Avalues, row_begin, row_end,
+                                                   Acols, _x, _y, bs0, bs1);
+                              });
+  };
+
   // First stage:  spmv - diagonal
   // yi[0] += Ai[0] * xi[0]
-  if (_bs[1] == 1)
-  {
-    impl::spmv<Scalar>(Avalues, Arow_begin, Aoff_diag_offset, Acols, _x, _y,
-                       _bs[0], std::integral_constant<int, 1>{});
-  }
-  else if (_bs[1] == 2)
-  {
-    impl::spmv<Scalar>(Avalues, Arow_begin, Aoff_diag_offset, Acols, _x, _y,
-                       _bs[0], std::integral_constant<int, 2>{});
-  }
-  else if (_bs[1] == 3)
-  {
-    impl::spmv<Scalar>(Avalues, Arow_begin, Aoff_diag_offset, Acols, _x, _y,
-                       _bs[0], std::integral_constant<int, 3>{});
-  }
-  else
-  {
-    impl::spmv<Scalar>(Avalues, Arow_begin, Aoff_diag_offset, Acols, _x, _y,
-                       _bs[0], _bs[1]);
-  }
+  spmv(Arow_begin, Aoff_diag_offset);
 
   // finalize ghost update
   x.scatter_fwd_end();
 
   // Second stage:  spmv - off-diagonal
   // yi[0] += Ai[1] * xi[1]
-  if (_bs[1] == 1)
-  {
-    impl::spmv<Scalar>(Avalues, Aoff_diag_offset, Arow_end, Acols, _x, _y,
-                       _bs[0], std::integral_constant<int, 1>{});
-  }
-  else if (_bs[1] == 2)
-  {
-    impl::spmv<Scalar>(Avalues, Aoff_diag_offset, Arow_end, Acols, _x, _y,
-                       _bs[0], std::integral_constant<int, 2>{});
-  }
-  else if (_bs[1] == 3)
-  {
-    impl::spmv<Scalar>(Avalues, Aoff_diag_offset, Arow_end, Acols, _x, _y,
-                       _bs[0], std::integral_constant<int, 3>{});
-  }
-  else
-  {
-    impl::spmv<Scalar>(Avalues, Aoff_diag_offset, Arow_end, Acols, _x, _y,
-                       _bs[0], _bs[1]);
-  }
+  spmv(Aoff_diag_offset, Arow_end);
 }
 
 /// @brief Out-of-line implementation of MatrixCSR::multT.
@@ -1061,53 +1035,29 @@ void MatrixCSR<Scalar, V, W, X>::multT(la::Vector<Scalar>& x,
   std::span<const std::int64_t> Arow_begin(Arow_ptr.data(), nrowslocal);
   std::span<const std::int64_t> Arow_end(Arow_ptr.data() + 1, nrowslocal);
 
+  // Apply the blocks in the given range of each row
+  auto spmvT = [&Avalues, &Acols, &_x, &_y,
+                bs = _bs](std::span<const std::int64_t> row_begin,
+                          std::span<const std::int64_t> row_end)
+  {
+    common::impl::dispatch_bs(bs[1],
+                              [&Avalues, &Acols, &_x, &_y, &row_begin, &row_end,
+                               bs0 = bs[0]](auto bs1)
+                              {
+                                impl::spmvT<Scalar>(Avalues, row_begin, row_end,
+                                                    Acols, _x, _y, bs0, bs1);
+                              });
+  };
+
   // Compute ghost region contribution and scatter back. Zero only the
   // ghost portion of y so the caller's owned values are preserved (multT
   // accumulates).
   std::int32_t ncolslocal = index_map(1)->size_local();
   std::fill(std::next(_y.begin(), ncolslocal * _bs[1]), _y.end(), Scalar(0));
-  if (_bs[1] == 1)
-  {
-    impl::spmvT<Scalar>(Avalues, Aoff_diag_offset, Arow_end, Acols, _x, _y,
-                        _bs[0], std::integral_constant<int, 1>{});
-  }
-  else if (_bs[1] == 2)
-  {
-    impl::spmvT<Scalar>(Avalues, Aoff_diag_offset, Arow_end, Acols, _x, _y,
-                        _bs[0], std::integral_constant<int, 2>{});
-  }
-  else if (_bs[1] == 3)
-  {
-    impl::spmvT<Scalar>(Avalues, Aoff_diag_offset, Arow_end, Acols, _x, _y,
-                        _bs[0], std::integral_constant<int, 3>{});
-  }
-  else
-  {
-    impl::spmvT<Scalar>(Avalues, Aoff_diag_offset, Arow_end, Acols, _x, _y,
-                        _bs[0], _bs[1]);
-  }
+  spmvT(Aoff_diag_offset, Arow_end);
 
   y.scatter_rev(std::plus<Scalar>{});
 
-  if (_bs[1] == 1)
-  {
-    impl::spmvT<Scalar>(Avalues, Arow_begin, Aoff_diag_offset, Acols, _x, _y,
-                        _bs[0], std::integral_constant<int, 1>{});
-  }
-  else if (_bs[1] == 2)
-  {
-    impl::spmvT<Scalar>(Avalues, Arow_begin, Aoff_diag_offset, Acols, _x, _y,
-                        _bs[0], std::integral_constant<int, 2>{});
-  }
-  else if (_bs[1] == 3)
-  {
-    impl::spmvT<Scalar>(Avalues, Arow_begin, Aoff_diag_offset, Acols, _x, _y,
-                        _bs[0], std::integral_constant<int, 3>{});
-  }
-  else
-  {
-    impl::spmvT<Scalar>(Avalues, Arow_begin, Aoff_diag_offset, Acols, _x, _y,
-                        _bs[0], _bs[1]);
-  }
+  spmvT(Arow_begin, Aoff_diag_offset);
 }
 } // namespace dolfinx::la

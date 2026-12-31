@@ -6,7 +6,6 @@
 """Unit tests for assembly."""
 
 import math
-import os
 
 from mpi4py import MPI
 
@@ -56,8 +55,8 @@ dtype_parametrize = pytest.mark.parametrize(
     [
         np.float32,
         np.float64,
-        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
-        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+        np.complex64,
+        np.complex128,
     ],
 )
 
@@ -1673,7 +1672,6 @@ def test_lambda_assembler() -> None:
         vdata.append(list(vals))
         rdata.append(list(np.repeat(rows, len(cols))))
         cdata.append(list(np.tile(cols, len(rows))))
-        return 0
 
     fem.assemble_matrix_fn(mat_insert, a_form)
     vdata = np.array(vdata).flatten()
@@ -1701,7 +1699,6 @@ def test_assemble_matrix_fn_blocked(bs0, bs1) -> None:
         assert (row_bs, col_bs) == (bs0, bs1)
         assert vals.shape == (len(rows) * bs0, len(cols) * bs1)
         A.add(rows, row_bs, cols, col_bs, vals)
-        return 0
 
     fem.assemble_matrix_fn(insert, a)
     B = fem.create_matrix(a)
@@ -1709,8 +1706,25 @@ def test_assemble_matrix_fn_blocked(bs0, bs1) -> None:
     assert B.squared_norm() > 0
     np.testing.assert_allclose(A.data, B.data)
 
+    # MatrixCSR.add is itself a valid callback
+    C = fem.create_matrix(a)
+    fem.assemble_matrix_fn(C.add, a)
+    np.testing.assert_array_equal(C.data, A.data)
 
-@pytest.mark.xfail_win32_complex
+
+def test_assemble_matrix_fn_error() -> None:
+    """An exception raised by the callback reaches the caller."""
+    mesh = create_unit_square(MPI.COMM_WORLD, 5, 5)
+    V = functionspace(mesh, ("Lagrange", 1))
+    a = form(inner(ufl.TrialFunction(V), ufl.TestFunction(V)) * dx)
+
+    def insert(rows, bs0, cols, bs1, vals):
+        raise KeyError("insertion failed")
+
+    with pytest.raises(KeyError, match="insertion failed"):
+        fem.assemble_matrix_fn(insert, a)
+
+
 def test_vector_types():
     """Assemble form using different types."""
     mesh0 = create_unit_square(MPI.COMM_WORLD, 3, 5, dtype=np.float32)
@@ -1837,25 +1851,7 @@ def vertex_to_dof_map(V):
     ],
 )
 @pytest.mark.parametrize("ghost_mode", [mesh.GhostMode.none, mesh.GhostMode.shared_facet])
-@pytest.mark.parametrize(
-    "dtype",
-    [
-        np.float32,
-        np.float64,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-    ],
-)
+@dtype_parametrize
 def test_vertex_integral_rank_0(cell_type, ghost_mode, dtype):
     comm = MPI.COMM_WORLD
     rdtype = np.real(dtype(0)).dtype
@@ -1974,25 +1970,7 @@ def test_vertex_integral_rank_0(cell_type, ghost_mode, dtype):
     ],
 )
 @pytest.mark.parametrize("ghost_mode", [mesh.GhostMode.none, mesh.GhostMode.shared_facet])
-@pytest.mark.parametrize(
-    "dtype",
-    [
-        np.float32,
-        np.float64,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-    ],
-)
+@dtype_parametrize
 def test_vertex_integral_rank_1(cell_type, ghost_mode, dtype):
     comm = MPI.COMM_WORLD
     rdtype = np.real(dtype(0)).dtype
@@ -2113,25 +2091,7 @@ def test_vertex_integral_rank_1(cell_type, ghost_mode, dtype):
     ],
 )
 @pytest.mark.parametrize("ghost_mode", [mesh.GhostMode.none, mesh.GhostMode.shared_facet])
-@pytest.mark.parametrize(
-    "dtype",
-    [
-        np.float32,
-        np.float64,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-    ],
-)
+@dtype_parametrize
 def test_ridge_integrals_rank1_2D(cell_type, ghost_mode, dtype) -> None:
     comm = MPI.COMM_WORLD
     rdtype = np.real(dtype(0)).dtype
@@ -2169,25 +2129,7 @@ def test_ridge_integrals_rank1_2D(cell_type, ghost_mode, dtype) -> None:
     ],
 )
 @pytest.mark.parametrize("ghost_mode", [mesh.GhostMode.none, mesh.GhostMode.shared_facet])
-@pytest.mark.parametrize(
-    "dtype",
-    [
-        np.float32,
-        np.float64,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-    ],
-)
+@dtype_parametrize
 def test_ridge_integrals_rank0(cell_type, ghost_mode, dtype) -> None:
     comm = MPI.COMM_WORLD
     rdtype = np.real(dtype(0)).dtype
@@ -2243,25 +2185,7 @@ def test_ridge_integrals_rank0(cell_type, ghost_mode, dtype) -> None:
     ],
 )
 @pytest.mark.parametrize("ghost_mode", [mesh.GhostMode.none, mesh.GhostMode.shared_facet])
-@pytest.mark.parametrize(
-    "dtype",
-    [
-        np.float32,
-        np.float64,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-    ],
-)
+@dtype_parametrize
 def test_ridge_integrals_rank1_3D(cell_type, ghost_mode, dtype, coefficient) -> None:
     comm = MPI.COMM_WORLD
     rdtype = np.real(dtype(0)).dtype
