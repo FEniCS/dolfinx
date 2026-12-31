@@ -15,18 +15,17 @@
 #include <cstdint>
 #include <dolfinx/common/log.h>
 #include <dolfinx/common/threading.h>
+#include <dolfinx/common/uninit_vector.h>
 #include <dolfinx/mesh/utils.h>
 #include <format>
 #include <functional>
 #include <iterator>
-#include <memory>
 #include <mpi.h>
 #include <numeric>
 #include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -34,27 +33,6 @@ namespace dolfinx::geometry
 {
 namespace impl_bb
 {
-/// @brief Allocator that default-initialises elements constructed
-/// without a value, so that `resize` does not zero-fill trivial types.
-/// The pages are then first touched by the (threaded) writes that fill
-/// them.
-template <typename V>
-struct default_init_allocator : std::allocator<V>
-{
-  using std::allocator<V>::allocator;
-
-  /// Default-initialise an element.
-  template <typename U>
-  void construct(U* p) noexcept(std::is_nothrow_default_constructible_v<U>)
-  {
-    ::new (static_cast<void*>(p)) U;
-  }
-};
-
-/// Vector whose `resize` does not initialise trivial elements.
-template <typename V>
-using uninit_vector = std::vector<V, default_init_allocator<V>>;
-
 /// @brief Bounding box of a tree leaf and the index of its entity.
 ///
 /// An aggregate, unlike `std::pair`, so a vector of leaves can be
@@ -254,15 +232,15 @@ void _build_from_leaf(std::span<LeafBox<T>> leaf_bboxes,
 /// @return Child node indices (or entity index twice for a leaf) and
 /// box of each node.
 template <std::floating_point T>
-std::pair<uninit_vector<std::int32_t>, uninit_vector<T>>
+std::pair<common::uninit_vector<std::int32_t>, common::uninit_vector<T>>
 build_from_leaf(std::span<LeafBox<T>> leaf_bboxes, int num_threads)
 {
   assert(!leaf_bboxes.empty());
 
   // A binary tree with N leaves has 2N - 1 nodes.
   const std::size_t num_nodes = 2 * leaf_bboxes.size() - 1;
-  uninit_vector<std::int32_t> bboxes(2 * num_nodes);
-  uninit_vector<T> bbox_coordinates(6 * num_nodes);
+  common::uninit_vector<std::int32_t> bboxes(2 * num_nodes);
+  common::uninit_vector<T> bbox_coordinates(6 * num_nodes);
   impl_bb::_build_from_leaf<T>(leaf_bboxes, bboxes, bbox_coordinates, 0,
                                num_threads);
   return {std::move(bboxes), std::move(bbox_coordinates)};
@@ -271,8 +249,8 @@ build_from_leaf(std::span<LeafBox<T>> leaf_bboxes, int num_threads)
 template <std::floating_point T>
 std::int32_t
 _build_from_point(std::span<std::pair<std::array<T, 3>, std::int32_t>> points,
-                  uninit_vector<std::int32_t>& bboxes,
-                  uninit_vector<T>& bbox_coordinates)
+                  common::uninit_vector<std::int32_t>& bboxes,
+                  common::uninit_vector<T>& bbox_coordinates)
 {
   // Reached leaf
   if (points.size() == 1)
@@ -394,7 +372,7 @@ public:
                                                  num_threads);
 
     // Create bounding boxes for all mesh entities (leaves)
-    impl_bb::uninit_vector<impl_bb::LeafBox<T>> leaf_bboxes(
+    common::uninit_vector<impl_bb::LeafBox<T>> leaf_bboxes(
         entities_span.size());
     common::for_each_range(entities_span.size(), num_threads,
                            [&mesh, tdim, entities_span, padding,
@@ -551,8 +529,8 @@ public:
 
 private:
   // Constructor
-  BoundingBoxTree(impl_bb::uninit_vector<std::int32_t>&& bboxes,
-                  impl_bb::uninit_vector<T>&& bbox_coords)
+  BoundingBoxTree(common::uninit_vector<std::int32_t>&& bboxes,
+                  common::uninit_vector<T>&& bbox_coords)
       : _tdim(0), _bboxes(std::move(bboxes)),
         _bbox_coordinates(std::move(bbox_coords))
   {
@@ -594,9 +572,9 @@ private:
   }
 
   // List of bounding boxes (parent-child-entity relations)
-  impl_bb::uninit_vector<std::int32_t> _bboxes;
+  common::uninit_vector<std::int32_t> _bboxes;
 
   // List of bounding box coordinates
-  impl_bb::uninit_vector<T> _bbox_coordinates;
+  common::uninit_vector<T> _bbox_coordinates;
 };
 } // namespace dolfinx::geometry
