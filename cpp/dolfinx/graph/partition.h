@@ -212,7 +212,7 @@ std::tuple<common::uninit_vector<std::int64_t>, common::uninit_vector<int>,
 distribute(MPI_Comm comm, std::span<const std::int64_t> list,
            std::array<std::size_t, 2> shape,
            const graph::AdjacencyList<std::int32_t>& destinations,
-           int num_threads = 1);
+           int num_threads);
 
 /// @brief Take a set of distributed input global indices, including
 /// ghosts, and determine the new global indices after remapping.
@@ -255,27 +255,31 @@ compute_ghost_indices(MPI_Comm comm,
 /// @param[in] global Adjacency list with global link indices.
 /// @param[in] local Adjacency list with local, contiguous link indices.
 /// @param[in] num_threads Number of threads to use. Must be >= 1.
+/// @throws std::invalid_argument If `num_threads < 1`.
 /// @return Map from local index to global index, which if applied to
 /// the local adjacency list indices would yield the global adjacency
 /// list.
 std::vector<std::int64_t>
 compute_local_to_global(std::span<const std::int64_t> global,
-                        std::span<const std::int32_t> local,
-                        int num_threads = 1);
+                        std::span<const std::int32_t> local, int num_threads);
 
 /// @brief Compute a local0-to-local1 map from two local-to-global maps
 /// with common global indices.
+///
+/// @pre `local1_to_global` must be sorted. This is checked only in debug
+/// builds.
 ///
 /// @param[in] local0_to_global Map from local0 indices to global
 /// indices
 /// @param[in] local1_to_global Map from local1 indices to global
 /// indices
 /// @param[in] num_threads Number of threads to use. Must be >= 1.
+/// @throws std::invalid_argument If `num_threads < 1`.
 /// @return Map from local0 indices to local1 indices
 std::vector<std::int32_t>
 compute_local_to_local(std::span<const std::int64_t> local0_to_global,
                        std::span<const std::int64_t> local1_to_global,
-                       int num_threads = 1);
+                       int num_threads);
 } // namespace build
 
 } // namespace dolfinx::graph

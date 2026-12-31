@@ -242,8 +242,7 @@ TEMPLATE_TEST_CASE("Test column-major argsort", "[sort]", std::int16_t,
                              return false;
                            });
 
-  CHECK(dolfinx::sort_by_perm(cols) == ref);
-  CHECK(dolfinx::sort_by_perm(x) == ref);
+  CHECK(dolfinx::sort_by_perm(cols, 1) == ref);
 
   std::vector<std::span<T>> xm(cols.begin(), cols.end());
   for (int num_threads : {1, 2, 3, 7, 64})
