@@ -359,50 +359,67 @@ class MatrixCSR(Generic[Scalar]):
 
     def add(
         self,
-        x: npt.NDArray[Scalar],
         rows: npt.NDArray[np.int32],
+        bs0: int,
         cols: npt.NDArray[np.int32],
-        bs: int = 1,
+        bs1: int,
+        x: npt.NDArray[Scalar],
     ) -> None:
-        """Add a block of values in the matrix.
+        """Add values to the matrix.
+
+        The data block at ``(rows[i], cols[j])`` starts at scalar row
+        ``rows[i] * bs0`` and scalar column ``cols[j] * bs1``. The data
+        block sizes may differ from the matrix block sizes. Use
+        :meth:`scatter_reverse` to accumulate ghost-row contributions on
+        their owners.
 
         Args:
-            x: Row-major values, of size
-                ``rows.size * bs * cols.size * bs``.
             rows: Process-local row block indices, including ghost rows.
+            bs0: Data row block size.
             cols: Process-local column block indices.
-            bs: Data block size.
+            bs1: Data column block size.
+            x: Values, with shape
+                ``(rows.size * bs0, cols.size * bs1)`` or flattened in
+                row-major order.
 
         Raises:
-            ValueError: If ``bs`` is not positive or ``x`` has the wrong
-                size.
+            ValueError: If a block size is not positive or ``x`` has the
+                wrong size or shape.
             IndexError: If an entry is not in the sparsity pattern or,
                 in debug builds only, a row block is outside the local
                 matrix or a column index is negative.
+            RuntimeError: If the matrix has been finalized by
+                :meth:`eliminate_zeros`.
 
         Note:
             Release builds do not check ``rows`` and ``cols`` bounds;
-            out-of-range indices are undefined behavior. If ``bs > 1``
-            and the matrix block size is 1 (including
-            ``BlockMode.expanded``), Release builds check only the
-            first column of each data block against the sparsity
-            pattern. Inserting a block that is only partly in the
-            pattern is then undefined behavior.
+            out-of-range indices are undefined behavior. If a data
+            block size is greater than 1 and the matrix block size is 1
+            (including ``BlockMode.expanded``), Release builds check
+            only the first column of each data block against the
+            sparsity pattern. Inserting a block that is only partly in
+            the pattern is then undefined behavior.
         """
-        self._cpp_object.add(x, rows, cols, bs)  # type: ignore[arg-type]
+        self._cpp_object.add(rows, bs0, cols, bs1, x)  # type: ignore[arg-type]
 
     def set(
         self,
-        x: npt.NDArray[Scalar],
         rows: npt.NDArray[np.int32],
+        bs0: int,
         cols: npt.NDArray[np.int32],
-        bs: int = 1,
+        bs1: int,
+        x: npt.NDArray[Scalar],
     ) -> None:
-        """Set a block of values in the matrix.
+        """Set values in the matrix.
 
         Arguments, exceptions and notes are as for :meth:`add`.
+
+        Setting a ghost entry updates local storage only, and a
+        subsequent :meth:`scatter_reverse` adds the value to its owner.
+        To overwrite an assembled value, set the owned entry after
+        scattering.
         """
-        self._cpp_object.set(x, rows, cols, bs)  # type: ignore[arg-type]
+        self._cpp_object.set(rows, bs0, cols, bs1, x)  # type: ignore[arg-type]
 
     def set_value(self, x: Scalar) -> None:
         """Set all non-zero entries to a value.
@@ -413,7 +430,11 @@ class MatrixCSR(Generic[Scalar]):
         self.data[:] = x
 
     def scatter_reverse(self) -> None:
-        """Scatter and accumulate ghost values."""
+        """Accumulate ghost-row values on their owners.
+
+        Ghost-row values are always added to the owned entries, and the
+        ghost rows are then set to zero.
+        """
         self._cpp_object.scatter_reverse()
 
     def eliminate_zeros(self, tol: float = 0) -> None:

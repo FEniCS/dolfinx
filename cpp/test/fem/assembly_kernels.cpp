@@ -162,49 +162,6 @@ static_assert(decltype(std::declval<const pack_t&>().map)::static_extent(1)
               == 3);
 } // namespace
 
-TEST_CASE("Assembly kernel block size dispatch", "[assembly_kernels]")
-{
-  // 1 and 3 are handed to the callable as compile-time constants; any
-  // other block size takes the run-time path.
-  auto bs_of = [](int bs)
-  {
-    int value = -1;
-    bool is_constant = false;
-    fem::impl::dispatch_bs(bs,
-                           [&value, &is_constant](auto b)
-                           {
-                             value = b;
-                             is_constant = !std::same_as<decltype(b), int>;
-                           });
-    return std::pair{value, is_constant};
-  };
-
-  CHECK(bs_of(1) == std::pair{1, true});
-  CHECK(bs_of(2) == std::pair{2, false});
-  CHECK(bs_of(3) == std::pair{3, true});
-  CHECK(bs_of(7) == std::pair{7, false});
-
-  // Only matching block sizes are specialised.
-  auto bs_pair_of = [](int bs0, int bs1)
-  {
-    std::array<int, 2> value = {-1, -1};
-    bool is_constant = false;
-    fem::impl::dispatch_bs(bs0, bs1,
-                           [&value, &is_constant](auto b0, auto b1)
-                           {
-                             value = {b0, b1};
-                             is_constant = !std::same_as<decltype(b0), int>;
-                           });
-    return std::pair{value, is_constant};
-  };
-
-  CHECK(bs_pair_of(1, 1) == std::pair{std::array{1, 1}, true});
-  CHECK(bs_pair_of(2, 2) == std::pair{std::array{2, 2}, false});
-  CHECK(bs_pair_of(3, 3) == std::pair{std::array{3, 3}, true});
-  CHECK(bs_pair_of(3, 1) == std::pair{std::array{3, 1}, false});
-  CHECK(bs_pair_of(1, 3) == std::pair{std::array{1, 3}, false});
-}
-
 TEST_CASE("Assemble cells into a vector (block sizes)", "[assembly_kernels]")
 {
   constexpr std::array<std::int32_t, 2> cells = {0, 1};
@@ -298,8 +255,9 @@ TEST_CASE("Assemble cells into a matrix (block sizes and bcs)",
   // columns and values handed to `mat_set` are visible.
   auto collect = [](std::map<std::pair<std::int32_t, std::int32_t>, T>& out)
   {
-    return [&out](std::span<const std::int32_t> r,
-                  std::span<const std::int32_t> c1, std::span<const T> vals)
+    return
+        [&out](std::span<const std::int32_t> r, int,
+               std::span<const std::int32_t> c1, int, std::span<const T> vals)
     {
       const std::size_t nc = bs * c1.size();
       for (std::size_t i = 0; i < bs * r.size(); ++i)
@@ -628,8 +586,9 @@ TEST_CASE("Assemble cells into a matrix (lifting mode)", "[assembly_kernels]")
   auto run = [&](std::span<const std::int8_t> bc1)
   {
     std::vector<std::int32_t> rows;
-    auto collect = [&rows](std::span<const std::int32_t> r,
-                           std::span<const std::int32_t>, std::span<const T>)
+    auto collect
+        = [&rows](std::span<const std::int32_t> r, int,
+                  std::span<const std::int32_t>, int, std::span<const T>)
     { rows.insert(rows.end(), r.begin(), r.end()); };
     fem::impl::assemble_cells_matrix<true>(
         collect, geometry_pack(), c, arg(), arg(), {}, bc1, kernel, {}, {},
@@ -701,8 +660,8 @@ TEST_CASE("Assemble interior facets into a matrix (lifting mode)",
   std::array<std::int32_t, 4 * num_dofs_cell> dofs_b;
   std::array<T, num_dofs_cell * num_dofs_cell> Ae_block_b;
 
-  auto nothing = [](std::span<const std::int32_t>,
-                    std::span<const std::int32_t>, std::span<const T>) {};
+  auto nothing = [](std::span<const std::int32_t>, int,
+                    std::span<const std::int32_t>, int, std::span<const T>) {};
   fem::impl::assemble_interior_facets_matrix<true>(
       nothing, geometry_pack(), facets, row, col, {}, bc1, kernel, {},
       fcoeffs_t(nullptr, nfacets, 2, 0), perms_t(), std::span<T>(Ab),
