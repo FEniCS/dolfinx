@@ -771,3 +771,37 @@ TEST_CASE("Find entities with a constrained column", "[assembly_kernels]")
           == positions_t{0, 1, 2});
   }
 }
+
+TEST_CASE("Find cells with a constrained column (block dofs per cell)",
+          "[assembly_kernels]")
+{
+  // Numbers of block dofs with and without a compile-time path
+  for (std::size_t n : {1, 3, 4, 5, 6, 8, 10, 20})
+  {
+    // Three cells with no shared block dofs, numbered in reverse
+    std::vector<std::int32_t> dmap(3 * n);
+    std::ranges::copy(
+        std::views::iota(std::int32_t(0), std::int32_t(dmap.size()))
+            | std::views::reverse,
+        dmap.begin());
+    fem::impl::mdspan2_t dofmap(dmap.data(), 3, n);
+    constexpr std::array<std::int32_t, 3> cells = {2, 0, 1};
+    for (int bs : {1, 2, 3, 4})
+    {
+      // Mark each component of each block dof in turn
+      for (std::size_t i = 0; i < dmap.size(); ++i)
+      {
+        for (int k = 0; k < bs; ++k)
+        {
+          std::vector<std::int8_t> bc1(bs * dmap.size(), 0);
+          bc1[bs * dmap[i] + k] = 1;
+          const auto it = std::ranges::find(cells, std::int32_t(i / n));
+          CHECK(fem::impl::constrained_entities(fem::IntegralType::cell, cells,
+                                                dofmap, bs, bc1)
+                == std::vector<std::int32_t>{
+                    std::int32_t(std::ranges::distance(cells.begin(), it))});
+        }
+      }
+    }
+  }
+}
