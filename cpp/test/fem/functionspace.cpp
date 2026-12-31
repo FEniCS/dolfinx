@@ -6,12 +6,16 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <basix/e-lagrange.h>
 #include <basix/finite-element.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <dolfinx/fem/CoordinateElement.h>
+#include <dolfinx/fem/DofMap.h>
 #include <dolfinx/fem/ElementDofLayout.h>
+#include <dolfinx/fem/FiniteElement.h>
 #include <dolfinx/fem/FunctionSpace.h>
 #include <dolfinx/fem/dofmapbuilder.h>
 #include <dolfinx/fem/functionspace_factory.h>
@@ -26,6 +30,27 @@
 #include <vector>
 
 using namespace dolfinx;
+
+namespace
+{
+// Mixed (vector P2, P1) element on a triangle. Dofs 0-11 are the
+// (blocked) P2 dofs and 12-14 the P1 dofs.
+std::shared_ptr<const fem::FiniteElement<double>> create_mixed_element()
+{
+  const basix::FiniteElement<double> P2
+      = basix::element::create_lagrange<double>(
+          basix::cell::type::triangle, 2,
+          basix::element::lagrange_variant::gll_warped, false);
+  const basix::FiniteElement<double> P1
+      = basix::element::create_lagrange<double>(
+          basix::cell::type::triangle, 1,
+          basix::element::lagrange_variant::gll_warped, false);
+  return std::make_shared<const fem::FiniteElement<double>>(
+      std::vector<fem::BasixElementData<double>>{
+          {P2, std::vector<std::size_t>{2}}, {P1}},
+      2);
+}
+} // namespace
 
 TEST_CASE("Create Function Space (mismatch of elements)", "[functionspace]")
 {
@@ -71,4 +96,56 @@ TEST_CASE("Threaded dofmap data matches serial", "[functionspace]")
   CHECK_THROWS_AS(
       fem::build_dofmap_data(MPI_COMM_WORLD, *topology, layouts, nullptr, 0),
       std::invalid_argument);
+}
+
+TEST_CASE("Nested component of an element dof layout", "[functionspace]")
+{
+  const std::shared_ptr<const fem::FiniteElement<double>> mixed
+      = create_mixed_element();
+  const fem::ElementDofLayout layout = fem::create_element_dof_layout(*mixed);
+
+  // Components of the vector P2 sub-element
+  CHECK(layout.sub_view(std::vector{0, 0}) == std::vector{0, 2, 4, 6, 8, 10});
+  CHECK(layout.sub_view(std::vector{0, 1}) == std::vector{1, 3, 5, 7, 9, 11});
+  for (int i : {0, 1})
+  {
+    const fem::ElementDofLayout& sub = layout.sub_layout(std::vector{0, i});
+    CHECK(sub.num_dofs() == 6);
+    CHECK(sub.block_size() == 1);
+    CHECK(sub == layout.sub_layout(std::vector{0}).sub_layout(std::vector{i}));
+  }
+
+  // P1 has no sub-elements
+  CHECK_THROWS_AS(layout.sub_view(std::vector{1, 0}), std::out_of_range);
+  CHECK_THROWS_AS(layout.sub_layout(std::vector{1, 0}), std::out_of_range);
+
+  // Three levels: (P1, (vector P2, P1))
+  const fem::FiniteElement<double> nested(
+      std::vector{mixed->sub_elements()[1], mixed});
+  const fem::ElementDofLayout layout1 = fem::create_element_dof_layout(nested);
+  CHECK(layout1.sub_view(std::vector{1, 1}) == std::vector{15, 16, 17});
+  CHECK(layout1.sub_view(std::vector{1, 0, 1})
+        == std::vector{4, 6, 8, 10, 12, 14});
+  CHECK(layout1.sub_layout(std::vector{1, 0, 1}).num_dofs() == 6);
+}
+
+TEST_CASE("Nested component of a function space", "[functionspace]")
+{
+  auto mesh
+      = std::make_shared<mesh::Mesh<double>>(mesh::create_rectangle<double>(
+          MPI_COMM_SELF, {{{0, 0}, {1, 1}}}, {2, 2}, mesh::CellType::triangle));
+  const fem::FunctionSpace<double> W
+      = fem::create_functionspace<double>(mesh, create_mixed_element());
+
+  for (int i : {0, 1})
+  {
+    // Extract in one step and one level at a time
+    const fem::FunctionSpace<double> V0 = W.sub({0, i});
+    const fem::FunctionSpace<double> V1 = W.sub({0}).sub({i});
+    CHECK(V0.component() == V1.component());
+    CHECK(*V0.dofmap() == *V1.dofmap());
+    CHECK(V0.dofmap()->element_dof_layout()
+          == V1.dofmap()->element_dof_layout());
+    CHECK(*V0.collapse().first.dofmap() == *V1.collapse().first.dofmap());
+  }
 }

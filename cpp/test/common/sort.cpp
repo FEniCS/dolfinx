@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/sort.h>
+#include <dolfinx/common/uninit_vector.h>
 #include <functional>
 #include <iostream>
 #include <iterator>

@@ -18,6 +18,7 @@
 #include <dolfinx/common/math.h>
 #include <dolfinx/common/sort.h>
 #include <dolfinx/common/threading.h>
+#include <dolfinx/common/uninit_vector.h>
 #include <dolfinx/fem/ElementDofLayout.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <dolfinx/graph/partition.h>

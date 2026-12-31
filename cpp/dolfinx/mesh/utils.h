@@ -27,6 +27,7 @@
 #include <dolfinx/common/math.h>
 #include <dolfinx/common/sort.h>
 #include <dolfinx/common/threading.h>
+#include <dolfinx/common/uninit_vector.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <dolfinx/graph/ordering.h>
 #include <dolfinx/graph/partition.h>
@@ -1227,8 +1228,6 @@ cell_centroids_local(std::span<const int> num_vertices_per_cell,
   std::size_t num_cells = 0;
   for (std::size_t i = 0; i < cells.size(); ++i)
     num_cells += cells[i].size() / num_vertices_per_cell[i];
-
-  // Not initialised here. Each thread sets the entries for its cells.
   common::uninit_vector<double> centroid(gdim * num_cells);
 
   std::size_t c0 = 0;

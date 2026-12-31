@@ -97,11 +97,13 @@ add_executable(
   io_xdmf.cpp
   common/CIFailure.cpp
   common/sub_systems_manager.cpp
+  common/dispatch.cpp
   common/index_map.cpp
   common/move_semantics.cpp
   common/mpi.cpp
   common/sort.cpp
   common/threading.cpp
+  common/uninit_vector.cpp
   fem/assembly_kernels.cpp
   fem/form.cpp
   fem/functionspace.cpp

@@ -23,6 +23,7 @@ target_sources(
         TimeLogger.h
         Timer.h
         defines.h
+        dispatch.h
         dolfinx_common.h
         dolfinx_doc.h
         local_range.h
@@ -33,5 +34,6 @@ target_sources(
         threading.h
         timing.h
         types.h
+        uninit_vector.h
         utils.h
 )

@@ -17,7 +17,6 @@
 #include <iterator>
 #include <limits>
 #include <memory>
-#include <new>
 #include <numeric>
 #include <ranges>
 #include <span>
@@ -29,34 +28,6 @@
 
 namespace dolfinx::common
 {
-/// @brief Allocator that default-initialises elements constructed
-/// without a value, so that sizing a container does not zero-fill
-/// trivial types.
-/// @tparam V Element type.
-template <typename V>
-struct default_init_allocator : std::allocator<V>
-{
-  using std::allocator<V>::allocator;
-
-  /// @brief Default-initialise an element.
-  /// @param[in] p Storage for the element.
-  template <typename U>
-  void construct(U* p) noexcept(std::is_nothrow_default_constructible_v<U>)
-  {
-    ::new (static_cast<void*>(p)) U;
-  }
-};
-
-/// @brief Vector that does not initialise elements of trivial type when
-/// it is sized.
-///
-/// Use for a large array that threads fill. Zero-filling it first would
-/// be serial, and would include the cost of the page faults. Elements
-/// must be written before they are read.
-/// @tparam V Element type.
-template <typename V>
-using uninit_vector = std::vector<V, default_init_allocator<V>>;
-
 /// @brief Default minimum number of items in a sub-range of
 /// common::for_each_range, so that small ranges use fewer threads.
 /// Starting a thread takes several microseconds; for sorting and

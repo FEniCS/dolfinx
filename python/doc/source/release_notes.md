@@ -59,6 +59,37 @@ threads.
 
 [#4778](https://github.com/FEniCS/dolfinx/pull/4778).
 
+### Threaded function space creation and collapse
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells) and [Jørgen S.
+Dokken](https://github.com/jorgensd)
+
+`functionspace`, `create_dofmaps`, `FunctionSpace.collapse` and
+`Function.collapse` accept an optional `num_threads`, as do the
+corresponding C++ functions. Collapsing uses the threads only when the
+collapsed dofmap has a block structure that the parent does not, e.g.
+for a vector-valued subspace of a mixed space. The results do not depend
+on the number of threads.
+
+**Breaking changes**
+
+- The C++ functions `fem::create_dofmap` and `fem::create_dofmaps` have a
+  new required argument, `num_threads`. Pass `1` for the previous
+  behaviour.
+
+[#4812](https://github.com/FEniCS/dolfinx/pull/4812).
+
+### Threaded geometry interpolation
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+`interpolate_geometry` accepts an optional `num_threads`, in C++ and
+Python. The threads are used to create the new geometry dofmap; the new
+coordinates are computed on one thread. The result does not depend on
+the number of threads.
+
+[#4842](https://github.com/FEniCS/dolfinx/pull/4842).
+
 ### Faster and more robust GJK distance computations
 
 **Authors**: [Garth N. Wells](https://github.com/garth-wells)
@@ -111,6 +142,40 @@ the number of threads.
 - In C++, `graph::reorder_rcm` takes a required `num_threads` argument.
   In Python, `graph.reorder_rcm` accepts an optional `num_threads`.
 
+### Faster threaded mesh construction
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+Large arrays that threads fill when creating a mesh and its entities are
+no longer filled with zeros on one thread first.
+[#4843](https://github.com/FEniCS/dolfinx/pull/4843).
+
+**Breaking changes**
+
+- In C++, `sort_by_perm` for column-major data returns a
+  `common::uninit_vector<std::int32_t>`, which is a `std::vector` with a
+  different allocator. Code that stores the result as a
+  `std::vector<std::int32_t>` needs to change, e.g. to use `auto`.
+
+### Complex numbers on Windows
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+Forms and expressions with complex scalar types are supported on
+Windows. The Microsoft compiler does not support the C99 complex types,
+so on Windows the Python interface generates and compiles complex
+kernels as C++. Pass `--language C++` when running `ffcx` directly to
+generate complex kernels for this compiler. On all platforms, C++
+kernels can be selected for any scalar type with
+`form_compiler_options={"language": "C++"}`.
+
+**Breaking changes**
+
+- `has_complex_ufcx_kernels` (C++ and Python) and the C++ macro
+  `DOLFINX_NO_STDC_COMPLEX_KERNELS` have been removed.
+
+[#4822](https://github.com/FEniCS/dolfinx/pull/4822).
+
 ### Intel macOS wheels
 
 DOLFINx has stopped building wheels for Intel Macs (`macosx_x86_64`).
@@ -138,6 +203,11 @@ A `fem.assemble_matrix_fn` callback is now called as
 `fem.MatrixInsertionCallback`), and `vals` has shape
 `(len(rows) * bs0, len(cols) * bs1)`. The shape was
 `(len(rows), len(cols))`, which was wrong for block sizes greater than 1.
+Matrix insertion callbacks, in C++ and in Python, should report errors by
+throwing or raising an exception. A C++ callback must return `void`; the return
+value of a Python callback is ignored.
+`la::petsc::Matrix::set_fn` callbacks now also throw on a PETSc error in Release
+builds.
 `fem.petsc.assemble_matrix` now assembles a form correctly into a matrix with
 different block sizes; previously the result could be silently wrong.
 See [#4801](https://github.com/FEniCS/dolfinx/issues/4801).
@@ -191,6 +261,19 @@ Python wrappers by `dolfinx.has_debug_wrappers`.
 - `dolfinx.has_debug` in Python previously reported the build mode of
   the wrappers. Use `dolfinx.has_debug_wrappers` for this.
 - In C++, `dolfinx::has_debug` is no longer `consteval`.
+
+### Removed low-level dofmap binding
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+**Breaking changes**
+
+- `dolfinx.cpp.fem.build_dofmap` is removed. It did not correct the dof
+  ordering on each cell for elements that need it, e.g. Lagrange elements
+  of degree 3 or higher. Use `dolfinx.fem.functionspace` and its `dofmap`
+  instead.
+
+[#4848](https://github.com/FEniCS/dolfinx/pull/4848).
 
 ## v0.12.0
 

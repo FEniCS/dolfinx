@@ -50,3 +50,22 @@ class TestPETScMatrixBlockSize:
 
         A.destroy()
         B.destroy()
+
+    @pytest.mark.parametrize("bs", [1, 2])
+    def test_insertion_error(self, bs):
+        """Test that inserting entries outside the pattern raises."""
+        from petsc4py import PETSc
+
+        from dolfinx.fem.petsc import assemble_matrix, create_matrix
+
+        mesh = create_unit_square(MPI.COMM_WORLD, 5, 4)
+        V = functionspace(mesh, ("Lagrange", 1, (bs,)))
+        u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+        a = form(ufl.inner(u, v) * ufl.dx, dtype=PETSc.ScalarType)
+        # Interior facet integrals couple dofs that share no cell
+        a_facet = form(ufl.inner(u("+"), v("-")) * ufl.dS, dtype=PETSc.ScalarType)
+
+        A = create_matrix(a)
+        with pytest.raises(RuntimeError, match="MatSetValues"):
+            assemble_matrix(A, a_facet)
+        A.destroy()

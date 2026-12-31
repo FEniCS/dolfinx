@@ -18,6 +18,7 @@
 #include <concepts>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
+#include <dolfinx/common/dispatch.h>
 #include <dolfinx/mesh/Geometry.h>
 #include <dolfinx/mesh/Mesh.h>
 #include <dolfinx/mesh/Topology.h>
@@ -526,7 +527,7 @@ void assemble_vector(
       std::span cells0 = L.domain_arg(IntegralType::cell, 0, i, cell_type_idx);
       auto& [coeffs, cstride] = coefficients.at({IntegralType::cell, i});
       assert(cells.size() * cstride == coeffs.size());
-      impl::dispatch_bs(
+      common::impl::dispatch_bs(
           bs,
           [&b, &geometry, &cells, &dofs, &cells0, &P0, &cell_info0, &fn,
            &constants, &coeffs, cstride, &be_b1, &cdofs_b1](auto bs)
@@ -571,7 +572,7 @@ void assemble_vector(
 
       mdspanx22_t facets_mdspan(facets.data(), facets.size() / 4, 2, 2);
       mdspanx22_t facets1_mdspan(facets1.data(), facets1.size() / 4, 2, 2);
-      impl::dispatch_bs(
+      common::impl::dispatch_bs(
           bs,
           [&b, &geometry, &facets_mdspan, &dofs, &facets1_mdspan, &P0,
            &cell_info0, &fn, &constants, &coeffs, &facets, cstride,
@@ -615,7 +616,7 @@ void assemble_vector(
         std::span e1 = L.domain_arg(itg_type, 0, i, 0);
         mdspanx2_t entities1(e1.data(), e1.size() / 2, 2);
         assert((entities.size() / 2) * cstride == coeffs.size());
-        impl::dispatch_bs(
+        common::impl::dispatch_bs(
             bs,
             [&b, &geometry, &entities, &dofs, &entities1, &P0, &cell_info0, &fn,
              &constants, &coeffs, cstride, &perms, &be_b1, &cdofs_b1](auto bs)
