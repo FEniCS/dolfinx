@@ -6,7 +6,6 @@
 """Unit tests for the Function class."""
 
 import importlib.util
-import sys
 
 from mpi4py import MPI
 
@@ -65,23 +64,9 @@ def test_copy(V) -> None:
     "dtype",
     [
         np.float32,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        np.complex64,
         np.float64,
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        np.complex128,
     ],
 )
 def test_eval(dtype) -> None:
@@ -136,23 +121,9 @@ def test_eval(dtype) -> None:
     "dtype",
     [
         np.float32,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        np.complex64,
         np.float64,
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        np.complex128,
     ],
 )
 def test_eval_manifold(dtype):
@@ -189,23 +160,9 @@ def test_interpolation_mismatch_rank1(W) -> None:
     "dtype",
     [
         np.float32,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        np.complex64,
         np.float64,
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        np.complex128,
     ],
 )
 def test_mixed_element_interpolation(dtype) -> None:
@@ -305,23 +262,9 @@ def test_cffi_expression(tempdir, dtype, cdtype):
     "dtype",
     [
         np.float32,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        np.complex64,
         np.float64,
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        np.complex128,
     ],
 )
 def test_interpolation_function(dtype) -> None:

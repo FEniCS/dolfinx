@@ -8,6 +8,7 @@
 #include "dolfinx_wrappers/array.h"
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
+#include <dolfinx/common/types.h>
 #include <dolfinx/fem/DofMap.h>
 #include <dolfinx/fem/ElementDofLayout.h>
 #include <dolfinx/fem/Form.h>
@@ -37,31 +38,15 @@
 #include <span>
 #include <stdexcept>
 #include <string>
-#include <tuple>
-#include <utility>
 #include <vector>
 
 namespace nb = nanobind;
-namespace md = MDSPAN_IMPL_STANDARD_NAMESPACE;
+namespace md = dolfinx::md;
 
 namespace dolfinx_wrappers
 {
 void fem(nb::module_& m)
 {
-  m.def(
-      "build_dofmap",
-      [](MPICommWrapper comm, const dolfinx::mesh::Topology& topology,
-         const dolfinx::fem::ElementDofLayout& layout)
-      {
-        if (topology.entity_types(topology.dim()).size() != 1)
-          throw std::invalid_argument("Mixed topology unsupported.");
-        auto [map, bs, dofmap] = dolfinx::fem::build_dofmap_data(
-            comm.get(), topology, {layout}, nullptr);
-        return std::tuple(std::move(map), bs, std::move(dofmap));
-      },
-      nb::arg("comm"), nb::arg("topology"), nb::arg("layout"),
-      "Build a dofmap on a mesh.");
-
   m.def(
       "build_real_element_dofmap", dolfinx::fem::build_real_element_dofmap,
       nb::arg("topology"), nb::arg("layout"),

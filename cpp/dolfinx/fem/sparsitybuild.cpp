@@ -10,11 +10,30 @@
 #include <algorithm>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/la/SparsityPattern.h>
+#include <memory>
 #include <stdexcept>
 
 using namespace dolfinx;
 using namespace dolfinx::fem;
 
+//-----------------------------------------------------------------------------
+void sparsitybuild::check_index_maps(
+    const la::SparsityPattern& pattern,
+    std::array<std::reference_wrapper<const DofMap>, 2> dofmaps)
+{
+  for (int i = 0; i < 2; ++i)
+  {
+    const DofMap& dofmap = dofmaps[i];
+    if (dofmap.bs() != dofmap.index_map_bs()
+        and dofmap.index_map == pattern.input_index_map(i))
+    {
+      throw std::invalid_argument(
+          "Subspace dof indices are incompatible with the parent index map. "
+          "Collapse the subspace or assemble into a matrix created from a "
+          "parent-space form.");
+    }
+  }
+}
 //-----------------------------------------------------------------------------
 std::vector<std::pair<std::span<const int>, std::span<const int>>>
 sparsitybuild::entity_closure_blocks(const ElementDofLayout& layout_rows,
@@ -41,6 +60,8 @@ void sparsitybuild::entity_closure(
     la::SparsityPattern& pattern, std::span<const std::int32_t> cells,
     std::array<std::reference_wrapper<const DofMap>, 2> dofmaps)
 {
+  check_index_maps(pattern, dofmaps);
+
   // As elsewhere in sparsitybuild, dofmaps[0] gives the rows
   const DofMap& map0 = dofmaps[0];
   const DofMap& map1 = dofmaps[1];
@@ -103,6 +124,8 @@ void sparsitybuild::interior_facets(
     std::array<std::span<const std::int32_t>, 2> cells,
     std::array<std::reference_wrapper<const DofMap>, 2> dofmaps)
 {
+  check_index_maps(pattern, dofmaps);
+
   std::span<const std::int32_t> cells0 = cells[0];
   std::span<const std::int32_t> cells1 = cells[1];
   assert(cells0.size() == cells1.size());

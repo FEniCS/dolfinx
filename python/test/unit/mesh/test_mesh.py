@@ -162,6 +162,29 @@ def test_empty_entities_to_geometry(cell_type) -> None:
     assert e_to_g.shape == (0, cell_num_vertices(cell_type))
 
 
+@pytest.mark.parametrize("permute", [False, True])
+@pytest.mark.parametrize("cell_type", [_mesh.CellType.tetrahedron, _mesh.CellType.hexahedron])
+def test_threaded_entities_to_geometry(cell_type, permute) -> None:
+    """Threaded entities_to_geometry matches the single-threaded result."""
+    mesh = _mesh.create_unit_cube(MPI.COMM_WORLD, 3, 2, 4, cell_type=cell_type)
+    tdim = mesh.topology.dim
+    mesh.topology.create_cell_permutations()
+    for dim in range(tdim + 1):
+        mesh.topology.create_connectivity(dim, tdim)
+        mesh.topology.create_connectivity(tdim, dim)
+        imap = mesh.topology.index_map(dim)
+        entities = np.arange(imap.size_local + imap.num_ghosts, dtype=np.int32)
+
+        # Uneven chunks, and more threads than entities
+        for e in (entities, entities[::-1].copy(), entities[:2]):
+            ref = entities_to_geometry(mesh, dim, e, permute)
+            for num_threads in (2, 3, 8):
+                assert np.array_equal(ref, entities_to_geometry(mesh, dim, e, permute, num_threads))
+
+    with pytest.raises(ValueError):
+        entities_to_geometry(mesh, tdim, entities, permute, 0)
+
+
 def mesh_1d(dtype):
     """Create 1D mesh with degenerate cell."""
     mesh1d = create_unit_interval(MPI.COMM_WORLD, 4, dtype=dtype)
@@ -397,26 +420,58 @@ def test_cell_h(c0, c1, c5) -> None:
         assert c[0].h(c[1], np.array([c[2]]))
 
 
-def test_cell_h_prism() -> None:
+@pytest.mark.parametrize("num_threads", [1, 2])
+def test_cell_h_prism(num_threads) -> None:
     N = 3
     mesh = create_unit_cube(MPI.COMM_WORLD, N, N, N, cell_type=CellType.prism)
     tdim = mesh.topology.dim
     mesh.topology.create_connectivity(tdim, tdim)
     num_cells = mesh.topology.index_map(tdim).size_local
     cells = np.arange(num_cells, dtype=np.int32)
-    h = mesh.h(tdim, cells)
+    h = mesh.h(tdim, cells, num_threads)
     assert np.allclose(h, np.sqrt(3 / (N**2)))
 
 
+@pytest.mark.parametrize("num_threads", [1, 2])
 @pytest.mark.parametrize("ct", [CellType.hexahedron, CellType.tetrahedron])
-def test_facet_h(ct) -> None:
+def test_facet_h(ct, num_threads) -> None:
     N = 3
     mesh = create_unit_cube(MPI.COMM_WORLD, N, N, N, ct)
     left_facets = locate_entities_boundary(
         mesh, mesh.topology.dim - 1, lambda x: np.isclose(x[0], 0)
     )
-    h = mesh.h(mesh.topology.dim - 1, left_facets)
+    h = mesh.h(mesh.topology.dim - 1, left_facets, num_threads)
     assert np.allclose(h, np.sqrt(2 / (N**2)))
+
+
+@pytest.mark.parametrize("ct", [CellType.triangle, CellType.quadrilateral])
+def test_threaded_entity_geometry(ct) -> None:
+    """Threaded h, midpoints and normals match the single-threaded result."""
+    mesh = create_unit_square(MPI.COMM_WORLD, 7, 5, ct)
+    tdim = mesh.topology.dim
+    mesh.topology.create_connectivity(tdim, tdim)
+    cells = np.arange(mesh.topology.index_map(tdim).size_local, dtype=np.int32)
+
+    def compute(entities, num_threads):
+        return (
+            mesh.h(tdim, entities, num_threads),
+            _mesh.compute_midpoints(mesh, tdim, entities, num_threads),
+            _mesh.cell_normals(mesh, tdim, entities, num_threads),
+        )
+
+    # Uneven chunks, and more threads than entities
+    for entities in (cells, cells[:2]):
+        ref = compute(entities, 1)
+        for num_threads in (2, 3, 8):
+            for a, b in zip(ref, compute(entities, num_threads), strict=True):
+                assert np.array_equal(a, b)
+
+    with pytest.raises(ValueError):
+        mesh.h(tdim, cells, 0)
+    with pytest.raises(ValueError):
+        _mesh.compute_midpoints(mesh, tdim, cells, 0)
+    with pytest.raises(ValueError):
+        _mesh.cell_normals(mesh, tdim, cells, 0)
 
 
 @pytest.fixture(params=["dir1_fixture", "dir2_fixture"])
@@ -425,6 +480,7 @@ def dirname(request):
 
 
 @pytest.mark.skip_in_parallel
+@pytest.mark.parametrize("num_threads", [1, 2])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize(
     "_mesh,hmin,hmax",
@@ -434,12 +490,12 @@ def dirname(request):
         (mesh_3d, math.sqrt(2.0), math.sqrt(2.0)),
     ],
 )
-def test_hmin_hmax(_mesh, dtype, hmin, hmax) -> None:
+def test_hmin_hmax(_mesh, dtype, hmin, hmax, num_threads) -> None:
     mesh = _mesh(dtype)
     tdim = mesh.topology.dim
     mesh.topology.create_connectivity(tdim, tdim)
     num_cells = mesh.topology.index_map(tdim).size_local
-    h = mesh.h(tdim, np.arange(num_cells))
+    h = mesh.h(tdim, np.arange(num_cells), num_threads)
     assert h.min() == pytest.approx(hmin)
     assert h.max() == pytest.approx(hmax)
 
@@ -698,6 +754,25 @@ def test_create_mesh_cell_reordering_exception() -> None:
         _mesh.create_mesh(MPI.COMM_SELF, cells, domain, x, reorder_fn=reorder)
 
 
+def test_create_mesh_blocked_element() -> None:
+    """Check that a blocked coordinate element can be passed directly."""
+    comm = MPI.COMM_WORLD
+    if comm.rank == 0:
+        cells = np.array([[0, 1, 2], [1, 3, 2]], dtype=np.int64)
+        x = np.array([[0, 0], [1, 0], [0, 1], [1, 1]], dtype=default_real_type)
+    else:
+        cells = np.empty((0, 3), dtype=np.int64)
+        x = np.empty((0, 2), dtype=default_real_type)
+    e = element("Lagrange", "triangle", 1, shape=(2,), dtype=default_real_type)
+    msh = _mesh.create_mesh(comm, cells, e, x)
+    domain = msh.ufl_domain()
+    assert domain is not None
+    assert domain.ufl_coordinate_element() == e
+    cell_map = msh.topology.index_map(2)
+    assert cell_map is not None
+    assert cell_map.size_global == 2
+
+
 @pytest.mark.skip_in_parallel
 def test_create_mesh_unreferenced_nodes() -> None:
     """Nodes that no cell references are dropped from the geometry."""
@@ -721,7 +796,7 @@ def test_create_mesh_unreferenced_nodes() -> None:
 
 @pytest.mark.skip_in_parallel
 @pytest.mark.skipif(
-    not dolfinx.common.has_debug, reason="Out-of-range node index check is debug-only"
+    not dolfinx.common.has_debug_wrappers, reason="Out-of-range node index check is debug-only"
 )
 def test_create_mesh_node_index_out_of_range() -> None:
     """A cell node index beyond the end of the node array is rejected."""
@@ -962,6 +1037,65 @@ def test_mesh_single_process_distribution(partitioner):
         adj = mesh.topology.connectivity(*conn)
         for i in range(adj.num_nodes):
             assert adj.links(i).size == 2
+
+
+@pytest.mark.parametrize(
+    "cell_type, n", [(CellType.tetrahedron, 12), (CellType.hexahedron, 21), (CellType.prism, 17)]
+)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_create_connectivity_num_threads(cell_type: CellType, n: int, reverse: bool) -> None:
+    """Connectivity must not depend on the number of threads."""
+    # At least 8192 cells, so that the loops over entities are split
+    # into several sub-ranges. Edge-to-facet is computed differently if
+    # facet-to-edge exists, so the pairs are created in both orders.
+    pairs = [(0, 3), (1, 3), (2, 3), (0, 1), (0, 2), (2, 1), (1, 2), (3, 3)]
+    order = pairs[::-1] if reverse else pairs
+
+    def connectivity(num_threads: int) -> list[graph.AdjacencyList]:
+        # Partitioners may not be deterministic, so use one rank per mesh
+        topology = create_unit_cube(MPI.COMM_SELF, n, n, n, cell_type).topology
+        for d0, d1 in order:
+            topology.create_connectivity(d0, d1, num_threads=num_threads)
+        types = topology.entity_types
+        return [
+            topology.connectivity((d0, i0), (d1, i1))
+            for d0, d1 in pairs
+            for i0 in range(len(types[d0]))
+            for i1 in range(len(types[d1]))
+        ]
+
+    c_ref = connectivity(1)
+    for num_threads in (2, 3, 7, 64):
+        for c, c1 in zip(connectivity(num_threads), c_ref, strict=True):
+            np.testing.assert_array_equal(c.array, c1.array)
+            np.testing.assert_array_equal(c.offsets, c1.offsets)
+
+    topology = create_unit_cube(MPI.COMM_WORLD, 2, 2, 2).topology
+    with pytest.raises(ValueError, match="num_threads must be >= 1"):
+        topology.create_connectivity(0, 3, num_threads=0)
+
+
+@pytest.mark.parametrize("num_threads", [1, 4])
+def test_facet_edges_high_valence_vertex(num_threads: int) -> None:
+    """Facet-to-edge connectivity is correct around a vertex with many edges."""
+    # Tetrahedra around the axis from vertex 0 to the apex, so that
+    # vertex 0 is the lower vertex of many edges
+    n = 200
+    t = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    rim = np.stack([np.cos(t), np.sin(t), np.zeros(n)], axis=1)
+    x = np.vstack([[0.0, 0.0, 0.0], rim, [0.0, 0.0, 1.0]]).astype(default_real_type)
+    cells = np.array([[0, 1 + i, 1 + (i + 1) % n, n + 1] for i in range(n)], dtype=np.int64)
+    domain = ufl.Mesh(element("Lagrange", "tetrahedron", 1, shape=(3,), dtype=default_real_type))
+    topology = _mesh.create_mesh(MPI.COMM_SELF, cells, domain, x).topology
+    for d0, d1 in ((2, 0), (1, 0), (2, 1)):
+        topology.create_connectivity(d0, d1, num_threads=num_threads)
+    c20, c21, c10 = (topology.connectivity(*p) for p in ((2, 0), (2, 1), (1, 0)))
+    assert np.bincount(c10.array).max() >= n
+    for f in range(c21.num_nodes):
+        fv = c20.links(f)
+        # Local edge i of a triangle is opposite vertex i
+        for i, e in enumerate(c21.links(f)):
+            assert set(c10.links(e)) == set(np.delete(fv, i))
 
 
 def test_create_submesh_empty_on_some_ranks() -> None:

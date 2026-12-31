@@ -15,7 +15,7 @@
 #include "pack.h"
 #include "traits.h"
 #include <algorithm>
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <cassert>
 #include <cmath>
 #include <concepts>

@@ -6,7 +6,7 @@
 
 #pragma once
 
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <complex>
 #include <concepts>
 #include <cstddef>
@@ -50,8 +50,8 @@ struct scalar_value<T, std::void_t<typename T::value_type>>
 template <scalar T>
 using scalar_value_t = typename scalar_value<T>::type;
 
-/// @private mdspan/mdarray namespace
-namespace md = MDSPAN_IMPL_STANDARD_NAMESPACE;
+/// @private mdspan namespace, the one Basix uses
+namespace md = basix::md;
 
 /// @brief Concept for a rank-2 mdspan-like type: exposes a
 /// `value_type`, has static `rank() == 2`, and supports two-index access

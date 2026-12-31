@@ -5,6 +5,7 @@ target_sources(
     MPI.cpp
     Table.cpp
     TimeLogger.cpp
+    defines.cpp
     log.cpp
     petsc.cpp
     timing.cpp
@@ -22,6 +23,7 @@ target_sources(
         TimeLogger.h
         Timer.h
         defines.h
+        dispatch.h
         dolfinx_common.h
         dolfinx_doc.h
         local_range.h
@@ -29,6 +31,7 @@ target_sources(
         math.h
         petsc.h
         sort.h
+        threading.h
         timing.h
         types.h
         utils.h

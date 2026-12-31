@@ -442,41 +442,55 @@ void declare_mesh(nb::module_& m, std::string_view type)
   m.def(
       "cell_normals",
       [](const dolfinx::mesh::Mesh<T>& mesh, int dim,
-         nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig> entities)
+         nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig> entities,
+         int num_threads)
       {
         std::vector<T> n = dolfinx::mesh::cell_normals(
-            mesh, dim, std::span(entities.data(), entities.size()));
+            mesh, dim, std::span(entities.data(), entities.size()),
+            num_threads);
         return as_nbarray(std::move(n), {n.size() / 3, 3});
       },
-      nb::arg("mesh"), nb::arg("dim"), nb::arg("entities"));
+      nb::arg("mesh"), nb::arg("dim"), nb::arg("entities"),
+      nb::arg("num_threads"));
   m.def(
       "h",
-      [](const dolfinx::mesh::Mesh<T>& mesh, int dim,
-         nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig> entities)
+      [](const dolfinx::mesh::Mesh<T>& mesh,
+         nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig> entities,
+         int dim, int num_threads)
       {
-        return as_nbarray(dolfinx::mesh::h(
-            mesh, std::span(entities.data(), entities.size()), dim));
+        return as_nbarray(
+            dolfinx::mesh::h(mesh, std::span(entities.data(), entities.size()),
+                             dim, num_threads));
       },
-      nb::arg("mesh"), nb::arg("dim"), nb::arg("entities"),
+      nb::arg("mesh"), nb::arg("entities"), nb::arg("dim"),
+      nb::arg("num_threads"),
       "Compute the maximum distance between any two vertices.");
   m.def(
       "compute_midpoints",
       [](const dolfinx::mesh::Mesh<T>& mesh, int dim,
-         nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig> entities)
+         nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig> entities,
+         int num_threads)
       {
         std::vector<T> x = dolfinx::mesh::compute_midpoints(
-            mesh, dim, std::span(entities.data(), entities.size()));
+            mesh, dim, std::span(entities.data(), entities.size()),
+            num_threads);
         return as_nbarray(std::move(x), {entities.size(), 3});
       },
-      nb::arg("mesh"), nb::arg("dim"), nb::arg("entities"));
+      nb::arg("mesh"), nb::arg("dim"), nb::arg("entities"),
+      nb::arg("num_threads"));
 
   m.def(
       "locate_entities",
       [](const dolfinx::mesh::Mesh<T>& mesh, int dim,
          const PythonMarkerFunction<T>& marker)
       {
+        if (mesh.topology()->entity_types(dim).size() > 1)
+        {
+          throw std::runtime_error("Multiple entity types of this dimension. "
+                                   "Specify entity type index");
+        }
         return as_nbarray(dolfinx::mesh::locate_entities(
-            mesh, dim, to_cpp_marker<T>(marker)));
+            mesh, dim, to_cpp_marker<T>(marker), 0));
       },
       nb::arg("mesh"), nb::arg("dim"), nb::arg("marker"));
 
@@ -502,16 +516,29 @@ void declare_mesh(nb::module_& m, std::string_view type)
       nb::arg("mesh"), nb::arg("dim"), nb::arg("marker"));
 
   m.def(
+      "locate_entities_boundary",
+      [](const dolfinx::mesh::Mesh<T>& mesh, int dim,
+         const PythonMarkerFunction<T>& marker, int entity_type_idx)
+      {
+        return as_nbarray(dolfinx::mesh::locate_entities_boundary(
+            mesh, dim, to_cpp_marker<T>(marker), entity_type_idx));
+      },
+      nb::arg("mesh"), nb::arg("dim"), nb::arg("marker"),
+      nb::arg("entity_type_idx"));
+
+  m.def(
       "entities_to_geometry",
       [](const dolfinx::mesh::Mesh<T>& mesh, int dim,
          nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig> entities,
-         bool permute)
+         bool permute, int num_threads)
       {
         auto [geom_indices, idx_shape] = dolfinx::mesh::entities_to_geometry(
-            mesh, dim, std::span(entities.data(), entities.size()), permute);
+            mesh, dim, std::span(entities.data(), entities.size()), permute,
+            num_threads);
         return as_nbarray(std::move(geom_indices), idx_shape);
       },
-      nb::arg("mesh"), nb::arg("dim"), nb::arg("entities"), nb::arg("permute"));
+      nb::arg("mesh"), nb::arg("dim"), nb::arg("entities"), nb::arg("permute"),
+      nb::arg("num_threads"));
 
   m.def(
       "create_geometry",
@@ -525,7 +552,7 @@ void declare_mesh(nb::module_& m, std::string_view type)
             topology, elements,
             std::span<const std::int64_t>(nodes.data(), nodes.size()),
             std::span<const std::int64_t>(xdofs.data(), xdofs.size()),
-            std::span<const T>(x.data(), x.size()), dim);
+            std::span<const T>(x.data(), x.size()), dim, nullptr, 1);
       },
       nb::arg("topology"), nb::arg("elements"), nb::arg("nodes"),
       nb::arg("xdofs"), nb::arg("x"), nb::arg("dim"));

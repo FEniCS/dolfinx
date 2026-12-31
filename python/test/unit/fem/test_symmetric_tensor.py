@@ -3,7 +3,6 @@
 # This file is part of DOLFINx (https://www.fenicsproject.org)
 #
 # SPDX-License-Identifier:    LGPL-3.0-or-later
-import sys
 
 from mpi4py import MPI
 
@@ -63,7 +62,7 @@ def test_interpolation_nonsymmetric_data(n) -> None:
     V = space(True)
     cells = np.arange(mesh.topology.index_map(2).size_local, dtype=np.int32)
     points = dolfinx.mesh.compute_midpoints(mesh, 2, cells)
-    atol = 10 * np.finfo(dolfinx.default_scalar_type).resolution
+    atol = 10 * np.finfo(dolfinx.default_real_type).resolution
 
     # Callable source
     f = dolfinx.fem.Function(V)
@@ -191,7 +190,7 @@ def test_interpolation() -> None:
     symm_f.interpolate(lambda x: tensor(x))
 
     l2_error = dolfinx.fem.assemble_scalar(dolfinx.fem.form((f - symm_f) ** 2 * ufl.dx))
-    atol = 10 * np.finfo(dolfinx.default_scalar_type).resolution
+    atol = 10 * np.finfo(dolfinx.default_real_type).resolution
     assert np.isclose(l2_error, 0.0, atol=atol)
 
     # Only the stored components: the lower triangle, row by row
@@ -263,22 +262,8 @@ def test_interpolation_stored_components(n, family, degree) -> None:
     [
         np.float32,
         np.float64,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        np.complex64,
+        np.complex128,
     ],
 )
 def test_interpolation_symmetric_tensor(dim, symmetry, etype, degree, dtype) -> None:
@@ -352,5 +337,5 @@ def test_eval():
     f = dolfinx.fem.Function(space)
     f.interpolate(lambda x: tensor(x))
     value = f.eval([[0, 0, 0]], [0])
-    atol = 10 * np.finfo(dolfinx.default_scalar_type).resolution
+    atol = 10 * np.finfo(dolfinx.default_real_type).resolution
     assert np.allclose(value, mat, atol=atol)

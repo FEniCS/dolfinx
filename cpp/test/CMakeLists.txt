@@ -97,14 +97,18 @@ add_executable(
   io_xdmf.cpp
   common/CIFailure.cpp
   common/sub_systems_manager.cpp
+  common/dispatch.cpp
   common/index_map.cpp
   common/move_semantics.cpp
   common/mpi.cpp
   common/sort.cpp
+  common/threading.cpp
   fem/assembly_kernels.cpp
   fem/form.cpp
   fem/functionspace.cpp
   fem/interpolation.cpp
+  geometry/bbtree.cpp
+  mesh/boundary.cpp
   mesh/branching_manifold.cpp
   mesh/distributed_mesh.cpp
   mesh/generation.cpp
@@ -113,8 +117,11 @@ add_executable(
   mesh/read_named_meshtags.cpp
   mesh/refinement/interval.cpp
   mesh/refinement/option.cpp
+  mesh/refinement/partitioner.cpp
   mesh/refinement/rectangle.cpp
   mesh/refinement/mark.cpp
+  mesh/refinement/threading.cpp
+  mesh/threading.cpp
   nls/snessolver.cpp
   ${CMAKE_CURRENT_BINARY_DIR}/expr.c
   ${CMAKE_CURRENT_BINARY_DIR}/poisson.c

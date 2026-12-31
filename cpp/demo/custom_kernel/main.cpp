@@ -124,7 +124,7 @@
 #include <algorithm>
 #include <array>
 #include <basix/finite-element.h>
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <basix/quadrature.h>
 #include <cassert>
 #include <cmath>
@@ -160,7 +160,7 @@
 
 using namespace dolfinx;
 template <typename T, std::size_t n0, std::size_t n1>
-using mdspan2_t = md::mdspan<T, std::extents<std::size_t, n0, n1>>;
+using mdspan2_t = md::mdspan<T, md::extents<std::size_t, n0, n1>>;
 constexpr std::size_t p1_triangle_dofs_per_cell = 3;
 using p1_triangle_dofmap_t = mdspan2_t<const std::int32_t, md::dynamic_extent,
                                        p1_triangle_dofs_per_cell>;

@@ -368,14 +368,19 @@ class Topology:
         """Return the MPI communicator associated with the topology."""
         return self._cpp_object.comm
 
-    def create_connectivity(self, d0: int, d1: int) -> None:
+    def create_connectivity(self, d0: int, d1: int, num_threads: int = 1) -> None:
         """Build entity connectivity ``d0 -> d1``.
+
+        Entities of dimension ``d0`` and ``d1`` are created if they do
+        not exist.
 
         Args:
             d0: Dimension of entities connectivity is from.
             d1: Dimension of entities connectivity is to.
+            num_threads: Number of threads to use. Must be >= 1. The
+                result does not depend on it.
         """
-        self._cpp_object.create_connectivity(d0, d1)
+        self._cpp_object.create_connectivity(d0, d1, num_threads)
 
     def create_entities(self, dim: int, num_threads: int = 1) -> bool:
         """Create entities of given topological dimension.
@@ -752,7 +757,9 @@ class Mesh(typing.Generic[Real]):
         """Return the Basix cell type."""
         return typing.cast(basix.CellType, getattr(basix.CellType, self.topology.cell_name()))
 
-    def h(self, dim: int, entities: npt.NDArray[np.int32]) -> npt.NDArray[Real]:
+    def h(
+        self, dim: int, entities: npt.NDArray[np.int32], num_threads: int = 1
+    ) -> npt.NDArray[Real]:
         """Geometric size measure of cell entities.
 
         Args:
@@ -760,11 +767,14 @@ class Mesh(typing.Generic[Real]):
                 size measure of.
             entities: Indices of entities of dimension ``dim`` to
                 compute size measure of.
+            num_threads: Number of threads to use. Must be >= 1.
 
         Returns:
             Size measure for each requested entity.
         """
-        return _cpp.mesh.h(self._cpp_object, dim, entities)  # type: ignore[return-value]
+        return _cpp.mesh.h(  # type: ignore[return-value]
+            self._cpp_object, entities, dim, num_threads
+        )
 
     @property
     def topology(self) -> Topology:
@@ -1036,7 +1046,7 @@ def compute_incident_entities(
 
 
 def compute_midpoints(
-    msh: Mesh[Real], dim: int, entities: npt.NDArray[np.int32]
+    msh: Mesh[Real], dim: int, entities: npt.NDArray[np.int32], num_threads: int = 1
 ) -> npt.NDArray[Real]:
     """Compute the midpoints of a set of mesh entities.
 
@@ -1044,11 +1054,14 @@ def compute_midpoints(
         msh: The mesh.
         dim: Topological dimension of the mesh entities to consider.
         entities: Indices of entities in ``mesh`` to consider.
+        num_threads: Number of threads to use. Must be >= 1.
 
     Returns:
         Midpoints of the entities, shape ``(num_entities, 3)``.
     """
-    return _cpp.mesh.compute_midpoints(msh._cpp_object, dim, entities)  # type: ignore[return-value]
+    return _cpp.mesh.compute_midpoints(  # type: ignore[return-value]
+        msh._cpp_object, dim, entities, num_threads
+    )
 
 
 def locate_entities(msh: Mesh, dim: int, marker: Callable) -> np.ndarray:
@@ -1195,20 +1208,24 @@ def refine(
         partitioner: Partitioner to distribute the refined mesh. If a
             :py:class:`IdentityPartitionerPlaceholder` is passed (default)
             no redistribution is performed, i.e. refined cells remain on
-            the same process as the parent cell, but the ghost layer is
-            updated. If a custom partitioner is passed, it will be used for
-            distributing the refined mesh. If ``None`` is passed no
-            redistribution will happen.
+            the same process as the parent cell, and the refined mesh
+            always includes ghost cells. If a custom partitioner is
+            passed, it will be used for distributing the refined mesh. If
+            ``None`` is passed no redistribution will happen.
         option: Controls whether parent cells and/or parent facets are
-            computed.
+            computed. Must include parent cells if ``partitioner`` is an
+            :py:class:`IdentityPartitionerPlaceholder` (default).
         ghost_mode: Ghost mode used in the mesh partitioning, passed to
             ``partitioner`` at call time if it is a callable. Has no
             effect if ``partitioner`` is an
-            :py:class:`IdentityPartitionerPlaceholder` (see the note
-            above).
+            :py:class:`IdentityPartitionerPlaceholder`.
 
     Returns:
-       Refined mesh, (optional) parent cells, (optional) parent facets
+       Refined mesh, (optional) parent cells, (optional) parent facets.
+       The parent data is in the order of the refined cells before
+       distribution, not the order of the cells in the refined mesh. The
+       two are related by ``original_cell_index`` of the refined mesh
+       topology.
     """
     mesh1, parent_cell, parent_facet = _cpp.refinement.refine(
         msh._cpp_object, edges, _wrap_partitioner(partitioner), option, ghost_mode
@@ -1375,12 +1392,16 @@ def _wrap_cell_reorder(
 
 
 def _create_mesh_coordinate_element(
-    e: ufl.Mesh | basix.finite_element.FiniteElement | basix.ufl._BasixElement | _CoordinateElement,
+    e: ufl.Mesh
+    | basix.finite_element.FiniteElement
+    | basix.ufl._BasixElement
+    | basix.ufl._BlockedElement
+    | _CoordinateElement,
     gdim: int,
 ) -> tuple[_CoordinateElement, ufl.Mesh | None]:
     """Create a coordinate element and UFL domain from a mesh element."""
     if isinstance(e, ufl.domain.Mesh):
-        e_ufl = e.ufl_coordinate_element()
+        e_ufl = typing.cast(basix.ufl._ElementBase, e.ufl_coordinate_element())
         return _coordinate_element_from_basix(e_ufl.basix_element), e
     if isinstance(e, basix.finite_element.FiniteElement):
         cmap = _coordinate_element_from_basix(e)
@@ -1401,7 +1422,11 @@ def _create_mesh_coordinate_element(
 def create_mesh(
     comm: _MPI.Comm,
     cells: npt.NDArray[np.int64],
-    e: ufl.Mesh | basix.finite_element.FiniteElement | basix.ufl._BasixElement | _CoordinateElement,
+    e: ufl.Mesh
+    | basix.finite_element.FiniteElement
+    | basix.ufl._BasixElement
+    | basix.ufl._BlockedElement
+    | _CoordinateElement,
     x: npt.NDArray[np.floating],
     partitioner: _MeshPartitioner = None,
     ghost_mode: GhostMode = GhostMode.none,
@@ -1415,8 +1440,8 @@ def create_mesh(
         comm: MPI communicator to define the mesh on.
         cells: Cells of the mesh. ``cells[i]`` are the 'nodes' of
             cell ``i``.
-        e: UFL mesh. The mesh scalar type is determined by the scalar
-            type of ``e``.
+        e: UFL mesh or coordinate element. The mesh scalar type is
+            determined by the scalar type of ``e``.
         x: Mesh geometry ('node' coordinates), with shape
             ``(num_nodes, gdim)``.
         partitioner: ``None``, a partitioner function, or a pair
@@ -1888,7 +1913,11 @@ def create_unit_cube(
 
 
 def entities_to_geometry(
-    msh: Mesh, dim: int, entities: npt.NDArray[np.int32], permute: bool = False
+    msh: Mesh,
+    dim: int,
+    entities: npt.NDArray[np.int32],
+    permute: bool = False,
+    num_threads: int = 1,
 ) -> npt.NDArray[np.int32]:
     """Geometric DOFs associated with the closure of given mesh entities.
 
@@ -1899,26 +1928,32 @@ def entities_to_geometry(
         permute: Permute the DOFs such that they are consistent with the
             orientation of `dim`-dimensional mesh entities. This
             requires `create_cell_permutations` to be called first.
+        num_threads: Number of threads to use. Must be >= 1.
 
     Returns:
         The geometric DOFs associated with the closure of the entities
         in `entities`.
     """
-    return _cpp.mesh.entities_to_geometry(msh._cpp_object, dim, entities, permute)
+    return _cpp.mesh.entities_to_geometry(msh._cpp_object, dim, entities, permute, num_threads)
 
 
-def cell_normals(msh: Mesh[Real], dim: int, entities: npt.NDArray[np.int32]) -> npt.NDArray[Real]:
+def cell_normals(
+    msh: Mesh[Real], dim: int, entities: npt.NDArray[np.int32], num_threads: int = 1
+) -> npt.NDArray[Real]:
     """Compute the normal to a set of mesh entities.
 
     Args:
         msh: The mesh.
         dim: Topological dimension of the entities.
         entities: Entity indices (local to the process).
+        num_threads: Number of threads to use. Must be >= 1.
 
     Returns:
         Normal vectors, ``shape=(len(entities), 3)``.
     """
-    return _cpp.mesh.cell_normals(msh._cpp_object, dim, entities)  # type: ignore[return-value]
+    return _cpp.mesh.cell_normals(  # type: ignore[return-value]
+        msh._cpp_object, dim, entities, num_threads
+    )
 
 
 def compute_cell_orientations(topology: Topology) -> npt.NDArray[np.int8]:

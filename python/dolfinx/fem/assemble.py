@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import functools
 import typing
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 
 import numpy as np
 import numpy.typing as npt
@@ -155,6 +155,10 @@ def create_matrix(a: Form, block_mode: la.BlockMode | None = None) -> la.MatrixC
 
     Returns:
         A sparse matrix that the form can be assembled into.
+
+    Raises:
+        ValueError: If an argument space is a subspace of a blocked
+            space. Collapse it, or use a matrix for the parent space.
     """
     sp = create_sparsity_pattern(a)
     sp.finalize()
@@ -589,8 +593,35 @@ def set_bc_diagonal(
     la.set_diagonal(A, rows, diagonal, insert_mode)
 
 
+class MatrixInsertionCallback(typing.Protocol):
+    """Callback that inserts an element matrix into a matrix.
+
+    Called with positional arguments. Raise an exception to report an
+    error. See :func:`assemble_matrix_fn`.
+
+    Args:
+        rows: Process-local row block indices.
+        bs0: Row block size.
+        cols: Process-local column block indices.
+        bs1: Column block size.
+        vals: Values, with shape ``(len(rows) * bs0, len(cols) * bs1)``.
+    """
+
+    def __call__(
+        self,
+        rows: npt.NDArray[np.int32],
+        bs0: int,
+        cols: npt.NDArray[np.int32],
+        bs1: int,
+        vals: npt.NDArray,
+        /,
+    ) -> None:
+        """Insert an element matrix."""
+        ...
+
+
 def assemble_matrix_fn(
-    fn: Callable[[npt.NDArray[np.int32], npt.NDArray[np.int32], npt.NDArray], int],
+    fn: MatrixInsertionCallback,
     a: Form,
     bcs: Sequence[DirichletBC] | None = None,
 ) -> None:
@@ -603,9 +634,9 @@ def assemble_matrix_fn(
     caller-owned matrix representation.
 
     Args:
-        fn: Called as ``fn(rows, cols, vals)`` for each contribution,
-            where ``vals`` has shape ``(len(rows), len(cols))``. Return
-            ``0`` on success.
+        fn: Called as ``fn(rows, bs0, cols, bs1, vals)`` for each
+            contribution. The block sizes are those of the test and
+            trial dofmaps. See :class:`MatrixInsertionCallback`.
         a: Bilinear form to assemble.
         bcs: Boundary conditions that affect the assembled matrix. Rows
             and columns constrained by a boundary condition are zeroed.

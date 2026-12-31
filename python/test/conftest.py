@@ -1,7 +1,6 @@
 import gc
 import os
 import shutil
-import sys
 import time
 from collections import defaultdict
 
@@ -30,8 +29,14 @@ def pytest_configure(config):
     differ between processes, so it would call those destructors at a
     different point on each and deadlock. Teardown, below, is a point
     every process reaches together.
+
+    Also default to one OpenMP thread. The Gmsh 5 macOS wheel embeds an
+    OpenMP runtime whose weak symbols coalesce with those of a libomp
+    already loaded (e.g. by OpenBLAS via PETSc), and Gmsh then crashes
+    when it starts OpenMP worker threads.
     """
     gc.disable()
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
 
 
 def pytest_runtest_teardown(item):
@@ -62,9 +67,6 @@ def pytest_runtest_setup(item):
     marker = item.get_closest_marker("skip_in_parallel")
     if marker and MPI.COMM_WORLD.size > 1:
         pytest.skip("This test should be run in serial only.")
-    marker = item.get_closest_marker("xfail_win32_complex")
-    if marker and sys.platform.startswith("win32"):
-        pytest.xfail("missing _Complex")
 
 
 @pytest.fixture(scope="module")

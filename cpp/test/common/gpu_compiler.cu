@@ -53,6 +53,27 @@ DOLFINX_TEST_INSTANTIATE(double)
 #undef DOLFINX_TEST_INSTANTIATE
 template class mesh::MeshTags<std::int32_t>;
 
+// Check that MatrixCSR and Vector compile with thrust::device_vector as
+// storage. No object is constructed or run; explicit instantiation forces
+// every non-template member to be compiled by the GPU compiler.
+// guarded by __has_include because rocThrust is not installed in the HIP
+// CI environment; the test is active wherever thrust is available (CUDA).
+#if __has_include(<thrust/device_vector.h>)
+#include <thrust/device_vector.h>
+template class la::Vector<float, thrust::device_vector<float>,
+                           thrust::device_vector<std::int32_t>>;
+template class la::Vector<double, thrust::device_vector<double>,
+                           thrust::device_vector<std::int32_t>>;
+template class la::MatrixCSR<float,
+                              thrust::device_vector<float>,
+                              thrust::device_vector<std::int32_t>,
+                              thrust::device_vector<std::int64_t>>;
+template class la::MatrixCSR<double,
+                              thrust::device_vector<double>,
+                              thrust::device_vector<std::int32_t>,
+                              thrust::device_vector<std::int64_t>>;
+#endif
+
 namespace dolfinx_test
 {
 // Device code, so the headers also pass the device front end. External
@@ -117,15 +138,16 @@ bool check_interpolation(std::shared_ptr<mesh::Mesh<double>> mesh)
 bool check_submesh(const mesh::Mesh<double>& mesh)
 {
   const int tdim = mesh.topology()->dim();
-  std::vector<std::int32_t> cells
-      = mesh::locate_entities(mesh, tdim,
-                              [](cmdspan3x_t x)
-                              {
-                                std::vector<std::int8_t> marker(x.extent(1));
-                                for (std::size_t p = 0; p < x.extent(1); ++p)
-                                  marker[p] = x(0, p) <= 0.5;
-                                return marker;
-                              });
+  std::vector<std::int32_t> cells = mesh::locate_entities(
+      mesh, tdim,
+      [](cmdspan3x_t x)
+      {
+        std::vector<std::int8_t> marker(x.extent(1));
+        for (std::size_t p = 0; p < x.extent(1); ++p)
+          marker[p] = x(0, p) <= 0.5;
+        return marker;
+      },
+      0);
   auto [submesh, cell_map, vertex_map, x_map]
       = mesh::create_submesh(mesh, tdim, cells);
   std::vector<std::int32_t> subcells(
@@ -170,7 +192,7 @@ std::pair<bool, bool> check_assembly(MPI_Comm comm)
   const int tdim = mesh->topology()->dim();
   mesh->topology_mutable()->create_connectivity(tdim - 1, tdim);
   std::vector<std::int32_t> facets
-      = mesh::exterior_facet_indices(*mesh->topology());
+      = mesh::exterior_facet_indices(*mesh->topology(), 0);
   std::vector<std::int32_t> bdofs = fem::locate_dofs_topological(
       *mesh->topology_mutable(), *V->dofmap(), tdim - 1, facets);
   fem::DirichletBC<double> bc(0.0, bdofs, V);

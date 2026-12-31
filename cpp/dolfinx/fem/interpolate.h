@@ -12,7 +12,7 @@
 #include "FiniteElement.h"
 #include "FunctionSpace.h"
 #include <algorithm>
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <concepts>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/log.h>
@@ -553,8 +553,8 @@ void interpolate_nonmatching_maps(Function<T, U>& u1,
   // Evaluate v basis functions at reference interpolation points
   const auto [_basis_derivatives_reference0, b0shape]
       = element0->tabulate(X, Xshape, 0);
-  md::mdspan<const U, std::extents<std::size_t, 1, md::dynamic_extent,
-                                   md::dynamic_extent, md::dynamic_extent>>
+  md::mdspan<const U, md::extents<std::size_t, 1, md::dynamic_extent,
+                                  md::dynamic_extent, md::dynamic_extent>>
       basis_derivatives_reference0(_basis_derivatives_reference0.data(),
                                    b0shape);
 
@@ -563,11 +563,11 @@ void interpolate_nonmatching_maps(Function<T, U>& u1,
   std::vector<T> coeffs0(element0->space_dimension());
 
   std::vector<U> basis0_b(Xshape[0] * dim0 * value_size0);
-  md::mdspan<U, std::dextents<std::size_t, 3>> basis0(
-      basis0_b.data(), Xshape[0], dim0, value_size0);
+  md::mdspan<U, md::dextents<std::size_t, 3>> basis0(basis0_b.data(), Xshape[0],
+                                                     dim0, value_size0);
 
   std::vector<U> basis_reference0_b(Xshape[0] * dim0 * value_size_ref0);
-  md::mdspan<U, std::dextents<std::size_t, 3>> basis_reference0(
+  md::mdspan<U, md::dextents<std::size_t, 3>> basis_reference0(
       basis_reference0_b.data(), Xshape[0], dim0, value_size_ref0);
 
   // Size of (rank-2) tensor for symmetric elements
@@ -600,15 +600,15 @@ void interpolate_nonmatching_maps(Function<T, U>& u1,
 
   const std::size_t num_dofs_g = cmap.dim();
   std::vector<U> coord_dofs_b(num_dofs_g * gdim);
-  md::mdspan<U, std::dextents<std::size_t, 2>> coord_dofs(coord_dofs_b.data(),
-                                                          num_dofs_g, gdim);
+  md::mdspan<U, md::dextents<std::size_t, 2>> coord_dofs(coord_dofs_b.data(),
+                                                         num_dofs_g, gdim);
 
   std::vector<U> J_b(Xshape[0] * gdim * tdim);
-  md::mdspan<U, std::dextents<std::size_t, 3>> J(J_b.data(), Xshape[0], gdim,
-                                                 tdim);
+  md::mdspan<U, md::dextents<std::size_t, 3>> J(J_b.data(), Xshape[0], gdim,
+                                                tdim);
   std::vector<U> K_b(Xshape[0] * tdim * gdim);
-  md::mdspan<U, std::dextents<std::size_t, 3>> K(K_b.data(), Xshape[0], tdim,
-                                                 gdim);
+  md::mdspan<U, md::dextents<std::size_t, 3>> K(K_b.data(), Xshape[0], tdim,
+                                                gdim);
   std::vector<U> detJ(Xshape[0]);
   std::vector<U> det_scratch(2 * gdim * tdim);
 
@@ -616,14 +616,14 @@ void interpolate_nonmatching_maps(Function<T, U>& u1,
   const auto [_Pi_1, pi_shape] = element1->interpolation_operator();
   impl::mdspan_t<const U, 2> Pi_1(_Pi_1.data(), pi_shape);
 
-  using u_t = md::mdspan<U, std::dextents<std::size_t, 2>>;
-  using U_t = md::mdspan<const U, std::dextents<std::size_t, 2>>;
-  using J_t = md::mdspan<const U, std::dextents<std::size_t, 2>>;
-  using K_t = md::mdspan<const U, std::dextents<std::size_t, 2>>;
+  using u_t = md::mdspan<U, md::dextents<std::size_t, 2>>;
+  using U_t = md::mdspan<const U, md::dextents<std::size_t, 2>>;
+  using J_t = md::mdspan<const U, md::dextents<std::size_t, 2>>;
+  using K_t = md::mdspan<const U, md::dextents<std::size_t, 2>>;
   auto push_forward_fn0
       = element0->basix_element().template map_fn<u_t, U_t, J_t, K_t>();
 
-  using v_t = md::mdspan<const T, std::dextents<std::size_t, 2>>;
+  using v_t = md::mdspan<const T, md::dextents<std::size_t, 2>>;
   using V_t = decltype(md::submdspan(mapped_values0, 0, md::full_extent,
                                      md::full_extent));
   auto pull_back_fn1
@@ -969,7 +969,7 @@ void identity_mapped_evaluation(const FiniteElement<U>& element, bool symmetric,
 
   // Get interpolation operator
   const auto [_Pi, pi_shape] = element.interpolation_operator();
-  md::mdspan<const U, std::dextents<std::size_t, 2>> Pi(_Pi.data(), pi_shape);
+  md::mdspan<const U, md::dextents<std::size_t, 2>> Pi(_Pi.data(), pi_shape);
   const std::size_t num_interp_points = Pi.extent(1);
   assert(static_cast<int>(Pi.extent(0)) == num_scalar_dofs);
 
@@ -1085,17 +1085,17 @@ void piola_mapped_evaluation(const FiniteElement<U>& element, bool symmetric,
 
   // Create data structures for Jacobian info
   std::vector<U> J_b(Xshape[0] * gdim * tdim);
-  md::mdspan<U, std::dextents<std::size_t, 3>> J(J_b.data(), Xshape[0], gdim,
-                                                 tdim);
+  md::mdspan<U, md::dextents<std::size_t, 3>> J(J_b.data(), Xshape[0], gdim,
+                                                tdim);
   std::vector<U> K_b(Xshape[0] * tdim * gdim);
-  md::mdspan<U, std::dextents<std::size_t, 3>> K(K_b.data(), Xshape[0], tdim,
-                                                 gdim);
+  md::mdspan<U, md::dextents<std::size_t, 3>> K(K_b.data(), Xshape[0], tdim,
+                                                gdim);
   std::vector<U> detJ(Xshape[0]);
   std::vector<U> det_scratch(2 * gdim * tdim);
 
   std::vector<U> coord_dofs_b(num_dofs_g * gdim);
-  md::mdspan<U, std::dextents<std::size_t, 2>> coord_dofs(coord_dofs_b.data(),
-                                                          num_dofs_g, gdim);
+  md::mdspan<U, md::dextents<std::size_t, 2>> coord_dofs(coord_dofs_b.data(),
+                                                         num_dofs_g, gdim);
   const std::size_t value_size_ref = element.reference_value_size();
   std::vector<T> ref_data_b(Xshape[0] * 1 * value_size_ref);
   md::mdspan<
@@ -1127,7 +1127,7 @@ void piola_mapped_evaluation(const FiniteElement<U>& element, bool symmetric,
 
   // Get interpolation operator
   const auto [_Pi, pi_shape] = element.interpolation_operator();
-  md::mdspan<const U, std::dextents<std::size_t, 2>> Pi(_Pi.data(), pi_shape);
+  md::mdspan<const U, md::dextents<std::size_t, 2>> Pi(_Pi.data(), pi_shape);
 
   using u_t = md::mdspan<const T, md::dextents<std::size_t, 2>>;
   using U_t

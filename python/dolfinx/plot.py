@@ -6,11 +6,13 @@
 """Support functions for plotting."""
 
 import functools
+import typing
 from typing import overload
 
 import numpy as np
 import numpy.typing as npt
 
+import basix.ufl
 from dolfinx import cpp as _cpp
 from dolfinx import fem, mesh
 
@@ -72,7 +74,7 @@ def vtk_mesh(
     if entities is None:
         entities = np.arange(msh.topology.index_map(dim).size_local, dtype=np.int32)
 
-    geometry_entities = _cpp.mesh.entities_to_geometry(msh._cpp_object, dim, entities, False)
+    geometry_entities = _cpp.mesh.entities_to_geometry(msh._cpp_object, dim, entities, False, 1)
 
     num_nodes_per_cell = geometry_entities.shape[1]
     map_vtk = np.argsort(_cpp.io.perm_vtk(cell_type, num_nodes_per_cell))
@@ -110,7 +112,8 @@ def _(
     Returns:
         Topology, type for each cell, and geometry in VTK-ready format.
     """
-    if V.ufl_element().family_name not in [
+    ufl_element = typing.cast(basix.ufl._ElementBase, V.ufl_element())
+    if ufl_element.family_name not in [
         "Discontinuous Lagrange",
         "Lagrange",
         "DQ",
@@ -120,10 +123,10 @@ def _(
     ]:
         raise ValueError(
             "Can only create meshes from continuous or discontinuous Lagrange "
-            f"spaces, not {V.ufl_element().family_name}."
+            f"spaces, not {ufl_element.family_name}."
         )
 
-    degree = V.ufl_element().degree
+    degree = ufl_element.degree
     if degree == 0:
         raise ValueError("Cannot create topology from cellwise constants.")
 

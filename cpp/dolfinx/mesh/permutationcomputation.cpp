@@ -17,8 +17,8 @@
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/common/Scatterer.h>
 #include <dolfinx/common/Timer.h>
-#include <dolfinx/common/local_range.h>
 #include <dolfinx/common/log.h>
+#include <dolfinx/common/threading.h>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <format>
 #include <functional>
@@ -30,7 +30,6 @@
 #include <ranges>
 #include <span>
 #include <stdexcept>
-#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -241,19 +240,16 @@ compute_triangle_quad_face_permutations(const mesh::Topology& topology,
       auto compute_refl_rots = (mesh_face_types[t] == mesh::CellType::triangle)
                                    ? compute_triangle_rot_reflect
                                    : compute_quad_rot_reflect;
-      assert(num_threads > 0);
-      std::vector<std::jthread> threads;
-      for (int i : std::ranges::iota_view(1, num_threads))
-      {
-        std::array range = common::local_range(i, num_cells, num_threads);
-        threads.emplace_back(process_thread, range, im, std::ref(face_perm),
-                             std::cref(face_type_indices[t]), c_to_v, f_to_v[t],
-                             c_to_f[t], compute_refl_rots);
-      }
-      std::array range = common::local_range(0, num_cells, num_threads);
-      process_thread(range, im, std::ref(face_perm),
-                     std::cref(face_type_indices[t]), c_to_v, f_to_v[t],
-                     c_to_f[t], compute_refl_rots);
+      common::for_each_range(
+          num_cells, num_threads,
+          [&process_thread, &im, &face_perm, &face_type_indices, &c_to_v,
+           &f_to_v, &c_to_f, t,
+           compute_refl_rots](std::int64_t c0, std::int64_t c1)
+          {
+            process_thread(std::array{c0, c1}, im, std::ref(face_perm),
+                           std::cref(face_type_indices[t]), c_to_v, f_to_v[t],
+                           c_to_f[t], compute_refl_rots);
+          });
     }
   }
 
@@ -318,22 +314,15 @@ compute_edge_reflections(const mesh::Topology& topology, int num_threads)
     }
   };
 
-  // Launch threads for computing edge reflections. The first thread is run in
-  // the main task.
-
-  std::vector<std::jthread> threads;
-  assert(num_threads > 0);
-  for (int i : std::ranges::iota_view(1, num_threads))
-  {
-    std::array<std::int64_t, 2> range
-        = common::local_range(i, c_to_v->num_nodes(), num_threads);
-    threads.emplace_back(process_thread, range, im, std::ref(edge_perm), c_to_v,
-                         e_to_v, c_to_e, edges_per_cell);
-  }
-  std::array<std::int64_t, 2> range
-      = common::local_range(0, c_to_v->num_nodes(), num_threads);
-  process_thread(range, im, std::ref(edge_perm), c_to_v, e_to_v, c_to_e,
-                 edges_per_cell);
+  // Compute edge reflections
+  common::for_each_range(
+      c_to_v->num_nodes(), num_threads,
+      [&process_thread, &im, &edge_perm, &c_to_v, &e_to_v, &c_to_e,
+       edges_per_cell](std::int64_t c0, std::int64_t c1)
+      {
+        process_thread(std::array{c0, c1}, im, std::ref(edge_perm), c_to_v,
+                       e_to_v, c_to_e, edges_per_cell);
+      });
 
   return edge_perm;
 }
@@ -506,18 +495,14 @@ mesh::compute_cell_permutations(const mesh::Topology& topology, int num_threads)
   assert(std::ranges::all_of(
       std::views::iota(0, faces.num_nodes()),
       [&faces](int f) { return faces.links(f).size() <= max_face_vertices; }));
-  {
-    std::vector<std::jthread> threads;
-    for (int i = 1; i < num_threads; ++i)
-      threads.emplace_back(compute_cell_permutations_range,
-                           common::local_range(i, num_cells, num_threads),
-                           std::cref(*c_to_v), std::cref(*vertex_map),
-                           std::cref(edges), std::cref(faces),
-                           std::span(cell_permutation_info));
-    compute_cell_permutations_range(
-        common::local_range(0, num_cells, num_threads), *c_to_v, *vertex_map,
-        edges, faces, cell_permutation_info);
-  }
+  common::for_each_range(
+      num_cells, num_threads,
+      [&c_to_v, &vertex_map, &edges, &faces,
+       &cell_permutation_info](std::int64_t c0, std::int64_t c1)
+      {
+        compute_cell_permutations_range({c0, c1}, *c_to_v, *vertex_map, edges,
+                                        faces, cell_permutation_info);
+      });
 
   return cell_permutation_info;
 }
