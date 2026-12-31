@@ -74,7 +74,8 @@ ElementDofLayout create_element_dof_layout(const fem::FiniteElement<T>& element,
 /// when transformation is not required.
 /// @param[in] reorder_fn Graph reordering function called on the
 /// dofmap. If empty, the dofmap is not reordered.
-/// @param[in] num_threads Number of threads to use. Must be >= 1.
+/// @param[in] num_threads Number of threads to use. Must be >= 1. It is
+/// not passed to `reorder_fn`.
 /// @return A new dof map
 DofMap
 create_dofmap(MPI_Comm comm, const ElementDofLayout& layout,
@@ -93,7 +94,8 @@ create_dofmap(MPI_Comm comm, const ElementDofLayout& layout,
 /// when transformation is not required.
 /// @param[in] reorder_fn Graph reordering function called on the
 /// dofmaps. If empty, the dofmaps are not reordered.
-/// @param[in] num_threads Number of threads to use. Must be >= 1.
+/// @param[in] num_threads Number of threads to use. Must be >= 1. It is
+/// not passed to `reorder_fn`.
 /// @return The list of new dof maps
 /// @note The number of layouts must match the number of cell types in the
 /// topology
@@ -112,7 +114,8 @@ std::vector<DofMap> create_dofmaps(
 /// of `mesh`.
 /// @param[in] reorder_fn Graph reordering function called on the
 /// dofmap. If empty, the dofmap is not reordered.
-/// @param[in] num_threads Number of threads to use. Must be >= 1.
+/// @param[in] num_threads Number of threads to use. Must be >= 1. It is
+/// not passed to `reorder_fn`.
 /// @return The function space.
 template <std::floating_point T>
 FunctionSpace<T> create_functionspace(

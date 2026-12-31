@@ -114,25 +114,18 @@ void build_cell_dofs(std::span<std::int32_t> dofs, std::int32_t width,
 }
 //-----------------------------------------------------------------------------
 
-/// Build a graph for owned dofs and apply graph reordering function with
-/// multiple dofmaps. The dofmaps are 2D arrays, of fixed width, stored in
-/// `dofmap_t` format. The dofmaps all refer to dof indices in the same range
-/// [0:owned_size).
-/// @param[in] dofmaps The local dofmaps (cell -> dofs)
-/// @param[in] owned_size Number of dofs owned by this process
-/// @param[in] original_to_contiguous Map from dof indices in `dofmap`.
-/// to new indices that are ordered such that owned indices are [0,
-/// owned_size)
-/// @param[in] reorder_fn The graph reordering function to apply
+/// @brief Build the graph of owned nodes that share a cell.
+/// @param[in] dofmaps The local dofmaps (cell -> dofs). All refer to the
+/// same dofs.
+/// @param[in] owned_size Number of nodes owned by this process.
+/// @param[in] original_to_contiguous Map from dofs in `dofmaps` to nodes,
+/// with owned nodes in `[0, owned_size)`.
 /// @param[in] num_threads Number of threads to use. Must be >= 1.
-/// @return Map from original_to_contiguous[i] to new index after
-/// reordering
-std::vector<int>
-reorder_owned(const std::vector<dofmap_t>& dofmaps, std::int32_t owned_size,
-              const std::vector<int>& original_to_contiguous,
-              const std::function<std::vector<int>(
-                  const graph::AdjacencyList<std::int32_t>&)>& reorder_fn,
-              int num_threads)
+/// @return Owned neighbours of each owned node, sorted.
+graph::AdjacencyList<std::int32_t>
+build_node_graph(const std::vector<dofmap_t>& dofmaps, std::int32_t owned_size,
+                 const std::vector<int>& original_to_contiguous,
+                 int num_threads)
 {
   // Build map from owned nodes to cells, for each dofmap
   std::vector<graph::AdjacencyList<std::int32_t>> node_to_cells;
@@ -179,16 +172,15 @@ reorder_owned(const std::vector<dofmap_t>& dofmaps, std::int32_t owned_size,
     node_to_cells.emplace_back(std::move(cells), std::move(offsets));
   }
 
-  // Build graph, with sorted edges. Nodes are connected if they share a
-  // cell.
+  // Build graph, with sorted edges
   std::vector<std::int32_t> offsets(owned_size + 1, 0);
   std::vector<std::int32_t> edges = common::collect<std::int32_t>(
       owned_size, num_threads,
       [&dofmaps, &node_to_cells, &original_to_contiguous, &offsets, owned_size](
           std::int32_t n0, std::int32_t n1, std::vector<std::int32_t>& values)
       {
-        // Mark only nodes in this range. Deduplicate other neighbours
-        // after sorting each row.
+        // Mark only nodes in this range, to keep the marker small.
+        // Remove other repeated neighbours after sorting each row.
         std::vector<std::int32_t> marker(n1 - n0, -1);
         for (std::int32_t n = n0; n < n1; ++n)
         {
@@ -229,14 +221,8 @@ reorder_owned(const std::vector<dofmap_t>& dofmaps, std::int32_t owned_size,
       });
   std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
 
-  // Free memory before reordering
-  node_to_cells.clear();
-
-  // Re-order graph and return re-odering
-  assert(reorder_fn);
-  return reorder_fn(graph::AdjacencyList(std::move(edges), std::move(offsets)));
+  return graph::AdjacencyList(std::move(edges), std::move(offsets));
 }
-
 //-----------------------------------------------------------------------------
 /// Build a simple dofmap from ElementDofmap based on mesh entity
 /// indices (local and global)
@@ -537,11 +523,9 @@ std::pair<std::vector<std::int32_t>, std::int32_t> compute_reordering_map(
 
   if (reorder_fn)
   {
-    // Re-order using graph ordering
-
     // Apply graph reordering to owned dofs
-    const std::vector<int> node_remap = reorder_owned(
-        dofmaps, owned_size, original_to_contiguous, reorder_fn, num_threads);
+    const std::vector<int> node_remap = reorder_fn(build_node_graph(
+        dofmaps, owned_size, original_to_contiguous, num_threads));
     std::ranges::transform(
         original_to_contiguous, original_to_contiguous.begin(),
         [&node_remap, owned_size](auto index)

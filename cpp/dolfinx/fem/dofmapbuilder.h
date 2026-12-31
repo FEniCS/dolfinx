@@ -34,8 +34,9 @@ class DofMap;
 /// @param[in] element_dof_layouts The element dof layouts for each cell
 /// type in `topology`.
 /// @param[in] reorder_fn Graph reordering function that is applied to
-/// the dofmaps
-/// @param[in] num_threads Number of threads to use. Must be >= 1.
+/// the dofmaps. If empty, the dofmaps are not reordered.
+/// @param[in] num_threads Number of threads to use. Must be >= 1. It is
+/// not passed to `reorder_fn`.
 /// @return The index map, block size, and dofmaps for each element type
 std::tuple<common::IndexMap, int, std::vector<std::vector<std::int32_t>>>
 build_dofmap_data(MPI_Comm comm, const mesh::Topology& topology,
