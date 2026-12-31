@@ -68,6 +68,52 @@ TEST_CASE("Create Function Space (mismatch of elements)", "[functionspace]")
                 element, mesh->geometry().dim())));
 }
 
+TEST_CASE("Collapsed dofmap is not a view", "[functionspace]")
+{
+  auto mesh
+      = std::make_shared<mesh::Mesh<double>>(mesh::create_rectangle<double>(
+          MPI_COMM_SELF, {{{0, 0}, {1, 1}}}, {2, 2}, mesh::CellType::triangle));
+  const fem::FunctionSpace<double> W
+      = fem::create_functionspace<double>(mesh, create_mixed_element());
+
+  // The dofmap is rebuilt when collapsing the vector sub-space, and
+  // extracted when collapsing the scalar one
+  for (int i : {0, 1})
+  {
+    const fem::FunctionSpace<double> V = W.sub({i});
+    CHECK(V.dofmap()->element_dof_layout().is_view());
+
+    const fem::FunctionSpace<double> Vc = V.collapse().first;
+    CHECK(Vc.dofmap()->bs() == (i == 0 ? 2 : 1));
+    CHECK(!Vc.dofmap()->element_dof_layout().is_view());
+  }
+}
+
+TEST_CASE("Dofmap creation requires topology data", "[functionspace]")
+{
+  mesh::Mesh<double> mesh = mesh::create_rectangle<double>(
+      MPI_COMM_SELF, {{{0, 0}, {1, 1}}}, {2, 2}, mesh::CellType::triangle);
+  const fem::FiniteElement<double> e(
+      basix::element::create_lagrange<double>(
+          basix::cell::type::triangle, 3,
+          basix::element::lagrange_variant::gll_warped, false),
+      2);
+  REQUIRE(e.needs_dof_permutations());
+  const fem::ElementDofLayout layout = fem::create_element_dof_layout(e);
+  auto create = [&mesh, &e, &layout]()
+  {
+    return fem::create_dofmap(mesh.comm(), layout, *mesh.topology(),
+                              e.dof_permutation_fn(true, true), nullptr, 1);
+  };
+
+  // Edges, then cell permutations, are missing
+  CHECK_THROWS_AS(create(), std::runtime_error);
+  fem::create_dof_entities(*mesh.topology(), layout, 1);
+  CHECK_THROWS_AS(create(), std::runtime_error);
+  mesh.topology()->create_cell_permutations();
+  CHECK(create().map().extent(1) == 10);
+}
+
 TEST_CASE("Threaded dofmap data matches serial", "[functionspace]")
 {
   mesh::Mesh<double> mesh = mesh::create_box<double>(

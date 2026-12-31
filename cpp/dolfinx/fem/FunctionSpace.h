@@ -208,12 +208,17 @@ public:
     // Create collapsed DofMap
     std::vector<std::shared_ptr<const DofMap>> collapsed_dofmaps;
     std::vector<std::vector<std::int32_t>> collapsed_dofs;
-    for (auto d : _dofmaps)
+    for (std::size_t i = 0; i < _dofmaps.size(); ++i)
     {
-      assert(d);
+      assert(_dofmaps[i]);
+      assert(_elements[i]);
+      const FiniteElement<geometry_type>& e = *_elements[i];
       logger().debug("Call DofMap::collapse");
-      auto [_collapsed_dofmap, _collapsed_dofs] = d->collapse(
-          _mesh->comm(), *_mesh->topology(), nullptr, num_threads);
+      auto [_collapsed_dofmap, _collapsed_dofs] = _dofmaps[i]->collapse(
+          _mesh->comm(), *_mesh->topology(),
+          e.needs_dof_permutations() ? e.dof_permutation_fn(true, true)
+                                     : nullptr,
+          nullptr, num_threads);
       logger().debug("Got collapsed dofmap");
       collapsed_dofmaps.push_back(
           std::make_shared<DofMap>(std::move(_collapsed_dofmap)));

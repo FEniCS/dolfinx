@@ -33,8 +33,24 @@
 using namespace dolfinx;
 
 //-----------------------------------------------------------------------------
+void fem::create_dof_entities(mesh::Topology& topology,
+                              const ElementDofLayout& layout, int num_threads)
+{
+  const std::vector<std::vector<std::vector<int>>>& entity_dofs
+      = layout.entity_dofs_all();
+  for (int dim = 1; dim < topology.dim(); ++dim)
+  {
+    if (std::ranges::any_of(entity_dofs[dim], [](const std::vector<int>& dofs)
+                            { return !dofs.empty(); }))
+    {
+      topology.create_entities(dim, num_threads);
+    }
+  }
+}
+//-----------------------------------------------------------------------------
 fem::DofMap fem::create_dofmap(
-    MPI_Comm comm, const ElementDofLayout& layout, mesh::Topology& topology,
+    MPI_Comm comm, const ElementDofLayout& layout,
+    const mesh::Topology& topology,
     const std::function<void(std::span<std::int32_t>, std::uint32_t)>&
         permute_inv,
     const std::function<std::vector<int>(
@@ -48,7 +64,7 @@ fem::DofMap fem::create_dofmap(
 //-----------------------------------------------------------------------------
 std::vector<fem::DofMap> fem::create_dofmaps(
     MPI_Comm comm, const std::vector<ElementDofLayout>& layouts,
-    mesh::Topology& topology,
+    const mesh::Topology& topology,
     const std::function<void(std::span<std::int32_t>, std::uint32_t)>&
         permute_inv,
     const std::function<std::vector<int>(
@@ -57,23 +73,6 @@ std::vector<fem::DofMap> fem::create_dofmaps(
 {
   std::int32_t D = topology.dim();
   assert(layouts.size() == topology.entity_types(D).size());
-
-  // Create required mesh entities
-  for (std::size_t i = 0; i < layouts.size(); ++i)
-  {
-    const auto& entity_dofs = layouts[i].entity_dofs_all();
-    for (int dim = 1; dim < topology.dim(); ++dim)
-    {
-      // Accumulate count of all dofs on this dimension
-      int dim_sum
-          = std::accumulate(entity_dofs[dim].begin(), entity_dofs[dim].end(), 0,
-                            [](int c, auto v) { return c + v.size(); });
-
-      logger().debug("Counting entity dofs, dim={}: {}", dim, dim_sum);
-      if (dim_sum > 0)
-        topology.create_entities(dim, num_threads);
-    }
-  }
 
   auto [_index_map, bs, dofmaps]
       = build_dofmap_data(comm, topology, layouts, reorder_fn, num_threads);
@@ -89,7 +88,6 @@ std::vector<fem::DofMap> fem::create_dofmaps(
           "DOF transformations not yet supported in mixed topology.");
     }
     std::int32_t num_cells = topology.connectivity(D, 0)->num_nodes();
-    topology.create_cell_permutations(num_threads);
     const std::vector<std::uint32_t>& cell_info
         = topology.get_cell_permutation_info();
     std::int32_t dim = layouts.front().num_dofs();
