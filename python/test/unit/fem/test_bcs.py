@@ -161,9 +161,12 @@ def test_lifting_coefficients(bs, ghost_mode):
     b_ref = create_vector(V, dtype=a.dtype)
     A.mult(g_bc, b_ref)
 
-    assert mesh.comm.allreduce(np.abs(b_ref.array[:n]).sum(), op=MPI.SUM) > 0
-    atol = 1e3 * np.finfo(default_real_type).eps
-    np.testing.assert_allclose(b.array[:n], -alpha * b_ref.array[:n], atol=atol)
+    # Scale the tolerance by the largest entry, since entries that involve
+    # cancellation have a rounding error relative to the terms summed
+    b_max = mesh.comm.allreduce(np.abs(b_ref.array[:n]).max(initial=0), op=MPI.MAX)
+    assert b_max > 0
+    atol = 50 * np.finfo(default_real_type).eps * b_max
+    np.testing.assert_allclose(b.array[:n], -alpha * b_ref.array[:n], rtol=0, atol=atol)
 
 
 def test_constant_bc_constructions():
