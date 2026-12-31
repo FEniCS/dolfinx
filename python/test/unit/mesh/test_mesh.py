@@ -875,7 +875,9 @@ def test_create_mesh_unordered_cells(degree, num_threads) -> None:
     """
     e = element("Lagrange", "triangle", degree, shape=(2,), dtype=default_real_type)
     msh0 = create_unit_square(MPI.COMM_SELF, 128, 128, dtype=default_real_type)
-    msh0 = interpolate_geometry(msh0, coordinate_element(e.basix_element))
+    msh0 = interpolate_geometry(
+        msh0, coordinate_element(CellType.triangle, degree, dtype=default_real_type)
+    )
     x = msh0.geometry.x[:, :2]
     cells = np.random.default_rng(0).permutation(msh0.geometry.dofmaps[0]).astype(np.int64)
 
