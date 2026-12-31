@@ -185,6 +185,28 @@ TEST_CASE("Threaded mesh creation matches serial", "[mesh][threading]")
   }
 }
 
+TEST_CASE("Threaded dual graph matches serial", "[mesh][threading]")
+{
+  // With no bound on the number of cells that a facet connects, every
+  // facet is matched through a post office when on more than one rank.
+  // This gives enough facets to use several threads.
+  auto [cells, x] = test::cube(MPI_COMM_WORLD, 16);
+  auto build = [&cells](int num_threads)
+  {
+    return mesh::build_dual_graph(
+        MPI_COMM_WORLD, std::vector{mesh::CellType::tetrahedron},
+        std::vector<std::span<const std::int64_t>>{cells}, std::nullopt,
+        num_threads);
+  };
+
+  const graph::AdjacencyList<std::int64_t> serial = build(1);
+  for (int num_threads : {2, 7})
+  {
+    INFO("num_threads = " << num_threads);
+    CHECK(build(num_threads) == serial);
+  }
+}
+
 TEST_CASE("Threaded mixed-topology mesh creation matches serial",
           "[mesh][threading]")
 {
