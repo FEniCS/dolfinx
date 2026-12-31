@@ -422,13 +422,22 @@ constrained_entities(IntegralType type, std::span<const std::int32_t> entities1,
     auto has_bc = [&dofmap1, &bc1, bs, num_dofs](std::int32_t cell)
     {
       // Few cells are constrained, so test every dof rather than branch
-      // on each to exit early. The loop over block dofs is innermost
-      // because its length is the more often known at compile time.
+      // on each to exit early. A loop with a compile-time length goes
+      // innermost, to be unrolled.
       const std::int32_t* dofs = dofmap1.data_handle() + cell * num_dofs;
       std::int8_t marked = 0;
-      for (int k = 0; k < bs; ++k)
+      if constexpr (std::integral<decltype(num_dofs)>)
+      {
         for (std::size_t i = 0; i < num_dofs; ++i)
-          marked |= bc1[bs * dofs[i] + k];
+          for (int k = 0; k < bs; ++k)
+            marked |= bc1[bs * dofs[i] + k];
+      }
+      else
+      {
+        for (int k = 0; k < bs; ++k)
+          for (std::size_t i = 0; i < num_dofs; ++i)
+            marked |= bc1[bs * dofs[i] + k];
+      }
       return marked != 0;
     };
 
