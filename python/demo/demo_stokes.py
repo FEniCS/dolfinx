@@ -103,7 +103,7 @@ import numpy as np
 
 import ufl
 from basix.ufl import element, mixed_element
-from dolfinx import default_real_type, la
+from dolfinx import default_real_type, has_hdf5, io, la
 from dolfinx.fem import (
     Constant,
     Form,
@@ -124,7 +124,6 @@ from dolfinx.fem.petsc import (
     create_vector,
     set_bc,
 )
-from dolfinx.io import XDMFFile
 from dolfinx.la.petsc import create_vector_wrap
 from dolfinx.mesh import CellType, GhostMode, create_rectangle, locate_entities_boundary
 
@@ -400,19 +399,21 @@ def nested_iterative_solver_low_level():
 
     # Save solution to file in XDMF format for visualization, e.g. with
     # ParaView. Before writing to file, ghost values are updated using
-    # `scatter_forward`.
-    with XDMFFile(MPI.COMM_WORLD, "out_stokes/velocity.xdmf", "w") as ufile_xdmf:
-        u.x.scatter_forward()
-        P1 = element("Lagrange", msh.basix_cell(), 1, shape=(gdim,), dtype=default_real_type)
-        u1 = Function(functionspace(msh, P1))
-        u1.interpolate(u)
-        ufile_xdmf.write_mesh(msh)
-        ufile_xdmf.write_function(u1)
+    # `scatter_forward`. XDMF output requires DOLFINx to be built with
+    # HDF5.
+    if has_hdf5:
+        with io.XDMFFile(MPI.COMM_WORLD, "out_stokes/velocity.xdmf", "w") as ufile_xdmf:
+            u.x.scatter_forward()
+            P1 = element("Lagrange", msh.basix_cell(), 1, shape=(gdim,), dtype=default_real_type)
+            u1 = Function(functionspace(msh, P1))
+            u1.interpolate(u)
+            ufile_xdmf.write_mesh(msh)
+            ufile_xdmf.write_function(u1)
 
-    with XDMFFile(MPI.COMM_WORLD, "out_stokes/pressure.xdmf", "w") as pfile_xdmf:
-        p.x.scatter_forward()
-        pfile_xdmf.write_mesh(msh)
-        pfile_xdmf.write_function(p)
+        with io.XDMFFile(MPI.COMM_WORLD, "out_stokes/pressure.xdmf", "w") as pfile_xdmf:
+            p.x.scatter_forward()
+            pfile_xdmf.write_mesh(msh)
+            pfile_xdmf.write_function(p)
 
     # Compute norms of the solution vectors
     norm_u = la.norm(u.x)

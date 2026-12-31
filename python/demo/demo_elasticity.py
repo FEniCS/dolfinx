@@ -33,7 +33,7 @@ from petsc4py import PETSc
 import numpy as np
 
 import ufl
-from dolfinx import la
+from dolfinx import has_hdf5, io, la
 from dolfinx.fem import (
     Expression,
     Function,
@@ -44,7 +44,6 @@ from dolfinx.fem import (
     locate_dofs_topological,
 )
 from dolfinx.fem.petsc import apply_lifting, assemble_matrix, assemble_vector
-from dolfinx.io import XDMFFile
 from dolfinx.mesh import CellType, GhostMode, create_box, locate_entities_boundary
 
 dtype = PETSc.ScalarType
@@ -75,31 +74,29 @@ def build_nullspace(V: FunctionSpace):
     bs = V.dofmap.index_map_bs
     length0 = V.dofmap.index_map.size_local
     basis = [la.vector(V.dofmap.index_map, bs=bs, dtype=dtype) for i in range(6)]
-    b = [b.array for b in basis]
 
-    # Get dof indices for each subspace (x, y and z dofs)
-    dofs = [V.sub(i).dofmap.list.flatten() for i in range(3)]
+    # Transposed views, so that b[k][i] is component i of mode k and
+    # x[i] coordinate i, at every node
+    b = [v.array.reshape(-1, bs).T for v in basis]
+    x = V.tabulate_dof_coordinates().T
 
     # Set the three translational rigid body modes
     for i in range(3):
-        b[i][dofs[i]] = 1.0
+        b[i][i] = 1.0
 
     # Set the three rotational rigid body modes
-    x = V.tabulate_dof_coordinates()
-    dofs_block = V.dofmap.list.flatten()
-    x0, x1, x2 = x[dofs_block, 0], x[dofs_block, 1], x[dofs_block, 2]
-    b[3][dofs[0]] = -x1
-    b[3][dofs[1]] = x0
-    b[4][dofs[0]] = x2
-    b[4][dofs[2]] = -x0
-    b[5][dofs[2]] = x1
-    b[5][dofs[1]] = -x2
+    b[3][0] = -x[1]
+    b[3][1] = x[0]
+    b[4][0] = x[2]
+    b[4][2] = -x[0]
+    b[5][1] = -x[2]
+    b[5][2] = x[1]
 
     la.orthonormalize(basis)
 
     basis_petsc = [
-        PETSc.Vec().createWithArray(x[: bs * length0], bsize=3, comm=V.mesh.comm)  # type: ignore[arg-type]
-        for x in b
+        PETSc.Vec().createWithArray(v.array[: bs * length0], bsize=bs, comm=V.mesh.comm)  # type: ignore[arg-type]
+        for v in basis
     ]
     return PETSc.NullSpace().create(vectors=basis_petsc)
 
@@ -257,17 +254,17 @@ sigma_vm_h.interpolate(sigma_vm_expr)
 # -
 
 # Save displacement field `uh` and the Von Mises stress `sigma_vm_h` in
-# XDMF format files.
+# XDMF format files. XDMF output requires DOLFINx to be built with HDF5.
 
 # +
-with XDMFFile(msh.comm, "out_elasticity/displacements.xdmf", "w") as file:
-    file.write_mesh(msh)
-    file.write_function(uh)
+if has_hdf5:
+    with io.XDMFFile(msh.comm, "out_elasticity/displacements.xdmf", "w") as file:
+        file.write_mesh(msh)
+        file.write_function(uh)
 
-# Save solution to XDMF format
-with XDMFFile(msh.comm, "out_elasticity/von_mises_stress.xdmf", "w") as file:
-    file.write_mesh(msh)
-    file.write_function(sigma_vm_h)
+    with io.XDMFFile(msh.comm, "out_elasticity/von_mises_stress.xdmf", "w") as file:
+        file.write_mesh(msh)
+        file.write_function(sigma_vm_h)
 # -
 
 # Finally, we compute the $L^2$ norm of the displacement solution

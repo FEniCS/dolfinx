@@ -85,12 +85,58 @@ _gmsh_to_cells = {
     14: ("pyramid", 2),
     15: ("point", 0),
     21: ("triangle", 3),
+    23: ("triangle", 4),
+    25: ("triangle", 5),
     26: ("interval", 3),
+    27: ("interval", 4),
+    28: ("interval", 5),
     29: ("tetrahedron", 3),
+    30: ("tetrahedron", 4),
+    31: ("tetrahedron", 5),
     36: ("quadrilateral", 3),
+    37: ("quadrilateral", 4),
+    38: ("quadrilateral", 5),
+    42: ("triangle", 6),
+    43: ("triangle", 7),
+    44: ("triangle", 8),
+    45: ("triangle", 9),
+    46: ("triangle", 10),
+    47: ("quadrilateral", 6),
+    48: ("quadrilateral", 7),
+    49: ("quadrilateral", 8),
+    50: ("quadrilateral", 9),
+    51: ("quadrilateral", 10),
+    62: ("interval", 6),
+    63: ("interval", 7),
+    64: ("interval", 8),
+    65: ("interval", 9),
+    66: ("interval", 10),
+    71: ("tetrahedron", 6),
+    72: ("tetrahedron", 7),
+    73: ("tetrahedron", 8),
+    74: ("tetrahedron", 9),
+    75: ("tetrahedron", 10),
     90: ("prism", 3),
+    91: ("prism", 4),
     92: ("hexahedron", 3),
+    93: ("hexahedron", 4),
+    94: ("hexahedron", 5),
+    95: ("hexahedron", 6),
+    96: ("hexahedron", 7),
+    97: ("hexahedron", 8),
+    98: ("hexahedron", 9),
+    106: ("prism", 5),
+    107: ("prism", 6),
+    108: ("prism", 7),
+    109: ("prism", 8),
+    110: ("prism", 9),
     118: ("pyramid", 3),
+    119: ("pyramid", 4),
+    120: ("pyramid", 5),
+    121: ("pyramid", 6),
+    122: ("pyramid", 7),
+    123: ("pyramid", 8),
+    124: ("pyramid", 9),
 }
 
 
@@ -429,7 +475,8 @@ def model_to_mesh(
     cell_connectivities = []
     for gmsh_id, cell_tags, _cell_values in meshtags[0]:
         ufl_domain = ufl_mesh(gmsh_id, gdim, dtype=dtype)
-        num_nodes = ufl_domain.ufl_coordinate_element().basix_element.dim
+        ufl_element = typing.cast(basix.ufl._ElementBase, ufl_domain.ufl_coordinate_element())
+        num_nodes = ufl_element.basix_element.dim
 
         # Get cell->node connectivity and  permute to FEniCS ordering
         gmsh_cell_perm = cell_perm_array(_cpp.mesh.to_type(str(ufl_domain.ufl_cell())), num_nodes)
@@ -442,12 +489,13 @@ def model_to_mesh(
     if len(ufl_domains) > 1:
         cmaps = []
         for ufl_domain in ufl_domains:
-            basix_ct = ufl_domain.ufl_coordinate_element().basix_element.cell_type
+            ufl_element = typing.cast(basix.ufl._ElementBase, ufl_domain.ufl_coordinate_element())
+            basix_ct = ufl_element.basix_element.cell_type
             dolfinx_ct = _cpp.mesh.to_type(basix_ct.name)
             cmaps.append(
                 coordinate_element(
                     dolfinx_ct,
-                    ufl_domain.ufl_coordinate_element().degree,
+                    ufl_element.degree,
                     variant=basix.LagrangeVariant.equispaced,
                     dtype=dtype,
                 )._cpp_object
@@ -469,7 +517,8 @@ def model_to_mesh(
 
     else:
         ufl_domain = ufl_domains[0]
-        num_nodes = ufl_domain.ufl_coordinate_element().basix_element.dim
+        ufl_element = typing.cast(basix.ufl._ElementBase, ufl_domain.ufl_coordinate_element())
+        num_nodes = ufl_element.basix_element.dim
         mesh = create_mesh(
             comm,
             cell_connectivities[0].reshape(-1, num_nodes),
@@ -509,9 +558,9 @@ def model_to_mesh(
         mesh.topology.create_connectivity(tdim - codim, tdim)
         adj = adjacencylist(local_entities)
         et = meshtags_from_entities(
-            mesh, tdim - codim, adj, local_values.astype(np.int32, copy=False)
+            mesh, tdim - codim, adj, local_values.astype(np.int32, copy=False), name=key
         )
-        et.name = key
+
         dolfinx_meshtags[key] = et
 
     # Broadcast physical groups (string to integer mapping) to all ranks

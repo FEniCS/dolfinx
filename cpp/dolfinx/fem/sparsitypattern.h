@@ -62,6 +62,8 @@ extract_function_spaces(const std::vector<std::vector<const Form<T, U>*>>& a)
 /// for calling SparsityPattern::assemble.
 /// @param[in] a A bilinear form
 /// @return The corresponding sparsity pattern
+/// @throws std::invalid_argument If a dofmap block size differs from its
+/// index map block size.
 template <dolfinx::scalar T, std::floating_point U>
 la::SparsityPattern create_sparsity_pattern(const Form<T, U>& a)
 {
@@ -90,6 +92,10 @@ la::SparsityPattern create_sparsity_pattern(const Form<T, U>& a)
 /// for calling SparsityPattern::assemble.
 /// @param[in] pattern The sparsity pattern to add to
 /// @param[in] a A bilinear form
+/// @pre Dof indices must be valid local indices in the corresponding
+/// sparsity pattern input index map.
+/// @throws std::invalid_argument If a subspace dofmap with a different
+/// block size from its index map is used with that map in the pattern.
 template <dolfinx::scalar T, std::floating_point U>
 void build_sparsity_pattern(la::SparsityPattern& pattern, const Form<T, U>& a)
 {
@@ -98,6 +104,12 @@ void build_sparsity_pattern(la::SparsityPattern& pattern, const Form<T, U>& a)
     throw std::invalid_argument(
         "Cannot create sparsity pattern. Form is not a bilinear.");
   }
+
+  // Validate even on ranks with no local integrals. Dofmaps for all
+  // cell types in a space share the same index map and block sizes.
+  sparsitybuild::check_index_maps(pattern,
+                                  {*a.function_spaces()[0]->dofmaps().front(),
+                                   *a.function_spaces()[1]->dofmaps().front()});
 
   std::shared_ptr mesh = a.mesh();
   assert(mesh);

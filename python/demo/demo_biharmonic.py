@@ -180,7 +180,7 @@ if np.issubdtype(default_real_type, np.float32):
 
 N = 32
 msh = mesh.create_unit_square(
-    MPI.COMM_WORLD,
+    comm := MPI.COMM_WORLD,
     N,
     N,
     cell_type=CellType.triangle,
@@ -316,14 +316,12 @@ assert problem.solver.getConvergedReason() > 0  # type: ignore[operator]
 # We compute the relative $L^2$-error between the computed
 # and exact solution:
 
-error = fem.form(ufl.inner(uh - g_D, uh - g_D) * ufl.dx)
-local_error = fem.assemble_scalar(error)
-glob_error = error.mesh.comm.allreduce(local_error, op=MPI.SUM)
+error = fem.form((uh - u_ex) ** 2 * ufl.dx)
+error = comm.allreduce(fem.assemble_scalar(error))
 ref_scale = fem.form(ufl.inner(u_ex, u_ex) * ufl.dx)
-local_scale = fem.assemble_scalar(ref_scale)
-scale = ref_scale.mesh.comm.allreduce(local_scale, op=MPI.SUM)
-print("||u_h-u_ex||_{L^2}^2/||u_ex||_L^2^2: ", f"{glob_error / scale:.5e}")
-assert glob_error.real / scale.real < 1e-6
+scale = comm.allreduce(fem.assemble_scalar(ref_scale))
+print("||u_h-u_ex||_{L^2}^2/||u_ex||_L^2^2: ", f"{error / scale:.5e}")
+assert error.real / scale.real < 1e-6
 
 # The solution can be written to a VTX-file using {py:class}`VTXWriter
 # <dolfinx.io.VTXWriter>` which can be opened with ParaView
@@ -331,7 +329,7 @@ assert glob_error.real / scale.real < 1e-6
 out_folder = Path("out_biharmonic")
 out_folder.mkdir(parents=True, exist_ok=True)
 if has_adios2:
-    with io.VTXWriter(msh.comm, out_folder / "biharmonic.bp", [uh]) as file:
+    with io.VTXWriter(comm, out_folder / "biharmonic.bp", [uh]) as file:
         file.write(0.0)
 
 # and displayed using [pyvista](https://docs.pyvista.org/).

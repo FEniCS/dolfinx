@@ -6,6 +6,8 @@
 
 #pragma once
 
+#ifdef HAS_HDF5
+
 #include "xdmf_utils.h"
 #include <array>
 #include <cstdint>
@@ -143,3 +145,5 @@ void add_meshtags(MPI_Comm comm, const mesh::MeshTags<T>& meshtags,
 }
 } // namespace io::xdmf_mesh
 } // namespace dolfinx
+
+#endif

@@ -6,29 +6,37 @@
 
 #pragma once
 
+#include "AdjacencyList.h"
 #include "partition.h"
 #include <array>
+#include <cstdint>
+#include <mpi.h>
 #include <optional>
 #include <span>
+#include <vector>
 
 namespace dolfinx::graph
 {
 
-/// @todo Is it un-documented that the owning rank must come first in
-/// reach list of edges?
+/// @brief Extend the destination rank of each graph node to include the
+/// ranks that require the node as a ghost.
+///
+/// A node is sent to the destination of each node that has an edge to
+/// it. Collective on `comm`.
 ///
 /// @param[in] comm The communicator
 /// @param[in] graph Graph, using global indices for graph edges
 /// @param[in] node_disp The distribution of graph nodes across MPI
 /// ranks. The global index `gidx` of local index `lidx` is `lidx +
-/// node_disp[my_rank]`.
-/// @param[in] part The destination rank for owned nodes, i.e. `dest[i]`
-/// is the destination of the node with local index `i`.
-/// @return Destination ranks for each local node.
-template <typename T>
+/// node_disp[my_rank]`. Has size equal to the size of `comm` plus one.
+/// @param[in] part The destination rank for owned nodes, i.e. `part[i]`
+/// is the destination of the node with local index `i`. Has one entry
+/// per node in `graph`.
+/// @return Destination ranks for each local node. The first rank for
+/// node `i` is its owner, `part[i]`.
 graph::AdjacencyList<int> compute_destination_ranks(
     MPI_Comm comm, const graph::AdjacencyList<std::int64_t>& graph,
-    const std::vector<T>& node_disp, const std::vector<T>& part);
+    std::span<const std::int64_t> node_disp, std::span<const int> part);
 
 namespace scotch
 {

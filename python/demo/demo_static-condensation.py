@@ -49,7 +49,7 @@ import numpy as np
 
 import ufl
 from basix.ufl import element
-from dolfinx import default_real_type, default_scalar_type, geometry
+from dolfinx import default_real_type, default_scalar_type, geometry, has_hdf5, io
 from dolfinx.fem import (
     Form,
     Function,
@@ -61,7 +61,6 @@ from dolfinx.fem import (
     locate_dofs_topological,
 )
 from dolfinx.fem.petsc import apply_lifting, assemble_matrix, assemble_vector
-from dolfinx.io import XDMFFile
 from dolfinx.jit import ffcx_jit
 from dolfinx.mesh import locate_entities_boundary, meshtags
 from ffcx.codegeneration.numba.utils import empty_void_pointer as _empty_void_pointer
@@ -78,6 +77,9 @@ dtype = default_scalar_type
 if np.issubdtype(rtype, np.float32):
     print("float32 not yet supported for this demo.")
     sys.exit(0)
+if not has_hdf5:
+    print("This demo reads its mesh from an XDMF file, which requires HDF5.")
+    sys.exit(0)
 
 # We start by reading in the Cook's mesh [cooks_tri_mesh.xdmf](
 # https://github.com/FEniCS/dolfinx/blob/main/python/demo/data/cooks_tri_mesh.xdmf)
@@ -85,11 +87,11 @@ if np.issubdtype(rtype, np.float32):
 # Note that the mesh is written in plain-text format, which means we use
 # {py:attr}`XDMFFile.Encoding.ASCII <dolfinx.io.XDMFFile.Encoding.ASCII>`.
 
-infile = XDMFFile(
+infile = io.XDMFFile(
     MPI.COMM_WORLD,
     Path(Path(__file__).parent, "data", "cooks_tri_mesh.xdmf"),
     "r",
-    encoding=XDMFFile.Encoding.ASCII,
+    encoding=io.XDMFFile.Encoding.ASCII,
 )
 msh = infile.read_mesh(name="Grid")
 infile.close()

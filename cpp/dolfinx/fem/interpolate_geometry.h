@@ -22,7 +22,6 @@
 #include <dolfinx/mesh/cell_types.h>
 #include <functional>
 #include <memory>
-#include <numeric>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -48,17 +47,21 @@ namespace dolfinx::fem
 /// @param[in] new_cmap Coordinate element for the new geometry.
 /// @param[in] reorder_fn Optional graph reordering function applied to
 /// the new geometry dofmap.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
 /// @return A new mesh sharing the topology of `mesh` and with a
 /// geometry described by `new_cmap`.
 /// @note A discontinuous geometry has no coordinate
 /// degrees-of-freedom associated with sub-entities of a cell, so
 /// functions that extract the geometry of a sub-entity, e.g.
 /// mesh::entities_to_geometry, do not support it.
+/// @note `num_threads` is used to create the new geometry dofmap. The
+/// new coordinates are computed on one thread.
 template <std::floating_point T>
 mesh::Mesh<T> interpolate_geometry(
     std::shared_ptr<mesh::Mesh<T>> mesh, const CoordinateElement<T>& new_cmap,
     const std::function<std::vector<int>(
-        const graph::AdjacencyList<std::int32_t>&)>& reorder_fn = nullptr)
+        const graph::AdjacencyList<std::int32_t>&)>& reorder_fn = nullptr,
+    int num_threads = 1)
 {
   assert(mesh);
   const CoordinateElement<T>& old_cmap = mesh->geometry().cmaps().front();
@@ -82,7 +85,8 @@ mesh::Mesh<T> interpolate_geometry(
       b_element, static_cast<std::size_t>(gdim),
       std::vector<std::size_t>{static_cast<std::size_t>(gdim)});
 
-  FunctionSpace<T> V = create_functionspace(mesh, element, reorder_fn);
+  FunctionSpace<T> V
+      = create_functionspace(mesh, element, reorder_fn, num_threads);
 
   // Tabulate physical coordinates of the new geometry dofs.
   std::vector<T> x_new = V.tabulate_dof_coordinates(false);
@@ -99,17 +103,13 @@ mesh::Mesh<T> interpolate_geometry(
 
   // Build input_global_indices as the local-to-global of the new geometry
   // dofs.
-  const std::int32_t num_nodes
-      = new_imap->size_local() + new_imap->num_ghosts();
-  std::vector<std::int32_t> local(num_nodes);
-  std::iota(local.begin(), local.end(), 0);
-  std::vector<std::int64_t> igi(num_nodes);
-  new_imap->local_to_global(local, igi);
+  std::vector<std::int64_t> igi = new_imap->global_indices();
 
-  mesh::Geometry<T> geometry(
-      new_imap, std::vector<std::vector<std::int32_t>>{std::move(dofmap_flat)},
-      std::vector<CoordinateElement<T>>{new_cmap}, std::move(x_new), gdim,
-      std::move(igi));
+  std::vector<std::vector<std::int32_t>> dofmaps;
+  dofmaps.emplace_back(std::move(dofmap_flat));
+  mesh::Geometry<T> geometry(new_imap, std::move(dofmaps),
+                             std::vector<CoordinateElement<T>>{new_cmap},
+                             std::move(x_new), gdim, std::move(igi));
 
   return mesh::Mesh<T>(mesh->comm(), mesh->topology(), std::move(geometry));
 }

@@ -6,6 +6,8 @@
 
 #pragma once
 
+#ifdef HAS_HDF5
+
 #include "FileMode.h"
 #include "HDF5Interface.h"
 #include <concepts>
@@ -256,3 +258,5 @@ private:
 };
 
 } // namespace dolfinx::io
+
+#endif

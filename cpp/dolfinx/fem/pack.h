@@ -15,10 +15,11 @@
 #include "traits.h"
 #include <algorithm>
 #include <array>
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <cassert>
 #include <concepts>
 #include <cstdint>
+#include <dolfinx/common/dispatch.h>
 #include <dolfinx/mesh/EntityMap.h>
 #include <dolfinx/mesh/Mesh.h>
 #include <dolfinx/mesh/Topology.h>
@@ -134,46 +135,28 @@ void pack_coefficient_entity(std::span<T> c, int cstride,
   // degrees-of-freedom
   auto transformation
       = element->template dof_transformation_fn<T>(doftransform::transpose);
-  const int bs = dofmap.bs();
 
   // `transformation` does not change across cells in this call, so
   // whether it is a set (non-null) transform is loop-invariant --
   // checked once here rather than on every cell.
   const bool transform_set = is_transform_set(transformation);
 
-  // Passing the block size as a compile-time constant
-  // (std::integral_constant<int, N>) lets `pack_impl` unroll its inner
-  // (per-DOF) loop for the common block sizes 1, 2, and 3, rather than
-  // looping `bs` times at runtime for every cell.
-  auto pack_for_bs = [&cells, &c, &cstride, &offset, &space_dim, &v, &cell_info,
-                      &dofmap, &transformation, transform_set](auto bs)
-  {
-    for (std::size_t e = 0; e < cells.extent(0); ++e)
-    {
-      if (std::int32_t cell = cells(e); cell >= 0)
+  // Specialise the block size so that `pack_impl` can unroll over it
+  common::impl::dispatch_bs(
+      dofmap.bs(),
+      [&cells, &c, &cstride, &offset, &space_dim, &v, &cell_info, &dofmap,
+       &transformation, transform_set](auto bs)
       {
-        auto cell_coeff = c.subspan(e * cstride + offset, space_dim);
-        pack_impl(cell_coeff, cell, bs, v, cell_info, dofmap, transformation,
-                  transform_set);
-      }
-    }
-  };
-
-  switch (bs)
-  {
-  case 1:
-    pack_for_bs(std::integral_constant<int, 1>());
-    break;
-  case 2:
-    pack_for_bs(std::integral_constant<int, 2>());
-    break;
-  case 3:
-    pack_for_bs(std::integral_constant<int, 3>());
-    break;
-  default:
-    pack_for_bs(bs);
-    break;
-  }
+        for (std::size_t e = 0; e < cells.extent(0); ++e)
+        {
+          if (std::int32_t cell = cells(e); cell >= 0)
+          {
+            auto cell_coeff = c.subspan(e * cstride + offset, space_dim);
+            pack_impl(cell_coeff, cell, bs, v, cell_info, dofmap,
+                      transformation, transform_set);
+          }
+        }
+      });
 }
 } // namespace impl
 

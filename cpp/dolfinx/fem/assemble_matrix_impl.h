@@ -12,6 +12,7 @@
 #include "traits.h"
 #include <algorithm>
 #include <concepts>
+#include <dolfinx/common/dispatch.h>
 #include <dolfinx/la/utils.h>
 #include <dolfinx/mesh/Geometry.h>
 #include <dolfinx/mesh/Mesh.h>
@@ -53,7 +54,7 @@ bool has_bc(auto& dofs, auto& bc, auto bs)
 /// @tparam T Matrix/form scalar type.
 /// @tparam U Geometry type.
 /// @param mat_set Function that accumulates computed entries into a
-/// matrix.
+/// matrix (see la::MatSet).
 /// @param[in] geometry Mesh geometry dofmap and coordinates.
 /// @param[in] cells Cell indices to execute the kernel over. These are
 /// the indices into the geometry dofmap `geometry.dofmap`.
@@ -202,7 +203,7 @@ void assemble_cells_matrix(
       }
     }
 
-    mat_set(dofs0, dofs1, Ab);
+    mat_set(dofs0, bs0, dofs1, bs1, Ab);
   }
 }
 
@@ -235,7 +236,7 @@ void assemble_cells_matrix(
 /// @tparam T Matrix/form scalar type.
 /// @tparam U Geometry type.
 /// @param[in] mat_set Function that accumulates computed entries into a
-/// matrix.
+/// matrix (see la::MatSet).
 /// @param[in] geometry Mesh geometry dofmap and coordinates.
 /// @param[in] entities Integration entities (in the integration domain mesh) to
 /// execute the kernel over. These are pairs (cell, local entity index)
@@ -267,7 +268,7 @@ template <bool LiftingMode, typename AB, MDSpan2Int32 XD, std::floating_point U,
 void assemble_entities_matrix(
     la::MatSet<T> auto mat_set, GeometryPack<XD, U> geometry,
     md::mdspan<const std::int32_t,
-               std::extents<std::size_t, md::dynamic_extent, 2>>
+               md::extents<std::size_t, md::dynamic_extent, 2>>
         entities,
     const FormArgumentEntities<T> auto& arg0,
     const FormArgumentEntities<T> auto& arg1, std::span<const std::int8_t> bc0,
@@ -389,7 +390,7 @@ void assemble_entities_matrix(
       }
     }
 
-    mat_set(dofs0, dofs1, Ab);
+    mat_set(dofs0, bs0, dofs1, bs1, Ab);
   }
 }
 
@@ -414,7 +415,7 @@ void assemble_entities_matrix(
 /// @tparam T Matrix/form scalar type.
 /// @tparam U Geometry type.
 /// @param mat_set Function that accumulates computed entries into a
-/// matrix.
+/// matrix (see la::MatSet).
 /// @param[in] geometry Mesh geometry dofmap and coordinates.
 /// @param[in] facets Facet indices (in the integration domain mesh) to
 /// execute the kernel over.
@@ -455,7 +456,7 @@ template <bool LiftingMode, typename AB, MDSpan2Int32 XD, std::floating_point U,
 void assemble_interior_facets_matrix(
     la::MatSet<T> auto mat_set, GeometryPack<XD, U> geometry,
     md::mdspan<const std::int32_t,
-               std::extents<std::size_t, md::dynamic_extent, 2, 2>>
+               md::extents<std::size_t, md::dynamic_extent, 2, 2>>
         facets,
     const FormArgumentFacets<T> auto& arg0,
     const FormArgumentFacets<T> auto& arg1, std::span<const std::int8_t> bc0,
@@ -544,7 +545,7 @@ void assemble_interior_facets_matrix(
       std::copy_n(row, cdofs.size() * bs1,
                   std::next(Ae_block.begin(), i * cdofs.size() * bs1));
     }
-    mat_set(rdofs, cdofs, Ae_block);
+    mat_set(rdofs, bs0, cdofs, bs1, Ae_block);
   };
 
   // P0/P1T do not change across facets in this call, so whether each is a
@@ -695,7 +696,7 @@ void assemble_interior_facets_matrix(
     // corresponding to existing (test, trial) cell pairs are present
     // in the sparsity pattern, so each must be inserted individually.
     if (cells0[0] >= 0 and cells0[1] >= 0 and cells1[0] >= 0 and cells1[1] >= 0)
-      mat_set(dmapjoint0, dmapjoint1, Ab);
+      mat_set(dmapjoint0, bs0, dmapjoint1, bs1, Ab);
     else
     {
       insert_block(dmap0_cell0, dmap1_cell0, 0, 0);
@@ -726,7 +727,7 @@ void assemble_interior_facets_matrix(
 /// @tparam T Scalar type.
 /// @tparam U Geometry type.
 /// @param[in] mat_set Function that accumulates computed entries into a
-/// matrix.
+/// matrix (see la::MatSet).
 /// @param[in] a Bilinear form to assemble.
 /// @param[in] x Mesh geometry (coordinates).
 /// @param[in] constants Constants that appear in `a`.
@@ -828,7 +829,7 @@ void assemble_matrix(
       std::span cells1 = a.domain_arg(IntegralType::cell, 1, i, cell_type_idx);
       auto& [coeffs, cstride] = coefficients.at({IntegralType::cell, i});
       assert(cells.size() * cstride == coeffs.size());
-      impl::dispatch_bs(
+      common::impl::dispatch_bs(
           bs0, bs1,
           [&mat_set, &geometry, &cells, &dofs0, &cells0, &P0, &cell_info0,
            &dofs1, &cells1, &P1T, &cell_info1, &bc0, &bc1, &fn, &coeffs,
@@ -879,7 +880,7 @@ void assemble_matrix(
       std::span facets0 = a.domain_arg(IntegralType::interior_facet, 0, i, 0);
       std::span facets1 = a.domain_arg(IntegralType::interior_facet, 1, i, 0);
       assert((facets.size() / 4) * 2 * cstride == coeffs.size());
-      impl::dispatch_bs(
+      common::impl::dispatch_bs(
           bs0, bs1,
           [&mat_set, &geometry, &facets, &dofs0, &facets0, &P0, &cell_info0,
            &dofs1, &facets1, &P1T, &cell_info1, &bc0, &bc1, &fn, &coeffs,
@@ -946,7 +947,7 @@ void assemble_matrix(
         std::span e1 = a.domain_arg(itg_type, 1, i, 0);
         mdspanx2_t entities1(e1.data(), e1.size() / 2, 2);
         assert((entities.size() / 2) * cstride == coeffs.size());
-        impl::dispatch_bs(
+        common::impl::dispatch_bs(
             bs0, bs1,
             [&mat_set, &geometry, &entities, &dofs0, &entities0, &P0,
              &cell_info0, &dofs1, &entities1, &P1T, &cell_info1, &bc0, &bc1,

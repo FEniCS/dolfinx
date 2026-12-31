@@ -6,7 +6,6 @@
 """Test that interpolation is done correctly."""
 
 import random
-import sys
 
 from mpi4py import MPI
 
@@ -418,23 +417,9 @@ def test_mixed_interpolation() -> None:
     "dtype",
     [
         np.float32,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        np.complex64,
         np.float64,
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        np.complex128,
     ],
 )
 @pytest.mark.parametrize("order2", [2, 3, 4])
@@ -468,23 +453,9 @@ def test_interpolation_nedelec(order1, order2, dtype) -> None:
     "dtype",
     [
         np.float32,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        np.complex64,
         np.float64,
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        np.complex128,
     ],
 )
 @pytest.mark.parametrize("order", [1, 2, 3])
@@ -509,23 +480,9 @@ def test_interpolation_dg_to_n1curl(tdim, order, dtype) -> None:
     "dtype",
     [
         np.float32,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        np.complex64,
         np.float64,
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        np.complex128,
     ],
 )
 @pytest.mark.parametrize("order", [1, 2, 3])
@@ -550,23 +507,9 @@ def test_interpolation_n1curl_to_dg(tdim, order, dtype) -> None:
     "dtype",
     [
         np.float32,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        np.complex64,
         np.float64,
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        np.complex128,
     ],
 )
 @pytest.mark.parametrize("order", [1, 2, 3])
@@ -591,23 +534,9 @@ def test_interpolation_n2curl_to_bdm(tdim, order, dtype) -> None:
     "dtype",
     [
         np.float32,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        np.complex64,
         np.float64,
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        np.complex128,
     ],
 )
 @pytest.mark.parametrize("order2", [1, 2, 3])
@@ -820,7 +749,7 @@ def test_de_rahm_2D(order) -> None:
     x = ufl.SpatialCoordinate(mesh)
     g_ex = ufl.as_vector((1 + x[1], 4 * x[1] + x[0]))
     assert np.abs(assemble_scalar(form(ufl.inner(q - g_ex, q - g_ex) * ufl.dx))) == pytest.approx(
-        0, abs=np.sqrt(np.finfo(mesh.geometry.x.dtype).eps)
+        0, abs=float(np.sqrt(np.finfo(mesh.geometry.x.dtype).eps))
     )
 
     V = functionspace(mesh, ("BDM", order - 1))
@@ -832,7 +761,7 @@ def test_de_rahm_2D(order) -> None:
     v.interpolate(Expression(curl2D(ufl.grad(w)), V.element.interpolation_points))
     h_ex = ufl.as_vector((1, -1))
     assert np.abs(assemble_scalar(form(ufl.inner(v - h_ex, v - h_ex) * ufl.dx))) == pytest.approx(
-        0, abs=np.sqrt(np.finfo(mesh.geometry.x.dtype).eps)
+        0, abs=float(np.sqrt(np.finfo(mesh.geometry.x.dtype).eps))
     )
 
 

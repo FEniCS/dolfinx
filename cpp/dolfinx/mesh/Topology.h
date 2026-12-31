@@ -7,7 +7,7 @@
 #pragma once
 
 #include <array>
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/MPI.h>
@@ -74,8 +74,8 @@ public:
       std::shared_ptr<const common::IndexMap> vertex_map,
       std::vector<std::shared_ptr<const common::IndexMap>> cell_maps,
       std::vector<std::shared_ptr<graph::AdjacencyList<std::int32_t>>> cells,
-      const std::optional<std::vector<std::vector<std::int64_t>>>&
-          original_cell_index = std::nullopt,
+      std::optional<std::vector<std::vector<std::int64_t>>> original_cell_index
+      = std::nullopt,
       int num_threads = 1);
 
   /// Copy constructor
@@ -100,7 +100,7 @@ public:
   Topology& operator=(Topology&& topology) = default;
 
   /// @brief Topological dimension of the mesh.
-  int dim() const noexcept;
+  int dim() const;
 
   /// @brief Entity types in the topology for a given dimension.
   /// @param[in] dim Topological dimension.
@@ -303,7 +303,9 @@ public:
   ///
   /// @param[in] d0 Topological dimension.
   /// @param[in] d1 Topological dimension.
-  void create_connectivity(int d0, int d1);
+  /// @param[in] num_threads Number of threads to use, also for creating
+  /// the entities. Must be >= 1. The result does not depend on it.
+  void create_connectivity(int d0, int d1, int num_threads = 1);
 
   /// @brief Compute entity permutations and reflections.
   ///
@@ -418,7 +420,7 @@ namespace impl
 std::pair<Topology, std::vector<std::int64_t>>
 create_topology(MPI_Comm comm, const std::vector<CellType>& cell_types,
                 std::vector<std::span<const std::int64_t>> cells,
-                std::vector<std::span<const std::int64_t>> original_cell_index,
+                std::vector<std::vector<std::int64_t>> original_cell_index,
                 std::vector<std::span<const int>> ghost_owners,
                 std::span<const std::int64_t> boundary_vertices,
                 int num_threads);
@@ -509,7 +511,7 @@ Topology create_topology(MPI_Comm comm, std::span<const std::int64_t> cells,
 /// `entities`, map from entities of dimension `dim` in new sub-topology
 /// to entities in `topology`, and map from vertices in new sub-topology
 /// to vertices in `topology`.
-std::tuple<Topology, std::vector<int32_t>, std::vector<int32_t>>
+std::tuple<Topology, std::vector<std::int32_t>, std::vector<std::int32_t>>
 create_subtopology(const Topology& topology, int dim,
                    std::span<const std::int32_t> entities);
 

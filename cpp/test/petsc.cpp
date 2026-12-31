@@ -8,13 +8,16 @@
 
 #ifdef HAS_PETSC
 
+#include "common/petsc_test.h"
 #include <algorithm>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/MPI.h>
+#include <dolfinx/common/petsc.h>
 #include <dolfinx/fem/assembler.h>
 #include <dolfinx/la/SparsityPattern.h>
 #include <dolfinx/la/petsc.h>
@@ -23,24 +26,44 @@
 #include <numeric>
 #include <petscksp.h>
 #include <petscmat.h>
+#include <petscsys.h>
 #include <petscvec.h>
 #include <span>
 #include <stdexcept>
+#include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 using namespace dolfinx;
+using dolfinx_test::init_petsc;
 
-namespace
+TEST_CASE("PETSc exceptions describe the current failure", "[petsc]")
 {
-/// PetscInitialize returns immediately if PETSc is already initialised
-void init_petsc()
-{
-  int argc = 0;
-  char** argv = nullptr;
-  REQUIRE(PetscInitialize(&argc, &argv, nullptr, nullptr) == 0);
+  init_petsc();
+  constexpr std::string_view prior_message = "Unrelated prior failure";
+  dolfinx_test::without_petsc_traceback(
+      [prior_message]
+      {
+        REQUIRE(PetscError(PETSC_COMM_SELF, __LINE__, __func__, __FILE__,
+                           PETSC_ERR_USER_INPUT, PETSC_ERROR_INITIAL, "%s",
+                           prior_message.data())
+                == PETSC_ERR_USER_INPUT);
+      });
+
+  // A callback can return an error code without setting an error message.
+  try
+  {
+    common::petsc::check(PETSC_ERR_LIB, "example callback");
+    FAIL("Expected the PETSc error code to throw.");
+  }
+  catch (const std::runtime_error& e)
+  {
+    const std::string_view message(e.what());
+    CHECK(message.find("example callback") != std::string_view::npos);
+    CHECK(message.find(prior_message) == std::string_view::npos);
+  }
 }
-} // namespace
 
 TEST_CASE("PETSc wrappers reject null handles", "[petsc]")
 {
@@ -58,6 +81,130 @@ TEST_CASE("PETSc wrappers reject null handles", "[petsc]")
                   std::invalid_argument);
   CHECK_THROWS_AS(la::petsc::KrylovSolver(nullptr, false),
                   std::invalid_argument);
+}
+
+TEST_CASE("PETSc insertion for any matrix and data block sizes", "[petsc]")
+{
+  init_petsc();
+
+  // n is a multiple of all the block sizes
+  constexpr int n = 6;
+  auto create = [](int bs, bool scalar_maps)
+  {
+    auto map = std::make_shared<common::IndexMap>(MPI_COMM_SELF, n / bs);
+    la::SparsityPattern sp(MPI_COMM_SELF, {map, map}, {bs, bs});
+    for (std::int32_t i = 0; i < n / bs; ++i)
+      for (std::int32_t j = 0; j < n / bs; ++j)
+        sp.insert(i, j);
+    sp.finalize();
+
+    Mat A = la::petsc::create_matrix(MPI_COMM_SELF, sp);
+    if (scalar_maps)
+    {
+      // Reverse the numbering, which does not preserve blocks
+      std::vector<PetscInt> idx(n);
+      std::iota(idx.rbegin(), idx.rend(), 0);
+      ISLocalToGlobalMapping l2g = nullptr;
+      CHECK(ISLocalToGlobalMappingCreate(MPI_COMM_SELF, 1, n, idx.data(),
+                                         PETSC_COPY_VALUES, &l2g)
+            == 0);
+      CHECK(MatSetLocalToGlobalMapping(A, l2g, l2g) == 0);
+      CHECK(ISLocalToGlobalMappingDestroy(&l2g) == 0);
+    }
+    return A;
+  };
+
+  // Add x to the last and first row blocks and the last column block,
+  // and compare with the same entries computed by scalar index. Assembly
+  // drops unused entries from the pattern, so use a new matrix each time.
+  auto check = [&create](int bs, bool scalar_maps, auto bs0, auto bs1)
+  {
+    CAPTURE(bs, scalar_maps, bs0 + 0, bs1 + 0);
+    Mat A = create(bs, scalar_maps);
+
+    const std::vector<std::int32_t> rows = {n / bs0 - 1, 0};
+    const std::vector<std::int32_t> cols = {n / bs1 - 1};
+    std::vector<PetscScalar> x(rows.size() * bs0 * bs1);
+    std::iota(x.begin(), x.end(), 1);
+
+    std::vector<PetscScalar> expected(n * n, 0);
+    for (std::size_t i = 0; i < rows.size(); ++i)
+    {
+      for (int k0 = 0; k0 < bs0; ++k0)
+      {
+        for (int k1 = 0; k1 < bs1; ++k1)
+        {
+          const int r = rows[i] * bs0 + k0;
+          const int c = cols[0] * bs1 + k1;
+          const int pos = scalar_maps ? (n - 1 - r) * n + n - 1 - c : r * n + c;
+          expected[pos] += x[(i * bs0 + k0) * bs1 + k1];
+        }
+      }
+    }
+
+    la::petsc::Matrix::set_fn(A, ADD_VALUES)(rows, bs0, cols, bs1, x);
+    CHECK(MatAssemblyBegin(A, MAT_FINAL_ASSEMBLY) == 0);
+    CHECK(MatAssemblyEnd(A, MAT_FINAL_ASSEMBLY) == 0);
+
+    std::vector<PetscInt> idx(n);
+    std::iota(idx.begin(), idx.end(), 0);
+    std::vector<PetscScalar> values(n * n);
+    CHECK(MatGetValues(A, n, idx.data(), n, idx.data(), values.data()) == 0);
+    CHECK(values == expected);
+    CHECK(MatDestroy(&A) == 0);
+  };
+
+  for (int bs : {1, 2, 3})
+  {
+    for (bool scalar_maps : {false, true})
+    {
+      for (int bs0 : {1, 2, 3})
+        for (int bs1 : {1, 2, 3})
+          check(bs, scalar_maps, bs0, bs1);
+
+      // Compile-time block sizes
+      using One = std::integral_constant<int, 1>;
+      using Two = std::integral_constant<int, 2>;
+      check(bs, scalar_maps, One{}, One{});
+      check(bs, scalar_maps, Two{}, Two{});
+      check(bs, scalar_maps, Two{}, One{});
+    }
+  }
+}
+
+TEST_CASE("PETSc insertion outside the sparsity pattern throws", "[petsc]")
+{
+  init_petsc();
+
+  // Block diagonal matrix with 2x2 blocks
+  constexpr int bs = 2;
+  auto map = std::make_shared<common::IndexMap>(MPI_COMM_SELF, 2);
+  la::SparsityPattern sp(MPI_COMM_SELF, {map, map}, {bs, bs});
+  sp.insert(0, 0);
+  sp.insert(1, 1);
+  sp.finalize();
+
+  // Add to a full row of (data) blocks
+  auto insert = [&sp](int data_bs)
+  {
+    CAPTURE(data_bs);
+    Mat A = la::petsc::create_matrix(MPI_COMM_SELF, sp);
+    const std::vector<std::int32_t> rows{0};
+    std::vector<std::int32_t> cols(2 * bs / data_bs);
+    std::iota(cols.begin(), cols.end(), 0);
+    const std::vector<PetscScalar> x(data_bs * 2 * bs, 1);
+    CHECK_THROWS_AS(dolfinx_test::without_petsc_traceback(
+                        [A, data_bs, &rows, &cols, &x]
+                        {
+                          la::petsc::Matrix::set_fn(A, ADD_VALUES)(
+                              rows, data_bs, cols, data_bs, x);
+                        }),
+                    std::runtime_error);
+    CHECK(MatDestroy(&A) == 0);
+  };
+
+  insert(bs); // MatSetValuesBlockedLocal
+  insert(1);  // MatSetValuesLocal
 }
 
 TEST_CASE("PETSc wrappers manage reference counts", "[petsc]")
@@ -292,7 +439,10 @@ TEST_CASE("PETSc Krylov solver", "[petsc]")
     Vec x = nullptr, b = nullptr;
     CHECK(MatCreateVecs(A, &x, &b) == 0);
     CHECK(VecSet(b, 1.0) == 0);
-    CHECK_THROWS_AS(solver.solve(x, b, false), std::runtime_error);
+    CHECK_THROWS_AS(dolfinx_test::without_petsc_traceback(
+                        [&solver, x, b]
+                        { static_cast<void>(solver.solve(x, b, false)); }),
+                    std::runtime_error);
     CHECK(VecDestroy(&x) == 0);
     CHECK(VecDestroy(&b) == 0);
   }

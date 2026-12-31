@@ -184,7 +184,14 @@ graph BT
   (`IndexMap::size_local`, `IndexMap::num_ghosts`) — not elsewhere.
 - **Parameters**: pass read-only strings as `std::string_view`, not
   `const std::string&`. Use `std::span` for contiguous read-only array
-  views, and `mdspan` for read-only multi-dimensional views. Reserve
+  views, unless the parameter is generic (a template parameter or
+  `auto`), and `mdspan` for read-only multi-dimensional views. A
+  template whose value type `T` is deduced from another argument, such
+  as a mesh, wraps its span parameters in `std::type_identity_t` so
+  that `std::vector` and `std::array` arguments convert. Where `T` can
+  only be deduced from the array arguments themselves, take a
+  constrained contiguous range instead (see
+  `geometry::FloatingPointRange`). Reserve
   `std::vector`/`std::string` for parameters that are stored, mutated
   in place, or are container element types.
 - **Documentation**: Doxygen-style `///` comments above declarations.
@@ -300,10 +307,9 @@ graph BT
   `std::ranges::distance`/`std::ranges::advance`, which dispatch on
   the C++20 concept and stay O(1) for these views, or track the index
   with a plain counter incremented alongside the iterator.
-- **Windows**: Windows is continuously tested on GitHub with the most
-  important missing feature being the lack of C99 `_Complex` support
-  denoted by existence of `DOLFINX_NO_STDC_COMPLEX_KERNELS` macro
-  variable.
+- **Windows**: Windows is continuously tested on GitHub. MSVC does not
+  support C99 `_Complex`, so complex kernels are generated and compiled
+  as C++ there (FFCx option `"language": "C++"`, set by `dolfinx.jit`).
 - **PETSc support is optional**: Tests should avoid depending on PETSc
   unless the functionality under test is PETSc-specific; PETSc-related
   functionality in the main library should be isolated so it can be

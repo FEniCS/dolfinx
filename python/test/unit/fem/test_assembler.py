@@ -6,7 +6,6 @@
 """Unit tests for assembly."""
 
 import math
-import os
 
 from mpi4py import MPI
 
@@ -56,8 +55,8 @@ dtype_parametrize = pytest.mark.parametrize(
     [
         np.float32,
         np.float64,
-        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
-        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+        np.complex64,
+        np.complex128,
     ],
 )
 
@@ -163,6 +162,152 @@ def test_basic_assembly(mode, dtype) -> None:
     assemble_matrix(A, a)
     A.scatter_reverse()
     assert 4 * normA == pytest.approx(A.squared_norm())
+
+
+@pytest.mark.parametrize("block_mode", [la.BlockMode.compact, la.BlockMode.expanded])
+@dtype_parametrize
+def test_assemble_subspace_into_parent_matrix(block_mode, dtype) -> None:
+    xtype = dtype(0).real.dtype
+    domain = create_unit_square(MPI.COMM_WORLD, 4, 3, dtype=xtype)
+    V = functionspace(domain, ("Lagrange", 1, (2,)))
+    V0 = V.sub(0)
+    assert V0.dofmap.bs == 1 and V0.dofmap.index_map_bs == 2
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    u0, v0 = ufl.TrialFunction(V0), ufl.TestFunction(V0)
+    pattern = form(inner(u, v) * dx, dtype=dtype)
+
+    forms = [
+        (inner(ufl.grad(u0), v) * dx, inner(ufl.grad(u[0]), v) * dx),
+        (inner(u, ufl.grad(v0)) * dx, inner(u, ufl.grad(v[0])) * dx),
+    ]
+    for subspace_form, parent_form in forms:
+        A = fem.create_matrix(pattern, block_mode=block_mode)
+        assemble_matrix(A, form(subspace_form, dtype=dtype))
+        B = assemble_matrix(form(parent_form, dtype=dtype), block_mode=block_mode)
+        A.scatter_reverse()
+        B.scatter_reverse()
+        np.testing.assert_allclose(A.to_dense(), B.to_dense(), atol=10 * np.finfo(xtype).eps)
+
+
+@pytest.mark.parametrize(
+    "subspace_test, subspace_trial", [(True, True), (True, False), (False, True)]
+)
+def test_create_matrix_subspace_block_size(subspace_test, subspace_trial) -> None:
+    domain = create_unit_square(MPI.COMM_WORLD, 4, 3)
+    V = functionspace(domain, ("Lagrange", 1, (3,)))
+    V0 = V.sub(2)
+    u = ufl.TrialFunction(V0 if subspace_trial else V)
+    v = ufl.TestFunction(V0 if subspace_test else V)
+    a = form(inner(u if subspace_trial else u[2], v if subspace_test else v[2]) * dx)
+
+    msg = "incompatible with the parent index map"
+    with pytest.raises(ValueError, match=msg):
+        fem.create_matrix(a)
+
+    # Rejected whatever the pattern block size
+    index_map = V.dofmap.index_map
+    for bs in (1, 3):
+        pattern = la.sparsity_pattern(domain.comm, [index_map, index_map], [bs, bs])
+        with pytest.raises(ValueError, match=msg):
+            fem.build_sparsity_pattern(pattern, a)
+
+
+@pytest.mark.parametrize("form_kind", ["zero", "local"])
+def test_create_sparsity_pattern_subspace_without_local_integrals(form_kind) -> None:
+    comm = MPI.COMM_WORLD
+    domain = create_unit_square(comm, 4, 3)
+    V = functionspace(domain, ("Lagrange", 1, (3,))).sub(2)
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    if form_kind == "zero":
+        a = form(ufl.ZeroBaseForm((v, u)))
+    else:
+        # Supply an integration domain on one rank only.
+        domains = [(1, np.array([0], dtype=np.int32))] if comm.rank == 0 else []
+        dX = ufl.Measure("dx", domain=domain, subdomain_data=domains)
+        a = form(inner(u, v) * dX(1))
+
+    with pytest.raises(ValueError, match="incompatible with the parent index map"):
+        fem.create_sparsity_pattern(a)
+
+
+def test_build_sparsity_pattern_custom_block_sizes() -> None:
+    domain = create_unit_square(MPI.COMM_WORLD, 4, 3)
+    V = functionspace(domain, ("Lagrange", 1))
+    a = form(inner(ufl.TrialFunction(V), ufl.TestFunction(V)) * dx)
+
+    index_map = V.dofmap.index_map
+    blocked = la.sparsity_pattern(domain.comm, [index_map, index_map], [2, 2])
+    fem.build_sparsity_pattern(blocked, a)
+    blocked.finalize()
+
+    scalar = fem.create_sparsity_pattern(a)
+    scalar.finalize()
+    np.testing.assert_array_equal(blocked.graph[0], scalar.graph[0])
+    np.testing.assert_array_equal(blocked.graph[1], scalar.graph[1])
+    assert tuple(la.matrix_csr(blocked).block_size) == (2, 2)
+
+
+@pytest.mark.parametrize("block_mode", [la.BlockMode.compact, la.BlockMode.expanded])
+@pytest.mark.parametrize("vector_test", [True, False])
+def test_assemble_non_square_block_sizes(block_mode, vector_test) -> None:
+    """Check a form on spaces with different block sizes against its action."""
+    domain = create_unit_square(MPI.COMM_WORLD, 5, 4)
+    V = functionspace(domain, ("Lagrange", 1, (2,)))
+    Q = functionspace(domain, ("Lagrange", 2))
+    if vector_test:
+        p, v = ufl.TrialFunction(Q), ufl.TestFunction(V)
+        a = inner(ufl.grad(p), v) * dx
+        trial_space = Q
+    else:
+        u, q = ufl.TrialFunction(V), ufl.TestFunction(Q)
+        a = inner(u, ufl.grad(q)) * dx
+        trial_space = V
+
+    A = assemble_matrix(form(a), block_mode=block_mode)
+    A.scatter_reverse()
+
+    f = Function(trial_space)
+    f.x.array[:] = np.random.default_rng(3).random(f.x.array.size)
+    f.x.scatter_forward()
+    b = assemble_vector(form(ufl.action(a, f)))
+    b.scatter_reverse(la.InsertMode.add)
+
+    # The matrix column map can have more ghosts than the trial space.
+    bs1 = A.block_size[1]
+    x = la.vector(A.index_map(1), bs1)
+    num_owned = A.index_map(1).size_local * bs1
+    x.array[:num_owned] = f.x.array[:num_owned]
+    x.scatter_forward()
+    y = A.to_scipy() @ x.array
+    tol = float(100 * np.finfo(default_real_type).eps)
+    np.testing.assert_allclose(y, b.array[: y.size], rtol=tol, atol=tol)
+
+
+@pytest.mark.parametrize("block_mode", [la.BlockMode.compact, la.BlockMode.expanded])
+@pytest.mark.parametrize("bs", [4, 10])
+def test_assemble_large_blocks(block_mode, bs) -> None:
+    domain = create_unit_square(MPI.COMM_WORLD, 4, 3)
+    V = functionspace(domain, ("Lagrange", 1, (bs,)))
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    mass = form(inner(u, v) * dx)
+    A = assemble_matrix(mass, block_mode=block_mode)
+    A.scatter_reverse()
+
+    V0 = V.sub(0)
+    u0, v0 = ufl.TrialFunction(V0), ufl.TestFunction(V0)
+    B = fem.create_matrix(mass, block_mode=block_mode)
+    assemble_matrix(B, form(inner(u0, v0) * dx))
+    B.scatter_reverse()
+
+    Q, _ = V0.collapse()
+    q, r = ufl.TrialFunction(Q), ufl.TestFunction(Q)
+    M = assemble_matrix(form(inner(q, r) * dx))
+    M.scatter_reverse()
+
+    np.testing.assert_allclose(A.to_dense(), np.kron(M.to_dense(), np.eye(bs)))
+    component = np.zeros((bs, bs))
+    component[0, 0] = 1
+    np.testing.assert_allclose(B.to_dense(), np.kron(M.to_dense(), component))
 
 
 def nest_matrix_norm(A):
@@ -1193,7 +1338,7 @@ class TestPETScAssemblers:
 
         constants = pack_constants(J)
         coeffs = pack_coefficients(J)
-        tol = 100 * np.finfo(default_scalar_type()).eps
+        tol = float(100 * np.finfo(default_real_type).eps)
         for c in [(None, None), (None, coeffs), (constants, None), (constants, coeffs)]:
             A = petsc_assemble_matrix(J, constants=c[0], coeffs=c[1], kind=kind)
             A.assemble()
@@ -1302,7 +1447,7 @@ class TestPETScAssemblers:
         b0 = petsc_assemble_vector(F)
         b0.assemble()
         assert np.linalg.norm(b0.array) == pytest.approx(
-            0.0, abs=np.sqrt(np.finfo(mesh.geometry.x.dtype).eps)
+            0.0, abs=float(np.sqrt(np.finfo(mesh.geometry.x.dtype).eps))
         )
 
         # -- Exterior facet integral vector
@@ -1310,7 +1455,7 @@ class TestPETScAssemblers:
         b0 = petsc_assemble_vector(F)
         b0.assemble()
         assert np.linalg.norm(b0.array) == pytest.approx(
-            0.0, abs=np.sqrt(np.finfo(mesh.geometry.x.dtype).eps)
+            0.0, abs=float(np.sqrt(np.finfo(mesh.geometry.x.dtype).eps))
         )
 
         # -- Interior facet integral vector
@@ -1331,7 +1476,7 @@ class TestPETScAssemblers:
         b0 = petsc_assemble_vector(F)
         b0.assemble()
         assert np.linalg.norm(b0.array) == pytest.approx(
-            0.0, abs=np.sqrt(np.finfo(mesh.geometry.x.dtype).eps)
+            0.0, abs=float(np.sqrt(np.finfo(mesh.geometry.x.dtype).eps))
         )
 
         b0.destroy()
@@ -1434,7 +1579,7 @@ class TestPETScAssemblers:
             inf = PETSc.NormType.INFINITY
             D = A_sub.copy()
             D.axpy(-1.0, A0, structure=PETSc.Mat.Structure.SAME_NONZERO_PATTERN)
-            tol = max(1.0e-12, 100 * np.finfo(PETSc.ScalarType).eps * A0.norm(inf))
+            tol = max(1.0e-12, 100 * float(np.finfo(PETSc.ScalarType).eps) * A0.norm(inf))
             assert D.norm(inf) == pytest.approx(0.0, abs=tol)
             D.destroy()
 
@@ -1523,11 +1668,10 @@ def test_lambda_assembler() -> None:
     cdata = []
     vdata = []
 
-    def mat_insert(rows, cols, vals):
+    def mat_insert(rows, bs0, cols, bs1, vals):
         vdata.append(list(vals))
         rdata.append(list(np.repeat(rows, len(cols))))
         cdata.append(list(np.tile(cols, len(rows))))
-        return 0
 
     fem.assemble_matrix_fn(mat_insert, a_form)
     vdata = np.array(vdata).flatten()
@@ -1539,7 +1683,48 @@ def test_lambda_assembler() -> None:
     assert np.isclose(s, 1.0)
 
 
-@pytest.mark.xfail_win32_complex
+@pytest.mark.parametrize("bs0, bs1", [(2, 2), (3, 3), (2, 1), (1, 2)])
+def test_assemble_matrix_fn_blocked(bs0, bs1) -> None:
+    """The callback is passed the data block sizes and matching values."""
+    mesh = create_unit_square(MPI.COMM_WORLD, 5, 5)
+    V0 = functionspace(mesh, ("Lagrange", 1, (bs0,)))
+    V1 = functionspace(mesh, ("Lagrange", 1, (bs1,)))
+    v, u = ufl.TestFunction(V0), ufl.TrialFunction(V1)
+    c = ufl.as_matrix([[i + 2 * j + 1 for j in range(bs1)] for i in range(bs0)])
+    a = form(inner(c * u, v) * dx)
+
+    A = fem.create_matrix(a)
+
+    def insert(rows, row_bs, cols, col_bs, vals):
+        assert (row_bs, col_bs) == (bs0, bs1)
+        assert vals.shape == (len(rows) * bs0, len(cols) * bs1)
+        A.add(rows, row_bs, cols, col_bs, vals)
+
+    fem.assemble_matrix_fn(insert, a)
+    B = fem.create_matrix(a)
+    fem.assemble_matrix(B, a)
+    assert B.squared_norm() > 0
+    np.testing.assert_allclose(A.data, B.data)
+
+    # MatrixCSR.add is itself a valid callback
+    C = fem.create_matrix(a)
+    fem.assemble_matrix_fn(C.add, a)
+    np.testing.assert_array_equal(C.data, A.data)
+
+
+def test_assemble_matrix_fn_error() -> None:
+    """An exception raised by the callback reaches the caller."""
+    mesh = create_unit_square(MPI.COMM_WORLD, 5, 5)
+    V = functionspace(mesh, ("Lagrange", 1))
+    a = form(inner(ufl.TrialFunction(V), ufl.TestFunction(V)) * dx)
+
+    def insert(rows, bs0, cols, bs1, vals):
+        raise KeyError("insertion failed")
+
+    with pytest.raises(KeyError, match="insertion failed"):
+        fem.assemble_matrix_fn(insert, a)
+
+
 def test_vector_types():
     """Assemble form using different types."""
     mesh0 = create_unit_square(MPI.COMM_WORLD, 3, 5, dtype=np.float32)
@@ -1666,25 +1851,7 @@ def vertex_to_dof_map(V):
     ],
 )
 @pytest.mark.parametrize("ghost_mode", [mesh.GhostMode.none, mesh.GhostMode.shared_facet])
-@pytest.mark.parametrize(
-    "dtype",
-    [
-        np.float32,
-        np.float64,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-    ],
-)
+@dtype_parametrize
 def test_vertex_integral_rank_0(cell_type, ghost_mode, dtype):
     comm = MPI.COMM_WORLD
     rdtype = np.real(dtype(0)).dtype
@@ -1713,11 +1880,11 @@ def test_vertex_integral_rank_0(cell_type, ghost_mode, dtype):
         weights = vertex_map.local_to_global(vertices) if weighted else np.ones_like(vertices)
         expected_value_l = np.sum(msh.geometry.x[vertices, 0] * weights)
         value_l = fem.assemble_scalar(fem.form(form, dtype=dtype))
-        assert expected_value_l == pytest.approx(value_l, abs=5e4 * np.finfo(rdtype).eps)
+        assert expected_value_l == pytest.approx(value_l, abs=float(5e4 * np.finfo(rdtype).eps))
 
         expected_value = comm.allreduce(expected_value_l)
         value = comm.allreduce(value_l)
-        assert expected_value == pytest.approx(value, abs=5e4 * np.finfo(rdtype).eps)
+        assert expected_value == pytest.approx(value, abs=float(5e4 * np.finfo(rdtype).eps))
 
     num_vertices = vertex_map.size_local
     x = ufl.SpatialCoordinate(msh)
@@ -1787,7 +1954,7 @@ def test_vertex_integral_rank_0(cell_type, ghost_mode, dtype):
     form = fem.create_form(compiled_form, [], msh, subdomains, {}, {}, [])
     expected_value_l = np.sum(msh.geometry.x[vertices, 0])
     value_l = fem.assemble_scalar(form)
-    assert expected_value_l == pytest.approx(value_l, abs=5e4 * np.finfo(rdtype).eps)
+    assert expected_value_l == pytest.approx(value_l, abs=float(5e4 * np.finfo(rdtype).eps))
 
 
 @pytest.mark.parametrize(
@@ -1803,25 +1970,7 @@ def test_vertex_integral_rank_0(cell_type, ghost_mode, dtype):
     ],
 )
 @pytest.mark.parametrize("ghost_mode", [mesh.GhostMode.none, mesh.GhostMode.shared_facet])
-@pytest.mark.parametrize(
-    "dtype",
-    [
-        np.float32,
-        np.float64,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-    ],
-)
+@dtype_parametrize
 def test_vertex_integral_rank_1(cell_type, ghost_mode, dtype):
     comm = MPI.COMM_WORLD
     rdtype = np.real(dtype(0)).dtype
@@ -1930,7 +2079,7 @@ def test_vertex_integral_rank_1(cell_type, ghost_mode, dtype):
     expected_value_l[vertices] = msh.geometry.x[vertices, 0]
     value_l = fem.assemble_vector(form)
     assert expected_value_l == pytest.approx(
-        value_l.array[: expected_value_l.size], abs=5e4 * np.finfo(rdtype).eps
+        value_l.array[: expected_value_l.size], abs=float(5e4 * np.finfo(rdtype).eps)
     )
 
 
@@ -1942,25 +2091,7 @@ def test_vertex_integral_rank_1(cell_type, ghost_mode, dtype):
     ],
 )
 @pytest.mark.parametrize("ghost_mode", [mesh.GhostMode.none, mesh.GhostMode.shared_facet])
-@pytest.mark.parametrize(
-    "dtype",
-    [
-        np.float32,
-        np.float64,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-    ],
-)
+@dtype_parametrize
 def test_ridge_integrals_rank1_2D(cell_type, ghost_mode, dtype) -> None:
     comm = MPI.COMM_WORLD
     rdtype = np.real(dtype(0)).dtype
@@ -1998,25 +2129,7 @@ def test_ridge_integrals_rank1_2D(cell_type, ghost_mode, dtype) -> None:
     ],
 )
 @pytest.mark.parametrize("ghost_mode", [mesh.GhostMode.none, mesh.GhostMode.shared_facet])
-@pytest.mark.parametrize(
-    "dtype",
-    [
-        np.float32,
-        np.float64,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-    ],
-)
+@dtype_parametrize
 def test_ridge_integrals_rank0(cell_type, ghost_mode, dtype) -> None:
     comm = MPI.COMM_WORLD
     rdtype = np.real(dtype(0)).dtype
@@ -2072,25 +2185,7 @@ def test_ridge_integrals_rank0(cell_type, ghost_mode, dtype) -> None:
     ],
 )
 @pytest.mark.parametrize("ghost_mode", [mesh.GhostMode.none, mesh.GhostMode.shared_facet])
-@pytest.mark.parametrize(
-    "dtype",
-    [
-        np.float32,
-        np.float64,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.skipif(
-                os.name == "nt", reason="win32 platform does not support C99 _Complex numbers"
-            ),
-        ),
-    ],
-)
+@dtype_parametrize
 def test_ridge_integrals_rank1_3D(cell_type, ghost_mode, dtype, coefficient) -> None:
     comm = MPI.COMM_WORLD
     rdtype = np.real(dtype(0)).dtype
@@ -2103,7 +2198,7 @@ def test_ridge_integrals_rank1_3D(cell_type, ghost_mode, dtype, coefficient) -> 
 
     el = ("Lagrange", 3, (gdim,))
 
-    volume_element = basix.ufl.element(el[0], msh.basix_cell(), el[1], shape=el[2], dtype=rdtype)
+    volume_element = element(el[0], msh.basix_cell(), el[1], shape=el[2], dtype=rdtype)
     V = dolfinx.fem.functionspace(msh, volume_element)
 
     x = ufl.SpatialCoordinate(msh)
@@ -2155,9 +2250,7 @@ def test_ridge_integrals_rank1_3D(cell_type, ghost_mode, dtype, coefficient) -> 
         connectivity = np.zeros((0, 2), dtype=np.int64)
 
     c_el = ufl.Mesh(
-        basix.ufl.element(
-            "Lagrange", basix.CellType.interval, 1, shape=(nodes.shape[1],), dtype=rdtype
-        ),
+        element("Lagrange", basix.CellType.interval, 1, shape=(nodes.shape[1],), dtype=rdtype),
     )
     line_mesh = dolfinx.mesh.create_mesh(
         MPI.COMM_WORLD,
@@ -2168,9 +2261,7 @@ def test_ridge_integrals_rank1_3D(cell_type, ghost_mode, dtype, coefficient) -> 
         ghost_mode=ghost_mode,
     )
 
-    line_element = basix.ufl.element(
-        el[0], line_mesh.basix_cell(), el[1], shape=el[2], dtype=rdtype
-    )
+    line_element = element(el[0], line_mesh.basix_cell(), el[1], shape=el[2], dtype=rdtype)
     Q = dolfinx.fem.functionspace(line_mesh, line_element)
     q = ufl.TestFunction(Q)
 

@@ -20,6 +20,7 @@ from dolfinx.geometry import (
     compute_distances_gjk,
     create_midpoint_tree,
     determine_point_ownership,
+    squared_distance,
 )
 from dolfinx.mesh import (
     CellType,
@@ -88,7 +89,8 @@ def find_colliding_cells(mesh, bbox, dtype, num_threads):
     body_1 = list(expand_bboxes(bboxes, dtype))
 
     # Compute distances and check for collision
-    distances = compute_distances_gjk(body_1, bounding_box, num_threads)
+    distances, converged = compute_distances_gjk(body_1, bounding_box, num_threads)
+    assert converged.all()
     norm_dist = np.linalg.norm(distances, axis=1) ** 2
     tol = 10 * np.finfo(dtype).eps
     colliding_cells = np.flatnonzero(norm_dist < tol).astype(np.int32)
@@ -124,7 +126,9 @@ def test_padded_bbox(padding, dtype) -> None:
         # 2*epsilon
         element_0 = extract_geometricial_data(mesh_0, mesh_0.topology.dim, [collisions[0][0]])[0]
         element_1 = extract_geometricial_data(mesh_1, mesh_1.topology.dim, [collisions[0][1]])[0]
-        distance = np.linalg.norm(compute_distance_gjk(element_0, element_1))
+        d, converged = compute_distance_gjk(element_0, element_1)
+        assert converged
+        distance = np.linalg.norm(d)
         assert np.isclose(distance, 2 * eps, rtol=1.0e-5, atol=1.0e-7)
     else:
         assert len(collisions) == 0
@@ -310,6 +314,18 @@ def test_compute_closest_entity_1d(dim, dtype) -> None:
                 assert np.isin(closest_entities[i], colliding_entity_bboxes.links(i))
 
 
+def _entities_containing(mesh, dim, candidates, p):
+    """Return the entities in ``candidates`` that contain the point ``p``.
+
+    A bounding box can contain ``p`` when its entity does not, e.g. on a
+    process that holds only some of the cells around ``p``.
+    """
+    if len(candidates) == 0:
+        return candidates
+    d2 = squared_distance(mesh, dim, candidates, np.tile(p, (len(candidates), 1)))
+    return candidates[d2 < np.finfo(p.dtype).eps]
+
+
 @pytest.mark.parametrize("dim", [0, 1, 2])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_compute_closest_entity_2d(dim, dtype) -> None:
@@ -337,8 +353,9 @@ def test_compute_closest_entity_2d(dim, dtype) -> None:
         if len(colliding_cells) > 0:
             assert np.isin(closest_entities[0], colliding_cells)
     else:
-        if len(colliding_entity_bboxes.links(0)) > 0:
-            assert np.isin(closest_entities[0], colliding_entity_bboxes.links(0))
+        containing = _entities_containing(mesh, dim, colliding_entity_bboxes.links(0), p_c)
+        if len(containing) > 0:
+            assert np.isin(closest_entities[0], containing)
 
 
 @pytest.mark.parametrize("dim", [1, 2, 3])
@@ -367,37 +384,36 @@ def test_compute_closest_entity_3d(dim, dtype) -> None:
         if len(colliding_cells) > 0:
             assert np.isin(closest_entities[0], colliding_cells)
     else:
-        if len(colliding_entity_bboxes.links(0)) > 0:
-            assert np.isin(closest_entities[0], colliding_entity_bboxes.links(0))
+        containing = _entities_containing(mesh, dim, colliding_entity_bboxes.links(0), p_c)
+        if len(containing) > 0:
+            assert np.isin(closest_entities[0], containing)
 
 
 @pytest.mark.parametrize("dim", [1, 2, 3])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_compute_closest_sub_entity(dim, dtype) -> None:
-    """Compute distance from subset of cells in a mesh to a point inside the mesh."""
-    ref_distance = 0.31
-    xc, yc, zc = 0.5, 0.5, 0.5
-    points = np.array([xc + ref_distance, yc, zc], dtype=dtype)
+    """Find a closest entity in a rank-local subset."""
+    xc = 0.5
+    point = np.array([xc + 0.31, 0.5, 0.5], dtype=dtype)
     mesh = create_unit_cube(MPI.COMM_WORLD, 8, 8, 8, dtype=dtype)
     mesh.topology.create_entities(dim)
     left_entities = locate_entities(mesh, dim, lambda x: x[0] <= xc)
     tree = bb_tree(mesh, dim, padding=0.0, entities=left_entities)
     midpoint_tree = create_midpoint_tree(mesh, dim, left_entities)
-    closest_entities = compute_closest_entity(tree, midpoint_tree, mesh, points)
+    closest = compute_closest_entity(tree, midpoint_tree, mesh, point)[0]
 
-    # Find which entity is colliding with known closest point on mesh
-    p_c = np.array([xc, yc, zc], dtype=dtype)
-    colliding_entity_bboxes = compute_collisions_points(tree, p_c)
-
-    # Refine search by checking for actual collision if the entities are
-    # cells
-    if dim == mesh.topology.dim:
-        colliding_cells = compute_colliding_cells(mesh, colliding_entity_bboxes, p_c).array
-        if len(colliding_cells) > 0:
-            assert np.isin(closest_entities[0], colliding_cells)
+    if left_entities.size == 0:
+        assert closest == -1
     else:
-        if len(colliding_entity_bboxes.links(0)) > 0:
-            assert np.isin(closest_entities[0], colliding_entity_bboxes.links(0))
+        chosen = left_entities == closest
+        assert np.any(chosen)
+        # The partition can have several equally close local entities.
+        distances = squared_distance(
+            mesh, dim, left_entities, np.tile(point, (len(left_entities), 1))
+        )
+        np.testing.assert_allclose(
+            distances[chosen][0], distances.min(), rtol=10 * np.finfo(dtype).eps
+        )
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])

@@ -4,11 +4,13 @@
 //
 // SPDX-License-Identifier:    LGPL-3.0-or-later
 
+#ifdef HAS_HDF5
+
 #include "xdmf_function.h"
 #include "xdmf_mesh.h"
 #include "xdmf_utils.h"
 #include <algorithm>
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <boost/lexical_cast.hpp>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/log.h>
@@ -234,3 +236,5 @@ xdmf_function::add_function(MPI_Comm,
 
 /// @endcond
 //-----------------------------------------------------------------------------
+
+#endif

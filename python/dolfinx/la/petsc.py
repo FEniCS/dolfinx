@@ -31,7 +31,36 @@ from dolfinx.la import Vector
 if not dolfinx.has_petsc4py:
     raise RuntimeError("DOLFINx has not been built with petsc4py support.")
 
-__all__ = ["assign", "create_vector", "create_vector_wrap", "set_diagonal"]
+if typing.TYPE_CHECKING:
+    from dolfinx.la._petsc_kernels import cffi_utils, ctypes_utils, numba_utils
+
+__all__ = [
+    "assign",
+    "cffi_utils",
+    "create_vector",
+    "create_vector_wrap",
+    "ctypes_utils",
+    "numba_utils",
+    "set_diagonal",
+]
+
+# Loaded on first access: the class bodies load the PETSc library and
+# try to import Numba
+_KERNEL_BINDINGS = ("cffi_utils", "ctypes_utils", "numba_utils")
+
+
+def __getattr__(name: str) -> typing.Any:
+    """Import the PETSc C-function bindings on first access."""
+    if name in _KERNEL_BINDINGS:
+        import dolfinx.la._petsc_kernels
+
+        return getattr(dolfinx.la._petsc_kernels, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    """List module attributes, including the lazily loaded bindings."""
+    return sorted(set(globals()) | set(_KERNEL_BINDINGS))
 
 
 def _ghost_update(
@@ -138,11 +167,11 @@ def create_vector(
 
     _maps = [(m._cpp_object, bs) for m, bs in maps]
     if kind is None or kind == PETSc.Vec.Type.MPI:
-        b = dolfinx.cpp.fem.petsc.create_vector_block(_maps)
+        b = _cpp.fem.petsc.create_vector_block(_maps)
         _assign_block_data(maps, b)
         return b
     elif kind == PETSc.Vec.Type.NEST:
-        return dolfinx.cpp.fem.petsc.create_vector_nest(_maps)
+        return _cpp.fem.petsc.create_vector_nest(_maps)
     else:
         raise ValueError(
             "Vector type must be specified for blocked/nested assembly."

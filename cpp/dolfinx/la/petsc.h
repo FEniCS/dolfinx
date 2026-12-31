@@ -10,14 +10,14 @@
 #ifdef HAS_PETSC
 
 #include "Vector.h"
-#include <algorithm>
+#include "utils.h"
 #include <array>
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/petsc.h>
 #include <dolfinx/common/types.h>
 #include <functional>
-#include <iterator>
 #include <optional>
 #include <petscksp.h>
 #include <petscmat.h>
@@ -26,6 +26,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -272,117 +273,50 @@ private:
 class Matrix
 {
 public:
-  /// @brief Return a function with an interface for adding or inserting
-  /// values into the matrix A (calls MatSetValuesLocal).
+  /// @brief Create a callback for adding or inserting data blocks in a
+  /// matrix.
+  ///
+  /// The callback satisfies la::MatSet. The data block sizes passed with
+  /// each call need not match the block sizes of `A`. Data with the
+  /// block sizes of `A` is inserted by block
+  /// (`MatSetValuesBlockedLocal`), and other data by scalar row and
+  /// column (`MatSetValuesLocal`).
+  ///
+  /// @note The block sizes and local-to-global maps of `A` must be set
+  /// before calling this function, and not changed while the callback is
+  /// in use.
   ///
   /// @param[in] A The matrix to set values in
   /// @param[in] mode The PETSc insert mode (ADD_VALUES, INSERT_VALUES, ...)
+  /// @return Callback that throws std::runtime_error if insertion fails.
   static auto set_fn(Mat A, InsertMode mode)
   {
-    return [A, mode, cache = std::vector<PetscInt>()](
-               const common::LocalIndexRange auto& rows,
-               const common::LocalIndexRange auto& cols,
-               std::span<const PetscScalar> vals) mutable -> int
+    return [A, mode, bs = blocked_insertion_sizes(A),
+            cache = std::vector<PetscInt>()](
+               const common::LocalIndexRange auto& rows, BlockSize auto bs0,
+               const common::LocalIndexRange auto& cols, BlockSize auto bs1,
+               std::span<const PetscScalar> vals) mutable
     {
-      PetscErrorCode ierr;
-#ifdef PETSC_USE_64BIT_INDICES
-      cache.resize(std::ranges::size(rows) + std::ranges::size(cols));
-      std::ranges::copy(rows, cache.begin());
-      std::ranges::copy(cols,
-                        std::next(cache.begin(), std::ranges::size(rows)));
-      const PetscInt* _rows = cache.data();
-      const PetscInt* _cols = cache.data() + std::ranges::size(rows);
-      ierr = MatSetValuesLocal(A, std::ranges::size(rows), _rows,
-                               std::ranges::size(cols), _cols, vals.data(),
-                               mode);
-#else
-      ierr = MatSetValuesLocal(A, std::ranges::size(rows),
-                               std::ranges::data(rows), std::ranges::size(cols),
-                               std::ranges::data(cols), vals.data(), mode);
-#endif
+      using One = std::integral_constant<int, 1>;
+      const std::size_t nr = std::ranges::size(rows);
+      const std::size_t nc = std::ranges::size(cols);
 
-#ifndef NDEBUG
-      common::petsc::check(ierr, "MatSetValuesLocal");
-#endif
-      return ierr;
-    };
-  }
-
-  /// @brief Return a function with an interface for adding or
-  /// inserting values into the matrix A using blocked indices (calls
-  /// MatSetValuesBlockedLocal).
-  /// @param[in] A The matrix to set values in
-  /// @param[in] mode The PETSc insert mode (ADD_VALUES, INSERT_VALUES, ...)
-  static auto set_block_fn(Mat A, InsertMode mode)
-  {
-    return [A, mode, cache = std::vector<PetscInt>()](
-               const common::LocalIndexRange auto& rows,
-               const common::LocalIndexRange auto& cols,
-               std::span<const PetscScalar> vals) mutable -> int
-    {
-      PetscErrorCode ierr;
-#ifdef PETSC_USE_64BIT_INDICES
-      cache.resize(std::ranges::size(rows) + std::ranges::size(cols));
-      std::ranges::copy(rows, cache.begin());
-      std::ranges::copy(cols,
-                        std::next(cache.begin(), std::ranges::size(rows)));
-      const PetscInt* _rows = cache.data();
-      const PetscInt* _cols = cache.data() + std::ranges::size(rows);
-      ierr = MatSetValuesBlockedLocal(A, std::ranges::size(rows), _rows,
-                                      std::ranges::size(cols), _cols,
-                                      vals.data(), mode);
-#else
-      ierr = MatSetValuesBlockedLocal(
-          A, std::ranges::size(rows), std::ranges::data(rows),
-          std::ranges::size(cols), std::ranges::data(cols), vals.data(), mode);
-#endif
-
-#ifndef NDEBUG
-      common::petsc::check(ierr, "MatSetValuesBlockedLocal");
-#endif
-      return ierr;
-    };
-  }
-
-  /// @brief Return a function with an interface for adding or inserting
-  /// blocked values to the matrix A using non-blocked insertion (calls
-  /// MatSetValuesLocal).
-  ///
-  /// Internally it expands the blocked indices into non-blocked arrays.
-  ///
-  /// @param[in] A The matrix to set values in
-  /// @param[in] bs0 Block size for the matrix rows
-  /// @param[in] bs1 Block size for the matrix columns
-  /// @param[in] mode The PETSc insert mode (ADD_VALUES, INSERT_VALUES, ...)
-  static auto set_block_expand_fn(Mat A, int bs0, int bs1, InsertMode mode)
-  {
-    return [A, bs0, bs1, mode, cache0 = std::vector<PetscInt>(),
-            cache1 = std::vector<PetscInt>()](
-               const common::LocalIndexRange auto& rows,
-               const common::LocalIndexRange auto& cols,
-               std::span<const PetscScalar> vals) mutable -> int
-    {
-      PetscErrorCode ierr;
-      const std::int32_t* _rows = std::ranges::data(rows);
-      const std::int32_t* _cols = std::ranges::data(cols);
-      const std::size_t num_rows = std::ranges::size(rows);
-      const std::size_t num_cols = std::ranges::size(cols);
-      cache0.resize(bs0 * num_rows);
-      cache1.resize(bs1 * num_cols);
-      for (std::size_t i = 0; i < num_rows; ++i)
-        for (int k = 0; k < bs0; ++k)
-          cache0[bs0 * i + k] = bs0 * _rows[i] + k;
-
-      for (std::size_t i = 0; i < num_cols; ++i)
-        for (int k = 0; k < bs1; ++k)
-          cache1[bs1 * i + k] = bs1 * _cols[i] + k;
-
-      ierr = MatSetValuesLocal(A, cache0.size(), cache0.data(), cache1.size(),
-                               cache1.data(), vals.data(), mode);
-#ifndef NDEBUG
-      common::petsc::check(ierr, "MatSetValuesLocal");
-#endif
-      return ierr;
+      // At block size 1 the two are equivalent, and scalar is cheaper
+      const bool scalar = bs0 == 1 and bs1 == 1;
+      if (!scalar and bs0 == bs[0] and bs1 == bs[1])
+      {
+        auto [r, c] = petsc_indices(rows, One{}, cols, One{}, cache);
+        common::petsc::check(
+            MatSetValuesBlockedLocal(A, nr, r, nc, c, vals.data(), mode),
+            "MatSetValuesBlockedLocal");
+      }
+      else
+      {
+        auto [r, c] = petsc_indices(rows, bs0, cols, bs1, cache);
+        common::petsc::check(
+            MatSetValuesLocal(A, bs0 * nr, r, bs1 * nc, c, vals.data(), mode),
+            "MatSetValuesLocal");
+      }
     };
   }
 
@@ -443,6 +377,35 @@ public:
   void set_from_options();
 
 private:
+  // Row and column data block sizes for which values can be inserted in A
+  // with MatSetValuesBlockedLocal, or {-1, -1} if there are none
+  static std::array<PetscInt, 2> blocked_insertion_sizes(Mat A);
+
+  // Scalar indices of the blocks `rows` and `cols`. The returned pointers
+  // are to `cache`, or to the arguments if no conversion is needed.
+  static std::pair<const PetscInt*, const PetscInt*>
+  petsc_indices(const common::LocalIndexRange auto& rows, BlockSize auto bs0,
+                const common::LocalIndexRange auto& cols, BlockSize auto bs1,
+                std::vector<PetscInt>& cache)
+  {
+#ifndef PETSC_USE_64BIT_INDICES
+    if (bs0 == 1 and bs1 == 1)
+      return {std::ranges::data(rows), std::ranges::data(cols)};
+#endif
+
+    const std::size_t num_rows = bs0 * std::ranges::size(rows);
+    cache.resize(num_rows + bs1 * std::ranges::size(cols));
+    auto it = cache.begin();
+    for (std::int32_t row : rows)
+      for (int k = 0; k < bs0; ++k)
+        *it++ = bs0 * row + k;
+    for (std::int32_t col : cols)
+      for (int k = 0; k < bs1; ++k)
+        *it++ = bs1 * col + k;
+
+    return {cache.data(), cache.data() + num_rows};
+  }
+
   // PETSc Mat pointer
   Mat _matA;
 };

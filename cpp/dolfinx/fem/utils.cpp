@@ -23,7 +23,9 @@
 #include <dolfinx/mesh/Mesh.h>
 #include <dolfinx/mesh/Topology.h>
 #include <dolfinx/mesh/topologycomputation.h>
+#include <iterator>
 #include <memory>
+#include <ranges>
 #include <stdexcept>
 #include <string>
 #include <ufcx.h>
@@ -36,45 +38,12 @@ fem::DofMap fem::create_dofmap(
     const std::function<void(std::span<std::int32_t>, std::uint32_t)>&
         permute_inv,
     const std::function<std::vector<int>(
-        const graph::AdjacencyList<std::int32_t>&)>& reorder_fn)
+        const graph::AdjacencyList<std::int32_t>&)>& reorder_fn,
+    int num_threads)
 {
-  // Create required mesh entities
-  const int D = topology.dim();
-
-  const auto& entity_dofs = layout.entity_dofs_all();
-  for (int dim = 1; dim < topology.dim(); ++dim)
-  {
-    // Accumulate count of all dofs on this dimension
-    int dim_sum
-        = std::accumulate(entity_dofs[dim].begin(), entity_dofs[dim].end(), 0,
-                          [](int c, auto v) { return c + v.size(); });
-
-    logger().debug("Counting entity dofs, dim={}: {}", dim, dim_sum);
-    if (dim_sum > 0)
-      topology.create_entities(dim);
-  }
-
-  auto [_index_map, bs, dofmaps]
-      = build_dofmap_data(comm, topology, {layout}, reorder_fn);
-  auto index_map = std::make_shared<common::IndexMap>(std::move(_index_map));
-
-  // If the element's DOF transformations are permutations, permute the
-  // DOF numbering on each cell
-  if (permute_inv)
-  {
-    const int num_cells = topology.connectivity(D, 0)->num_nodes();
-    topology.create_cell_permutations();
-    const std::vector<std::uint32_t>& cell_info
-        = topology.get_cell_permutation_info();
-    int dim = layout.num_dofs();
-    for (std::int32_t cell = 0; cell < num_cells; ++cell)
-    {
-      std::span<std::int32_t> dofs(dofmaps.front().data() + cell * dim, dim);
-      permute_inv(dofs, cell_info[cell]);
-    }
-  }
-
-  return DofMap(layout, index_map, bs, std::move(dofmaps.front()), bs);
+  return std::move(create_dofmaps(comm, {layout}, topology, permute_inv,
+                                  reorder_fn, num_threads)
+                       .front());
 }
 //-----------------------------------------------------------------------------
 std::vector<fem::DofMap> fem::create_dofmaps(
@@ -83,7 +52,8 @@ std::vector<fem::DofMap> fem::create_dofmaps(
     const std::function<void(std::span<std::int32_t>, std::uint32_t)>&
         permute_inv,
     const std::function<std::vector<int>(
-        const graph::AdjacencyList<std::int32_t>&)>& reorder_fn)
+        const graph::AdjacencyList<std::int32_t>&)>& reorder_fn,
+    int num_threads)
 {
   std::int32_t D = topology.dim();
   assert(layouts.size() == topology.entity_types(D).size());
@@ -101,12 +71,12 @@ std::vector<fem::DofMap> fem::create_dofmaps(
 
       logger().debug("Counting entity dofs, dim={}: {}", dim, dim_sum);
       if (dim_sum > 0)
-        topology.create_entities(dim);
+        topology.create_entities(dim, num_threads);
     }
   }
 
   auto [_index_map, bs, dofmaps]
-      = build_dofmap_data(comm, topology, layouts, reorder_fn);
+      = build_dofmap_data(comm, topology, layouts, reorder_fn, num_threads);
   auto index_map = std::make_shared<common::IndexMap>(std::move(_index_map));
 
   // If the element's DOF transformations are permutations, permute the
@@ -119,7 +89,7 @@ std::vector<fem::DofMap> fem::create_dofmaps(
           "DOF transformations not yet supported in mixed topology.");
     }
     std::int32_t num_cells = topology.connectivity(D, 0)->num_nodes();
-    topology.create_cell_permutations();
+    topology.create_cell_permutations(num_threads);
     const std::vector<std::uint32_t>& cell_info
         = topology.get_cell_permutation_info();
     std::int32_t dim = layouts.front().num_dofs();
@@ -161,13 +131,12 @@ fem::compute_integration_domains(fem::IntegralType integral_type,
 
   const int dim = integral_entity_dim(integral_type, tdim);
 
-  {
-    // Create span of the owned entities (leaves off any ghosts)
-    assert(topology.index_map(dim));
-    auto it1 = std::ranges::lower_bound(entities,
-                                        topology.index_map(dim)->size_local());
-    entities = entities.first(std::ranges::distance(entities.begin(), it1));
-  }
+  // Owned entities, in the order of `entities`
+  assert(topology.index_map(dim));
+  const std::int32_t num_owned = topology.index_map(dim)->size_local();
+  auto owned = entities
+               | std::views::filter([num_owned](std::int32_t e)
+                                    { return e < num_owned; });
 
   auto get_connectivities = [tdim, &topology](int entity_dim)
       -> std::pair<std::shared_ptr<const graph::AdjacencyList<int>>,
@@ -198,7 +167,7 @@ fem::compute_integration_domains(fem::IntegralType integral_type,
   {
   case IntegralType::cell:
   {
-    entity_data.insert(entity_data.begin(), entities.begin(), entities.end());
+    std::ranges::copy(owned, std::back_inserter(entity_data));
     break;
   }
   case IntegralType::interior_facet:
@@ -215,21 +184,21 @@ fem::compute_integration_domains(fem::IntegralType integral_type,
         0);
     std::ranges::for_each(interprocess_facets, [&interprocess_marker](auto f)
                           { interprocess_marker[f] = 1; });
-    for (auto f : entities)
+    for (std::int32_t f : owned)
     {
       if (f_to_c->num_links(f) == 2)
       {
         // Get the facet as a pair of (cell, local facet) pairs, one
         // for each cell
-        auto facets
-            = impl::get_cell_facet_pairs<2>(f, f_to_c->links(f), *c_to_f);
+        std::array<std::int32_t, 4> facets
+            = impl::get_cell_entity_pairs<2>(f, f_to_c->links(f), *c_to_f);
         entity_data.insert(entity_data.end(), facets.begin(), facets.end());
       }
       else if (interprocess_marker[f])
       {
         throw std::invalid_argument(
             "Cannot compute interior facet integral over interprocess facet. "
-            "Use \"shared facet\"  ghost mode when creating the mesh.");
+            "Use \"shared facet\" ghost mode when creating the mesh.");
       }
     }
     break;
@@ -239,10 +208,11 @@ fem::compute_integration_domains(fem::IntegralType integral_type,
   case IntegralType::ridge:
   {
     auto [e_to_c, c_to_e] = get_connectivities(dim);
-    for (auto entity : entities)
+    for (std::int32_t entity : owned)
     {
+      // Integrate from the first cell of the entity
       std::array<std::int32_t, 2> pair = impl::get_cell_entity_pairs<1>(
-          entity, e_to_c->links(entity), *c_to_e);
+          entity, e_to_c->links(entity).first(1), *c_to_e);
       entity_data.insert(entity_data.end(), pair.begin(), pair.end());
     }
     break;

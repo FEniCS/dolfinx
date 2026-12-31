@@ -32,7 +32,7 @@ from mpi4py import MPI
 
 import gmsh
 
-from dolfinx.io import XDMFFile
+from dolfinx import has_hdf5, io
 from dolfinx.io import gmsh as gmshio
 
 # -
@@ -163,7 +163,8 @@ def gmsh_ring(model: gmsh.model, name: str) -> gmsh.model:
 #
 # The following function creates a DOLFINx mesh from a Gmsh model, and
 # cell and facets tags. The mesh and the tags are written to an XDMF file
-# for visualisation, e.g. using ParaView.
+# for visualisation, e.g. using ParaView. XDMF output requires DOLFINx
+# to be built with HDF5.
 
 # +
 
@@ -190,7 +191,9 @@ def create_mesh(  # type: ignore[no-any-unimported]
         mesh_data.ridge_tags.name = f"{name}_ridges"
     if mesh_data.peak_tags is not None:
         mesh_data.peak_tags.name = f"{name}_peaks"
-    with XDMFFile(mesh_data.mesh.comm, filename, mode) as file:
+    if not has_hdf5:
+        return
+    with io.XDMFFile(mesh_data.mesh.comm, filename, mode) as file:
         mesh_data.mesh.topology.create_connectivity(2, 3)
         mesh_data.mesh.topology.create_connectivity(1, 3)
         mesh_data.mesh.topology.create_connectivity(0, 3)

@@ -8,13 +8,14 @@
 
 #include "Topology.h"
 #include <algorithm>
-#include <basix/mdspan.hpp>
+#include <basix/mdspan.h>
 #include <cassert>
 #include <concepts>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/common/log.h>
+#include <dolfinx/common/threading.h>
 #include <dolfinx/fem/CoordinateElement.h>
 #include <dolfinx/fem/ElementDofLayout.h>
 #include <dolfinx/fem/dofmapbuilder.h>
@@ -23,7 +24,6 @@
 #include <functional>
 #include <iterator>
 #include <memory>
-#include <numeric>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
@@ -232,6 +232,7 @@ Geometry(std::shared_ptr<const common::IndexMap>, U&&,
 /// @param[in] dim Geometric dimension (1, 2, or 3).
 /// @param[in] reorder_fn Function for re-ordering the degree-of-freedom
 /// map associated with the geometry data.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
 /// @pre `nodes` must be sorted.
 /// @pre If the coordinate element needs DOF permutations, i.e.
 /// `elements.front().needs_dof_permutations()`, then
@@ -248,7 +249,8 @@ create_geometry(const Topology& topology,
                 std::span<const std::int64_t> xdofs, const U& x, int dim,
                 const std::function<std::vector<int>(
                     const graph::AdjacencyList<std::int32_t>&)>& reorder_fn
-                = nullptr)
+                = nullptr,
+                int num_threads = 1)
 {
   logger().info("Create Geometry (multiple)");
 
@@ -272,7 +274,7 @@ create_geometry(const Topology& topology,
   //  Build 'geometry' dofmap on the topology
   auto [_dof_index_map, bs, dofmaps]
       = fem::build_dofmap_data(topology.index_maps(topology.dim())[0]->comm(),
-                               topology, dof_layouts, reorder_fn);
+                               topology, dof_layouts, reorder_fn, num_threads);
   auto dof_index_map
       = std::make_shared<common::IndexMap>(std::move(_dof_index_map));
 
@@ -297,15 +299,14 @@ create_geometry(const Topology& topology,
   // local-to-global for dofs and (ii) local-to-global for entries in
   // coords
 
-  std::vector<std::int32_t> all_dofmaps;
-  all_dofmaps.reserve(std::accumulate(
-      dofmaps.begin(), dofmaps.end(), std::size_t(0),
-      [](std::size_t n, const auto& q) { return n + q.size(); }));
-  for (const std::vector<std::int32_t>& q : dofmaps)
-    all_dofmaps.insert(all_dofmaps.end(), q.begin(), q.end());
+  // Dofmaps of all cell types as one array
+  std::vector<std::int32_t> all_dofmaps_storage;
+  const std::span<const std::int32_t> all_dofmaps
+      = common::view_or_concatenate(dofmaps, all_dofmaps_storage);
 
   const std::vector<std::int32_t> l2l = graph::build::compute_local_to_local(
-      graph::build::compute_local_to_global(xdofs, all_dofmaps), nodes);
+      graph::build::compute_local_to_global(xdofs, all_dofmaps, num_threads),
+      nodes, num_threads);
 
   // Cross-validate the three independently-derived quantities that the
   // rest of this function assumes are equal: the number of coordinate
@@ -322,20 +323,23 @@ create_geometry(const Topology& topology,
         "count does not equal nodes.size().");
   }
 
-  // Allocate space for input global indices and copy data
-  std::vector<std::int64_t> igi(nodes.size());
-  std::ranges::transform(l2l, igi.begin(),
-                         [&nodes](auto index) { return nodes[index]; });
-
-  // Build coordinate dof array, copying coordinates to correct position
+  // Input global indices, and the coordinate dof array with
+  // coordinates copied to their dof positions
   const std::size_t shape0 = x.size() / dim;
   const std::size_t shape1 = dim;
+  std::vector<std::int64_t> igi(nodes.size());
   std::vector<T> xg(3 * shape0, 0);
-  for (std::size_t i = 0; i < shape0; ++i)
-  {
-    std::copy_n(std::next(x.begin(), shape1 * l2l[i]), shape1,
-                std::next(xg.begin(), 3 * i));
-  }
+  common::for_each_range(
+      shape0, num_threads,
+      [&l2l, nodes, &x, shape1, &igi, &xg](std::int64_t i0, std::int64_t i1)
+      {
+        for (std::int64_t i = i0; i < i1; ++i)
+        {
+          igi[i] = nodes[l2l[i]];
+          std::copy_n(std::next(x.begin(), shape1 * l2l[i]), shape1,
+                      std::next(xg.begin(), 3 * i));
+        }
+      });
 
   return Geometry(dof_index_map, std::move(dofmaps), elements, std::move(xg),
                   dim, std::move(igi));

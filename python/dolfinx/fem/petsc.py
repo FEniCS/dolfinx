@@ -24,18 +24,15 @@ Note:
 from __future__ import annotations
 
 import contextlib
-import ctypes as _ctypes
 import functools
-import os
-import pathlib
 import typing
+import warnings
 from collections.abc import Sequence
 from typing import overload
 
 from petsc4py import PETSc
 
 import dolfinx
-from dolfinx.log import LogLevel, log
 
 if not dolfinx.has_petsc4py:
     raise RuntimeError("DOLFINx has not been built with petsc4py support.")
@@ -78,14 +75,11 @@ __all__ = [
     "assemble_residual",
     "assemble_vector",
     "assign",
-    "cffi_utils",
     "create_matrix",
     "create_vector",
-    "ctypes_utils",
     "discrete_curl",
     "discrete_gradient",
     "interpolation_matrix",
-    "numba_utils",
     "set_bc",
 ]
 
@@ -384,16 +378,10 @@ def _assemble_vector_petsc(
                 "Must provide a sequence of coefficients when assembling blocked forms"
             )
         constants_block: Sequence[npt.NDArray] = (
-            pack_constants(L)
-            if constants is None
-            else typing.cast(Sequence[npt.NDArray], constants)
+            pack_constants(L) if constants is None else constants
         )
         coeffs_block: Sequence[dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]] = (
-            pack_coefficients(L)
-            if coeffs is None
-            else typing.cast(
-                Sequence[dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]], coeffs
-            )
+            pack_coefficients(L) if coeffs is None else coeffs
         )
         offset0, offset1 = b.getAttr("_blocks")  # type: ignore
         with b.localForm() as b_l:
@@ -858,8 +846,6 @@ def _assemble_matrix_single(
     diag: npt.NDArray | float | complex,
     constants: npt.NDArray,
     coeffs: dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray],
-    *,
-    unrolled: bool,
 ) -> None:
     """Assemble one form and set its constrained diagonal.
 
@@ -872,7 +858,6 @@ def _assemble_matrix_single(
         constants,
         coeffs,
         dof_markers,
-        unrolled,
     )
     V0, V1 = a.function_spaces
     if V0._cpp_object is V1._cpp_object:
@@ -902,7 +887,6 @@ def _assemble_matrix_blocked(
         def sub_matrix(i, j):
             yield A.getNestSubMatrix(i, j)
 
-        unrolled = False
     else:
         is0, is1 = index_sets
 
@@ -913,8 +897,6 @@ def _assemble_matrix_blocked(
                 yield Asub
             finally:
                 A.restoreLocalSubMatrix(is0[i], is1[j], Asub)
-
-        unrolled = True
 
     for i, (a_row, const_row, coeff_row) in enumerate(zip(a, constants, coeffs, strict=True)):
         for j, (a_block, const, coeff) in enumerate(zip(a_row, const_row, coeff_row, strict=True)):
@@ -929,7 +911,6 @@ def _assemble_matrix_blocked(
                         diag_data.values[i],
                         const,
                         coeff,
-                        unrolled=unrolled,
                     )
             elif i == j and bc_data.row_markers[i].size > 0:
                 raise ValueError(
@@ -993,7 +974,6 @@ def _assemble_matrix_petsc(
             diag_data.values[0],
             constants,  # type: ignore[arg-type]
             coeffs,  # type: ignore[arg-type]
-            unrolled=False,
         )
         return A
 
@@ -1662,7 +1642,7 @@ class LinearProblem(typing.Generic[_U]):
         )
         if block:
             assert self._bcs0 is not None
-            dolfinx.fem.petsc.set_bc(self.b, self._bcs0)
+            set_bc(self.b, self._bcs0)
         else:
             for bc in self.bcs:
                 bc.set(self.b.array_w)
@@ -2223,10 +2203,10 @@ class NonlinearProblem(typing.Generic[_U]):
 
             opts.prefixPop()
 
-        if self.P_mat is not None and kind == "nest":
-            # Transfer nest IS on self.P_mat to PC of main KSP. This allows
-            # fieldsplit preconditioning to be applied, if desired.
-            nest_IS = self.P_mat.getNestISs()
+        if kind == "nest":
+            # Transfer nest IS on self._A to PC of main KSP. This allows
+            # fieldsplit solvers to be used, if desired.
+            nest_IS = self._A.getNestISs()
             fieldsplit_IS = tuple(
                 [
                     (f"{u.name + '_' if u.name != 'f' else ''}{i}", IS)
@@ -2511,252 +2491,16 @@ def assign(
     _assign(u, x)
 
 
-def get_petsc_lib() -> pathlib.Path:
-    """Find the full path of the PETSc shared library.
-
-    Returns:
-        Full path to the PETSc shared library.
-
-    Raises:
-        RuntimeError: If PETSc library cannot be found.
-    """
-    import petsc4py as _petsc4py
-
-    petsc_dir = _petsc4py.get_config()["PETSC_DIR"]
-    petsc_arch = _petsc4py.lib.getPathArchPETSc()[1]  # type: ignore
-    petsc_version = PETSc.Sys.getVersion()
-    major_minor_version = ".".join(str(v) for v in petsc_version[:2])
-    major_minor_patch_version = ".".join(str(v) for v in petsc_version[:3])
-    candidate_paths = [
-        os.path.join(petsc_dir, petsc_arch, "lib", f"libpetsc.so.{major_minor_patch_version}"),
-        os.path.join(petsc_dir, petsc_arch, "lib", f"libpetsc.{major_minor_patch_version}.dylib"),
-        os.path.join(petsc_dir, petsc_arch, "lib", f"libpetsc.so.{major_minor_version}"),
-        os.path.join(petsc_dir, petsc_arch, "lib", f"libpetsc.{major_minor_version}.dylib"),
-        os.path.join(petsc_dir, petsc_arch, "lib", "libpetsc.so"),
-        os.path.join(petsc_dir, petsc_arch, "lib", "libpetsc.dylib"),
-    ]
-    for candidate_path in candidate_paths:
-        if os.path.exists(candidate_path):
-            return pathlib.Path(candidate_path)
-
-    raise RuntimeError(f"Could not find a PETSc shared library. Candidate paths: {candidate_paths}")
+_MOVED_TO_LA_PETSC = ("cffi_utils", "ctypes_utils", "numba_utils")
 
 
-class numba_utils:
-    """Utility attributes for working with Numba and PETSc.
-
-    These attributes are convenience functions for calling PETSc C
-    functions from within Numba functions.
-
-    Note:
-        `Numba <https://numba.pydata.org/>`_ must be available
-        to use these utilities.
-
-    Examples:
-        A typical use of these utility functions is::
-
-            import numpy as np
-            import numpy.typing as npt
-            def set_vals(A: int,
-                         m: int, rows: npt.NDArray[PETSc.IntType],
-                         n: int, cols: npt.NDArray[PETSc.IntType],
-                         data: npt.NDArray[PETSc.ScalarTYpe], mode: int):
-                MatSetValuesLocal(A, m, rows.ctypes, n, cols.ctypes,
-                                  data.ctypes, mode)
-    """
-
-    try:
-        import petsc4py.PETSc as _PETSc
-
-        import llvmlite as _llvmlite
-        import numba as _numba
-
-        _llvmlite.binding.load_library_permanently(str(get_petsc_lib()))
-
-        _int = _numba.from_dtype(_PETSc.IntType)
-        _scalar = _numba.from_dtype(_PETSc.ScalarType)
-        _real = _numba.from_dtype(_PETSc.RealType)
-        _int_ptr = _numba.core.types.CPointer(_int)
-        _scalar_ptr = _numba.core.types.CPointer(_scalar)
-        _MatSetValues_sig = _numba.core.typing.signature(
-            _numba.core.types.intc,
-            _numba.core.types.uintp,
-            _int,
-            _int_ptr,
-            _int,
-            _int_ptr,
-            _scalar_ptr,
-            _numba.core.types.intc,
+def __getattr__(name: str) -> typing.Any:
+    """Forward names moved to :mod:`dolfinx.la.petsc` (deprecated)."""
+    if name in _MOVED_TO_LA_PETSC:
+        warnings.warn(
+            f"dolfinx.fem.petsc.{name} is deprecated. Use dolfinx.la.petsc.{name} instead.",
+            DeprecationWarning,
+            stacklevel=2,
         )
-        MatSetValuesLocal = _numba.core.types.ExternalFunction(
-            "MatSetValuesLocal", _MatSetValues_sig
-        )
-        """See PETSc `MatSetValuesLocal
-        <https://petsc.org/release/manualpages/Mat/MatSetValuesLocal>`_
-        documentation."""
-
-        MatSetValuesBlockedLocal = _numba.core.types.ExternalFunction(
-            "MatSetValuesBlockedLocal", _MatSetValues_sig
-        )
-        """See PETSc `MatSetValuesBlockedLocal
-        <https://petsc.org/release/manualpages/Mat/MatSetValuesBlockedLocal>`_
-        documentation."""
-    except ImportError:
-        # numba/llvmlite/petsc4py not installed; numba bindings unavailable
-        pass
-
-
-class ctypes_utils:
-    """Utility attributes for working with ctypes and PETSc.
-
-    These attributes are convenience functions for calling PETSc C
-    functions, typically from within Numba functions.
-
-    Examples:
-        A typical use of these utility functions is::
-
-            import numpy as np
-            import numpy.typing as npt
-            def set_vals(A: int,
-                         m: int, rows: npt.NDArray[PETSc.IntType],
-                         n: int, cols: npt.NDArray[PETSc.IntType],
-                         data: npt.NDArray[PETSc.ScalarTYpe], mode: int):
-                MatSetValuesLocal(A, m, rows.ctypes, n, cols.ctypes,
-                                  data.ctypes, mode)
-    """
-
-    try:
-        import petsc4py.PETSc as _PETSc
-
-        _lib_ctypes = _ctypes.cdll.LoadLibrary(str(get_petsc_lib()))
-
-        # Note: ctypes does not have complex types, hence we use void* for
-        # scalar data
-        _int = np.ctypeslib.as_ctypes_type(_PETSc.IntType)
-
-        MatSetValuesLocal = _lib_ctypes.MatSetValuesLocal
-        """See PETSc `MatSetValuesLocal
-        <https://petsc.org/release/manualpages/Mat/MatSetValuesLocal>`_
-        documentation."""
-        MatSetValuesLocal.argtypes = [
-            _ctypes.c_void_p,
-            _int,
-            _ctypes.POINTER(_int),
-            _int,
-            _ctypes.POINTER(_int),
-            _ctypes.c_void_p,
-            _ctypes.c_int,
-        ]
-
-        MatSetValuesBlockedLocal = _lib_ctypes.MatSetValuesBlockedLocal
-        """See PETSc `MatSetValuesBlockedLocal
-        <https://petsc.org/release/manualpages/Mat/MatSetValuesBlockedLocal>`_
-        documentation."""
-        MatSetValuesBlockedLocal.argtypes = [
-            _ctypes.c_void_p,
-            _int,
-            _ctypes.POINTER(_int),
-            _int,
-            _ctypes.POINTER(_int),
-            _ctypes.c_void_p,
-            _ctypes.c_int,
-        ]
-    except ImportError:
-        # petsc4py not installed; ctypes bindings unavailable
-        pass
-
-
-class cffi_utils:
-    """Utility attributes for working with CFFI (ABI mode) and Numba.
-
-    Registers Numba's complex types with CFFI.
-
-    If PETSc is available, CFFI convenience functions for calling PETSc C
-    functions are also created. These are typically called from within
-    Numba functions.
-
-    Note:
-        `CFFI <https://cffi.readthedocs.io/>`_ and  `Numba
-        <https://numba.pydata.org/>`_ must be available to use these
-        utilities.
-
-    Examples:
-        A typical use of these utility functions is::
-
-            import numpy as np
-            import numpy.typing as npt
-            def set_vals(A: int,
-                         m: int, rows: npt.NDArray[PETSc.IntType],
-                         n: int, cols: npt.NDArray[PETSc.IntType],
-                         data: npt.NDArray[PETSc.ScalarType], mode: int):
-                MatSetValuesLocal(A, m, ffi.from_buffer(rows), n,
-                                  ffi.from_buffer(cols),
-                                  ffi.from_buffer(rows(data), mode)
-    """
-
-    import cffi as _cffi
-
-    _ffi = _cffi.FFI()
-
-    try:
-        import numba as _numba
-        import numba.core.typing.cffi_utils as _cffi_support
-
-        # Register complex types
-        _cffi_support.register_type(_ffi.typeof("float _Complex"), _numba.types.complex64)
-        _cffi_support.register_type(_ffi.typeof("double _Complex"), _numba.types.complex128)
-
-    except KeyError:
-        # complex types already registered with numba/cffi
-        pass
-    except ImportError:
-        log(
-            LogLevel.DEBUG,
-            "Could not import numba, so cffi/numba complex types were not registered.",
-        )
-
-    try:
-        from petsc4py import PETSc as _PETSc
-
-        _lib_cffi = _ffi.dlopen(str(get_petsc_lib()))
-
-        _CTYPES = {
-            np.int32: "int32_t",
-            np.int64: "int64_t",
-            np.float32: "float",
-            np.float64: "double",
-            np.complex64: "float _Complex",
-            np.complex128: "double _Complex",
-            np.longlong: "long long",
-        }
-
-        _c_int_t = _CTYPES[_PETSc.IntType]  # type: ignore
-        _c_scalar_t = _CTYPES[_PETSc.ScalarType]  # type: ignore
-        _ffi.cdef(
-            f"""
-                int MatSetValuesLocal(void* mat, {_c_int_t} nrow, const {_c_int_t}* irow,
-                                    {_c_int_t} ncol, const {_c_int_t}* icol,
-                                    const {_c_scalar_t}* y, int addv);
-                int MatSetValuesBlockedLocal(void* mat, {_c_int_t} nrow, const {_c_int_t}* irow,
-                                    {_c_int_t} ncol, const {_c_int_t}* icol,
-                                    const {_c_scalar_t}* y, int addv);
-                                    """
-        )
-
-        MatSetValuesLocal = _lib_cffi.MatSetValuesLocal
-        """See PETSc `MatSetValuesLocal
-        <https://petsc.org/release/manualpages/Mat/MatSetValuesLocal>`_
-        documentation."""
-
-        MatSetValuesBlockedLocal = _lib_cffi.MatSetValuesBlockedLocal
-        """See PETSc `MatSetValuesBlockedLocal
-        <https://petsc.org/release/manualpages/Mat/MatSetValuesBlockedLocal>`_
-        documentation."""
-    except KeyError:
-        # PETSc scalar/index type has no corresponding C type in _CTYPES
-        pass
-    except ImportError:
-        log(
-            LogLevel.DEBUG,
-            "Could not import petsc4py, so cffi/PETSc ABI mode interface was not created.",
-        )
+        return getattr(dolfinx.la.petsc, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

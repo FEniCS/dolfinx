@@ -12,6 +12,8 @@ import numpy as np
 import pytest
 
 import dolfinx
+import ufl
+from basix.ufl import element
 from dolfinx.cpp.mesh import (
     Mesh_float32,
     Mesh_float64,
@@ -21,7 +23,7 @@ from dolfinx.cpp.mesh import (
     create_topology,
     locate_entities,
 )
-from dolfinx.fem import coordinate_element
+from dolfinx.fem import coordinate_element, mixed_topology_form
 from dolfinx.graph import partitioner
 from dolfinx.log import LogLevel, set_log_level, set_thread_name
 from dolfinx.mesh import (
@@ -318,6 +320,14 @@ def test_parallel_mixed_mesh(dtype):
     assert min(w) == 0
     print(tri.array, quad.array)
 
+    # Only cell integrals are supported on mixed-topology meshes
+    forms = []
+    for cell_type in mesh.topology.cell_types:
+        domain = ufl.Mesh(element("Lagrange", cell_type.name, 1, shape=(2,), dtype=dtype))
+        forms.append(1 * ufl.ds(Mesh(mesh, domain)))
+    with pytest.raises(ValueError, match="Only cell integrals"):
+        mixed_topology_form(forms, dtype=dtype)
+
     set_log_level(LogLevel.WARNING)
 
 
@@ -458,4 +468,4 @@ def test_mixed_cell_pairs(mixed_topology_mesh) -> None:
                     f0 = mesh.topology.connectivity((3, i), (2, f))
                     f1 = mesh.topology.connectivity((3, j), (2, f))
                     for row in connection:
-                        assert f0.links(row[0])[row[1]] == f1.links(row[2])[row[3]]
+                        assert f0.links(int(row[0]))[row[1]] == f1.links(int(row[2]))[row[3]]

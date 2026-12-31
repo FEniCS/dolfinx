@@ -14,9 +14,9 @@ try:
     from petsc4py import PETSc
 
     from dolfinx.fem.petsc import assemble_matrix
-    from dolfinx.fem.petsc import cffi_utils as petsc_cffi
-    from dolfinx.fem.petsc import ctypes_utils as petsc_ctypes
-    from dolfinx.fem.petsc import numba_utils as petsc_numba
+    from dolfinx.la.petsc import cffi_utils as petsc_cffi
+    from dolfinx.la.petsc import ctypes_utils as petsc_ctypes
+    from dolfinx.la.petsc import numba_utils as petsc_numba
 except ImportError:
     # petsc4py not installed; PETSc-dependent tests are skipped
     pass
@@ -159,7 +159,7 @@ def test_custom_mesh_loop_petsc_rank2(set_vals, backend):
         A1.assemble()
     # The two assemblies differ only in summation order, so the residual
     # scales with eps * ||A||.
-    tol = max(1.0e-9, 10 * np.finfo(PETSc.ScalarType).eps * A0.norm())
+    tol = max(1.0e-9, 10 * float(np.finfo(PETSc.ScalarType).eps) * A0.norm())
     assert (A1 - A0).norm() == pytest.approx(0.0, abs=tol)
 
     A0.destroy()

@@ -9,16 +9,30 @@
 #include "SparsityPattern.h"
 #include "Vector.h"
 #include "matrix_csr_impl.h"
+#include "utils.h"
 #include <algorithm>
+#include <array>
+#include <cassert>
+#include <cmath>
+#include <complex>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/MPI.h>
+#include <dolfinx/common/dispatch.h>
 #include <dolfinx/common/types.h>
 #include <dolfinx/graph/AdjacencyList.h>
+#include <format>
+#include <functional>
+#include <iterator>
+#include <memory>
 #include <mpi.h>
 #include <numeric>
 #include <ranges>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -92,125 +106,35 @@ public:
   /// Row pointer container type
   using rowptr_container_type = RowPtrContainer;
 
-  /// @brief Insertion functor for setting values in a matrix. It is
-  /// typically used in finite element assembly functions.
+  /// @brief Create a callback for setting data blocks.
   ///
-  /// Create a function to set values in a MatrixCSR. The function
-  /// signature is `int mat_set_fn(rows, cols, std::span<const value_type>
-  /// data)`, where `rows` and `cols` are common::LocalIndexRange, e.g.
-  /// `std::span<const std::int32_t>` of static or dynamic extent. The rows and
-  /// columns use process local indexing, and the given rows and columns must
-  /// pre-exist in the sparsity pattern of the matrix. Insertion into "ghost"
-  /// rows (in the ghost region of the row `IndexMap`) is permitted, so long as
-  /// there are correct entries in the sparsity pattern.
+  /// The callback satisfies la::MatSet and takes the same arguments as
+  /// `set()`.
   ///
-  /// @note Using rows or columns which are not in the sparsity will
-  /// result in undefined behaviour (or an assert failure in Debug
-  /// mode).
-  ///
-  /// @note Matrix block size may be (1, 1) or (BS0, BS1)
-  /// @note Data block size may be (1, 1) or (BS0, BS1)
-  ///
-  /// @tparam BS0 Row block size of data for insertion
-  /// @tparam BS1 Column block size of data for insertion
-  ///
-  /// @return Function for inserting values into `A`
-  template <int BS0 = 1, int BS1 = 1>
-  auto mat_set_values()
-  {
-    if ((BS0 != _bs[0] and BS0 > 1 and _bs[0] > 1)
-        or (BS1 != _bs[1] and BS1 > 1 and _bs[1] > 1))
-    {
-      throw std::invalid_argument(
-          "Cannot insert blocks of different size than matrix block size");
-    }
+  /// @return Callback for setting data blocks.
+  auto mat_set_values() { return mat_insert_values<InsertMode::set>(); }
 
-    return [this](const common::LocalIndexRange auto& rows,
-                  const common::LocalIndexRange auto& cols,
-                  std::span<const value_type> data) -> int
-    {
-      this->set<BS0, BS1>(
-          data,
-          std::span<const std::int32_t>(std::ranges::data(rows),
-                                        std::ranges::size(rows)),
-          std::span<const std::int32_t>(std::ranges::data(cols),
-                                        std::ranges::size(cols)));
-      return 0;
-    };
-  }
+  /// @brief Create a callback for adding data blocks.
+  ///
+  /// The callback satisfies la::MatSet and takes the same arguments as
+  /// `add()`.
+  ///
+  /// @return Callback for adding data blocks.
+  auto mat_add_values() { return mat_insert_values<InsertMode::add>(); }
 
-  /// @brief Insertion functor for adding values to a matrix. It is
-  /// typically used in finite element assembly functions.
+  /// @brief Create a distributed CSR matrix.
   ///
-  /// Create a function to add values to a MatrixCSR. The function
-  /// signature is `int mat_add_fn(rows, cols, std::span<const value_type>
-  /// data)`, where `rows` and `cols` are common::LocalIndexRange, e.g.
-  /// `std::span<const std::int32_t>` of static or dynamic extent. The rows and
-  /// columns use process local indexing, and the given rows and columns must
-  /// pre-exist in the sparsity pattern of the matrix. Insertion into "ghost"
-  /// rows (in the ghost region of the row `IndexMap`) is permitted, so long as
-  /// there are correct entries in the sparsity pattern.
+  /// Each rank stores its owned rows and any ghost rows in the sparsity
+  /// pattern. Use `scatter_rev()` to accumulate ghost-row contributions
+  /// on the owning ranks.
   ///
-  /// @note Using rows or columns which are not in the sparsity will
-  /// result in undefined behaviour (or an assert failure in Debug
-  /// mode).
-  ///
-  /// @note Matrix block size may be (1, 1) or (BS0, BS1)
-  /// @note Data block size may be (1, 1) or (BS0, BS1)
-  ///
-  /// @tparam BS0 Row block size of data for insertion
-  /// @tparam BS1 Column block size of data for insertion
-  ///
-  /// @return Function for inserting values into `A`
-  template <int BS0 = 1, int BS1 = 1>
-  auto mat_add_values()
-  {
-    if ((BS0 != _bs[0] and BS0 > 1 and _bs[0] > 1)
-        or (BS1 != _bs[1] and BS1 > 1 and _bs[1] > 1))
-    {
-      throw std::invalid_argument(
-          "Cannot insert blocks of different size than matrix block size");
-    }
-
-    return [this](const common::LocalIndexRange auto& rows,
-                  const common::LocalIndexRange auto& cols,
-                  std::span<const value_type> data) -> int
-    {
-      this->add<BS0, BS1>(
-          data,
-          std::span<const std::int32_t>(std::ranges::data(rows),
-                                        std::ranges::size(rows)),
-          std::span<const std::int32_t>(std::ranges::data(cols),
-                                        std::ranges::size(cols)));
-      return 0;
-    };
-  }
-
-  /// @brief Create a distributed matrix.
-  ///
-  /// The structure of the matrix depends entirely on the input
-  /// `SparsityPattern`, which must be finalized. The matrix storage is
-  /// distributed Compressed Sparse Row: the matrix is distributed by
-  /// row across processes, and on each process, there is a list of
-  /// column indices and matrix entries for each row stored. This
-  /// exactly matches the layout of the `SparsityPattern`. There is some
-  /// overlap of matrix rows between processes to allow for independent
-  /// Finite Element assembly, after which, the ghost rows should be
-  /// sent to the row owning processes by calling `scatter_rev()`.
-  ///
-  /// @note The block size of the matrix is given by the block size of
-  /// the input `SparsityPattern`.
-  ///
-  /// @param[in] p The sparsity pattern which describes the parallel
-  /// distribution and the non-zero structure.
-  /// @param[in] mode Block mode. When the block size is greater than
-  /// one, the storage can be "compact" where each matrix entry refers
-  /// to a block of data (stored row major), or "expanded" where each
-  /// matrix entry is individual. In the "expanded" case, the sparsity
-  /// is expanded for every entry in the block, and the block size of
-  /// the matrix is set to `(1, 1)`.
-  template <SparsityImplementation T>
-  MatrixCSR(const T& p, BlockMode mode = BlockMode::compact);
+  /// @param[in] p Finalized sparsity pattern containing the parallel
+  /// distribution, nonzero structure, and row and column block sizes.
+  /// @param[in] mode Storage layout. Compact storage keeps the block
+  /// sizes from `p`. Expanded storage splits each block into scalar
+  /// entries and uses block size `(1, 1)`.
+  MatrixCSR(const SparsityImplementation auto& p,
+            BlockMode mode = BlockMode::compact);
 
   // Copy constructor (deleted). Copying deep-copies the matrix data and
   // duplicates the communicator, which is collective.
@@ -257,7 +181,7 @@ public:
         _row_ptr(A.row_ptr().begin(), A.row_ptr().end()),
         _off_diagonal_offset(A.off_diag_offset().begin(),
                              A.off_diag_offset().end()),
-        _comm(A.comm()), _unpack_pos(A._unpack_pos),
+        _comm(A._comm), _unpack_pos(A._unpack_pos),
         _val_send_disp(A._val_send_disp), _val_recv_disp(A._val_recv_disp),
         _ghost_row_to_rank(A._ghost_row_to_rank), _finalized(A._finalized)
   {
@@ -274,94 +198,57 @@ public:
     std::ranges::fill(_data, x);
   }
 
-  /// @brief Set values in the matrix.
+  /// @brief Set matrix values using the given data block sizes.
   ///
-  /// @note Only entries included in the sparsity pattern used to
-  /// initialize the matrix can be set.
-  /// @note All indices are local to the calling MPI rank and entries
-  /// cannot be set in ghost rows.
-  /// @note This should be called after `scatter_rev`. Using before
-  /// `scatter_rev` will set the values correctly, but incoming values
-  /// may get added to them during a subsequent reverse scatter
-  /// operation.
-  /// @tparam BS0 Data row block size
-  /// @tparam BS1 Data column block size
-  /// @param[in] x The `m` by `n` dense block of values (row-major) to
-  /// set in the matrix
-  /// @param[in] rows The row indices of `x`
-  /// @param[in] cols The column indices of `x`
-  template <int BS0, int BS1>
-  void set(std::span<const value_type> x, std::span<const std::int32_t> rows,
-           std::span<const std::int32_t> cols)
+  /// Data and matrix block sizes may differ. A data block addressed by
+  /// `rows[i]` and `cols[j]` starts at scalar row `rows[i] * bs0` and
+  /// scalar column `cols[j] * bs1`.
+  ///
+  /// Setting ghost entries updates local storage. A subsequent
+  /// `scatter_rev()` adds ghost contributions to their owners. To
+  /// overwrite an assembled value, set its owned entry after the scatter.
+  ///
+  /// @param[in] rows Process-local row block indices.
+  /// @param[in] bs0 Data row block size, an `int` or a
+  /// `std::integral_constant<int, N>`.
+  /// @param[in] cols Process-local column block indices.
+  /// @param[in] bs1 Data column block size, an `int` or a
+  /// `std::integral_constant<int, N>`.
+  /// @param[in] x Flattened row-major array of shape
+  /// `(rows.size() * bs0, cols.size() * bs1)`.
+  /// @pre Block sizes are positive and every addressed scalar entry
+  /// belongs to the matrix sparsity pattern.
+  void set(std::span<const std::int32_t> rows, BlockSize auto bs0,
+           std::span<const std::int32_t> cols, BlockSize auto bs1,
+           std::span<const value_type> x)
   {
-    check_not_finalized();
-    auto set_fn = [](value_type& y, const value_type& x) { y = x; };
-
-    std::int32_t num_rows
-        = _index_maps[0]->size_local() + _index_maps[0]->num_ghosts();
-    assert(x.size() == rows.size() * cols.size() * BS0 * BS1);
-    if (_bs[0] == BS0 and _bs[1] == BS1)
-    {
-      impl::insert_csr<BS0, BS1>(_data, _cols, _row_ptr, x, rows, cols, set_fn,
-                                 num_rows);
-    }
-    else if (_bs[0] == 1 and _bs[1] == 1)
-    {
-      // Set blocked data in a regular CSR matrix (_bs[0]=1, _bs[1]=1)
-      // with correct sparsity
-      impl::insert_blocked_csr<BS0, BS1>(_data, _cols, _row_ptr, x, rows, cols,
-                                         set_fn, num_rows);
-    }
-    else
-    {
-      assert(BS0 == 1 and BS1 == 1);
-      // Set non-blocked data in a blocked CSR matrix (BS0=1, BS1=1)
-      impl::insert_nonblocked_csr(_data, _cols, _row_ptr, x, rows, cols, set_fn,
-                                  num_rows, _bs[0], _bs[1]);
-    }
+    insert<InsertMode::set>(rows, bs0, cols, bs1, x);
   }
 
-  /// @brief Accumulate values in the matrix
-  /// @note Only entries included in the sparsity pattern used to
-  /// initialize the matrix can be accumulated into.
-  /// @note All indices are local to the calling MPI rank and entries
-  /// may go into ghost rows.
-  /// @note Use `scatter_rev` after all entries have been added to send
-  /// ghost rows to owners. Adding more entries after `scatter_rev` is
-  /// allowed, but another call to `scatter_rev` will then be required.
+  /// @brief Add matrix values using the given data block sizes.
   ///
-  /// @tparam BS0 Row block size of data
-  /// @tparam BS1 Column block size of data
-  /// @param[in] x The `m` by `n` dense block of values (row-major) to
-  /// add to the matrix
-  /// @param[in] rows The row indices of `x`
-  /// @param[in] cols The column indices of `x`
-  template <int BS0 = 1, int BS1 = 1>
-  void add(std::span<const value_type> x, std::span<const std::int32_t> rows,
-           std::span<const std::int32_t> cols)
+  /// Data and matrix block sizes may differ. A data block addressed by
+  /// `rows[i]` and `cols[j]` starts at scalar row `rows[i] * bs0` and
+  /// scalar column `cols[j] * bs1`.
+  ///
+  /// Use `scatter_rev()` after insertion to accumulate ghost-row
+  /// contributions on their owners.
+  ///
+  /// @param[in] rows Process-local row block indices.
+  /// @param[in] bs0 Data row block size, an `int` or a
+  /// `std::integral_constant<int, N>`.
+  /// @param[in] cols Process-local column block indices.
+  /// @param[in] bs1 Data column block size, an `int` or a
+  /// `std::integral_constant<int, N>`.
+  /// @param[in] x Flattened row-major array of shape
+  /// `(rows.size() * bs0, cols.size() * bs1)`.
+  /// @pre Block sizes are positive and every addressed scalar entry
+  /// belongs to the matrix sparsity pattern.
+  void add(std::span<const std::int32_t> rows, BlockSize auto bs0,
+           std::span<const std::int32_t> cols, BlockSize auto bs1,
+           std::span<const value_type> x)
   {
-    check_not_finalized();
-    auto add_fn = [](value_type& y, const value_type& x) { y += x; };
-
-    assert(x.size() == rows.size() * cols.size() * BS0 * BS1);
-    if (_bs[0] == BS0 and _bs[1] == BS1)
-    {
-      impl::insert_csr<BS0, BS1>(_data, _cols, _row_ptr, x, rows, cols, add_fn,
-                                 _row_ptr.size());
-    }
-    else if (_bs[0] == 1 and _bs[1] == 1)
-    {
-      // Add blocked data to a regular CSR matrix (_bs[0]=1, _bs[1]=1)
-      impl::insert_blocked_csr<BS0, BS1>(_data, _cols, _row_ptr, x, rows, cols,
-                                         add_fn, _row_ptr.size());
-    }
-    else
-    {
-      assert(BS0 == 1 and BS1 == 1);
-      // Add non-blocked data to a blocked CSR matrix (BS0=1, BS1=1)
-      impl::insert_nonblocked_csr(_data, _cols, _row_ptr, x, rows, cols, add_fn,
-                                  _row_ptr.size(), _bs[0], _bs[1]);
-    }
+    insert<InsertMode::add>(rows, bs0, cols, bs1, x);
   }
 
   /// Number of local rows excluding ghost rows
@@ -417,6 +304,10 @@ public:
     scatter_rev_end();
   }
 
+  /// @brief Setup the communication pattern for reverse scatter of ghost
+  /// rows to their owning ranks.
+  void setup_scatter_rev();
+
   /// @brief Begin transfer of ghost row data to owning ranks, where it
   /// will be accumulated into existing owned rows.
   ///
@@ -429,6 +320,9 @@ public:
   void scatter_rev_begin()
   {
     check_not_finalized();
+    if (_comm.comm() == MPI_COMM_NULL)
+      setup_scatter_rev();
+
     const std::int32_t local_size0 = _index_maps[0]->size_local();
     const std::int32_t num_ghosts0 = _index_maps[0]->num_ghosts();
     const int bs2 = _bs[0] * _bs[1];
@@ -461,11 +355,15 @@ public:
     std::adjacent_difference(std::next(_val_recv_disp.begin()),
                              _val_recv_disp.end(), val_recv_count.begin());
 
+    // impl::data_ptr extracts a raw pointer from container::data(),
+    // handling both host (std::vector) and device containers
+    // (thrust::device_vector, whose data() returns a fancy pointer).
     int status = MPI_Ineighbor_alltoallv(
-        _ghost_value_data.data(), val_send_count.data(), _val_send_disp.data(),
-        dolfinx::MPI::mpi_t<value_type>, _ghost_value_data_in.data(),
-        val_recv_count.data(), _val_recv_disp.data(),
-        dolfinx::MPI::mpi_t<value_type>, _comm.comm(), &_request.request());
+        impl::data_ptr(_ghost_value_data), val_send_count.data(),
+        _val_send_disp.data(), dolfinx::MPI::mpi_t<value_type>,
+        impl::data_ptr(_ghost_value_data_in), val_recv_count.data(),
+        _val_recv_disp.data(), dolfinx::MPI::mpi_t<value_type>, _comm.comm(),
+        &_request.request());
     dolfinx::MPI::check_error(_comm.comm(), status);
   }
 
@@ -477,6 +375,13 @@ public:
   void scatter_rev_end()
   {
     check_not_finalized();
+    if (_comm.comm() == MPI_COMM_NULL)
+    {
+      throw std::runtime_error(
+          "MatrixCSR::scatter_rev_end() called on matrix with no "
+          "scatter_rev communication plan.");
+    }
+
     int status = MPI_Wait(&_request.request(), MPI_STATUS_IGNORE);
     dolfinx::MPI::check_error(_comm.comm(), status);
 
@@ -513,7 +418,7 @@ public:
         [](auto norm, value_type y) { return norm + std::norm(y); });
     double norm_sq;
     MPI_Allreduce(&norm_sq_local, &norm_sq, 1, MPI_DOUBLE, MPI_SUM,
-                  _comm.comm());
+                  _index_maps[0]->comm());
     return norm_sq;
   }
 
@@ -562,8 +467,6 @@ public:
   void multT(Vector<value_type>& x, Vector<value_type>& y) const;
 
   /// @brief Get MPI communicator that matrix is defined on.
-  MPI_Comm comm() const { return _comm.comm(); }
-
   /// @brief Index map for the row or column space.
   ///
   /// The row index map contains ghost entries for rows which may be
@@ -743,13 +646,73 @@ private:
           "longer be modified or scattered.");
     }
   }
+
+  // Throw if a data block size is not positive.
+  static void check_block_size(int bs0, int bs1)
+  {
+    if (bs0 < 1 or bs1 < 1)
+    {
+      throw std::invalid_argument(
+          std::format("Invalid data block size ({}, {})", bs0, bs1));
+    }
+  }
+
+  // How inserted values combine with existing entries
+  enum class InsertMode : std::uint8_t
+  {
+    set,
+    add
+  };
+
+  // Set or add x in the matrix, dispatching on the matrix and data block
+  // sizes. The data block sizes are checked in Debug builds only.
+  template <InsertMode Mode>
+  void insert(std::span<const std::int32_t> rows, BlockSize auto bs0,
+              std::span<const std::int32_t> cols, BlockSize auto bs1,
+              std::span<const value_type> x)
+  {
+    check_not_finalized();
+#ifndef NDEBUG
+    check_block_size(bs0, bs1);
+#endif
+
+    auto op = [](value_type& y, const value_type& v)
+    {
+      if constexpr (Mode == InsertMode::add)
+        y += v;
+      else
+        y = v;
+    };
+
+    if (_bs[0] == bs0 and _bs[1] == bs1)
+      impl::insert_csr(_data, _cols, _row_ptr, rows, bs0, cols, bs1, x, op);
+    else if (_bs[0] == 1 and _bs[1] == 1)
+    {
+      impl::insert_scalar_csr(_data, _cols, _row_ptr, rows, bs0, cols, bs1, x,
+                              op);
+    }
+    else
+    {
+      impl::insert_mismatched_csr(_data, _cols, _row_ptr, _bs[0], _bs[1], rows,
+                                  bs0, cols, bs1, x, op);
+    }
+  }
+
+  // Insertion callback that sets or adds values
+  template <InsertMode Mode>
+  auto mat_insert_values()
+  {
+    return [this](const common::LocalIndexRange auto& rows, BlockSize auto bs0,
+                  const common::LocalIndexRange auto& cols, BlockSize auto bs1,
+                  std::span<const value_type> x)
+    { this->template insert<Mode>(rows, bs0, cols, bs1, x); };
+  }
 };
 //-----------------------------------------------------------------------------
 
-/** @copydoc MatrixCSR::MatrixCSR */
 template <typename U, typename V, typename W, typename X>
-template <SparsityImplementation SparsityType>
-MatrixCSR<U, V, W, X>::MatrixCSR(const SparsityType& p, BlockMode mode)
+MatrixCSR<U, V, W, X>::MatrixCSR(const SparsityImplementation auto& p,
+                                 BlockMode mode)
     : _index_maps({p.index_map(0), p.index_map(1)}), _block_mode(mode),
       _bs({p.block_size(0), p.block_size(1)}),
       _data(p.graph().first.size() * _bs[0] * _bs[1], 0),
@@ -823,7 +786,11 @@ MatrixCSR<U, V, W, X>::MatrixCSR(const SparsityType& p, BlockMode mode)
                            std::back_inserter(_off_diagonal_offset),
                            std::plus{});
   }
+}
 
+template <typename U, typename V, typename W, typename X>
+void MatrixCSR<U, V, W, X>::setup_scatter_rev()
+{
   // Some short-hand
   std::array local_size
       = {_index_maps[0]->size_local(), _index_maps[1]->size_local()};
@@ -836,7 +803,7 @@ MatrixCSR<U, V, W, X>::MatrixCSR(const SparsityType& p, BlockMode mode)
   std::span dest_ranks = _index_maps[0]->dest();
 
   // Create neighbourhood communicator (owner <- ghost)
-  MPI_Comm comm;
+  MPI_Comm comm = MPI_COMM_NULL;
   MPI_Dist_graph_create_adjacent(_index_maps[0]->comm(), dest_ranks.size(),
                                  dest_ranks.data(), MPI_UNWEIGHTED,
                                  src_ranks.size(), src_ranks.data(),
@@ -957,14 +924,11 @@ MatrixCSR<U, V, W, X>::MatrixCSR(const SparsityType& p, BlockMode mode)
              and it->first == ghost_index_array[i + 1]);
       local_col = it->second;
     }
-    auto cit0 = std::next(_cols.begin(), _row_ptr[local_row]);
-    auto cit1 = std::next(_cols.begin(), _row_ptr[local_row + 1]);
-
     // Find position of column index and insert data
-    auto cit = std::lower_bound(cit0, cit1, local_col);
-    assert(cit != cit1);
-    assert(*cit == local_col);
-    std::size_t d = std::ranges::distance(_cols.begin(), cit);
+    std::size_t row_end = _row_ptr[local_row + 1];
+    std::size_t d
+        = impl::csr_position(_cols, _row_ptr[local_row], row_end, local_col);
+    assert(d != row_end);
     _unpack_pos.push_back(d);
   }
 
@@ -1004,11 +968,15 @@ void MatrixCSR<Scalar, V, W, X>::mult(la::Vector<Scalar>& x,
   x.scatter_fwd_begin();
 
   std::int32_t nrowslocal = num_owned_rows();
-  std::span<const std::int64_t> Arow_ptr(row_ptr().data(), nrowslocal + 1);
-  std::span<const std::int32_t> Acols(cols().data(), Arow_ptr[nrowslocal]);
-  std::span<const std::int64_t> Aoff_diag_offset(off_diag_offset().data(),
-                                                 nrowslocal);
-  std::span<const Scalar> Avalues(values().data(),
+  // impl::data_ptr converts a fancy pointer (e.g. thrust::device_ptr)
+  // to a raw pointer, as required by std::span's constructor.
+  std::span<const std::int64_t> Arow_ptr(impl::data_ptr(row_ptr()),
+                                         nrowslocal + 1);
+  std::span<const std::int32_t> Acols(impl::data_ptr(cols()),
+                                      Arow_ptr[nrowslocal]);
+  std::span<const std::int64_t> Aoff_diag_offset(
+      impl::data_ptr(off_diag_offset()), nrowslocal);
+  std::span<const Scalar> Avalues(impl::data_ptr(values()),
                                   Arow_ptr[nrowslocal] * _bs[0] * _bs[1]);
 
   std::span<const Scalar> _x = x.array();
@@ -1017,54 +985,30 @@ void MatrixCSR<Scalar, V, W, X>::mult(la::Vector<Scalar>& x,
   std::span<const std::int64_t> Arow_begin(Arow_ptr.data(), nrowslocal);
   std::span<const std::int64_t> Arow_end(Arow_ptr.data() + 1, nrowslocal);
 
+  // Apply the blocks in the given range of each row
+  auto spmv = [&Avalues, &Acols, &_x, &_y,
+               bs = _bs](std::span<const std::int64_t> row_begin,
+                         std::span<const std::int64_t> row_end)
+  {
+    common::impl::dispatch_bs(bs[1],
+                              [&Avalues, &Acols, &_x, &_y, &row_begin, &row_end,
+                               bs0 = bs[0]](auto bs1)
+                              {
+                                impl::spmv<Scalar>(Avalues, row_begin, row_end,
+                                                   Acols, _x, _y, bs0, bs1);
+                              });
+  };
+
   // First stage:  spmv - diagonal
   // yi[0] += Ai[0] * xi[0]
-  if (_bs[1] == 1)
-  {
-    impl::spmv<Scalar>(Avalues, Arow_begin, Aoff_diag_offset, Acols, _x, _y,
-                       _bs[0], std::integral_constant<int, 1>{});
-  }
-  else if (_bs[1] == 2)
-  {
-    impl::spmv<Scalar>(Avalues, Arow_begin, Aoff_diag_offset, Acols, _x, _y,
-                       _bs[0], std::integral_constant<int, 2>{});
-  }
-  else if (_bs[1] == 3)
-  {
-    impl::spmv<Scalar>(Avalues, Arow_begin, Aoff_diag_offset, Acols, _x, _y,
-                       _bs[0], std::integral_constant<int, 3>{});
-  }
-  else
-  {
-    impl::spmv<Scalar>(Avalues, Arow_begin, Aoff_diag_offset, Acols, _x, _y,
-                       _bs[0], _bs[1]);
-  }
+  spmv(Arow_begin, Aoff_diag_offset);
 
   // finalize ghost update
   x.scatter_fwd_end();
 
   // Second stage:  spmv - off-diagonal
   // yi[0] += Ai[1] * xi[1]
-  if (_bs[1] == 1)
-  {
-    impl::spmv<Scalar>(Avalues, Aoff_diag_offset, Arow_end, Acols, _x, _y,
-                       _bs[0], std::integral_constant<int, 1>{});
-  }
-  else if (_bs[1] == 2)
-  {
-    impl::spmv<Scalar>(Avalues, Aoff_diag_offset, Arow_end, Acols, _x, _y,
-                       _bs[0], std::integral_constant<int, 2>{});
-  }
-  else if (_bs[1] == 3)
-  {
-    impl::spmv<Scalar>(Avalues, Aoff_diag_offset, Arow_end, Acols, _x, _y,
-                       _bs[0], std::integral_constant<int, 3>{});
-  }
-  else
-  {
-    impl::spmv<Scalar>(Avalues, Aoff_diag_offset, Arow_end, Acols, _x, _y,
-                       _bs[0], _bs[1]);
-  }
+  spmv(Aoff_diag_offset, Arow_end);
 }
 
 /// @brief Out-of-line implementation of MatrixCSR::multT.
@@ -1074,11 +1018,15 @@ void MatrixCSR<Scalar, V, W, X>::multT(la::Vector<Scalar>& x,
                                        la::Vector<Scalar>& y) const
 {
   std::int32_t nrowslocal = num_owned_rows();
-  std::span<const std::int64_t> Arow_ptr(row_ptr().data(), nrowslocal + 1);
-  std::span<const std::int32_t> Acols(cols().data(), Arow_ptr[nrowslocal]);
-  std::span<const std::int64_t> Aoff_diag_offset(off_diag_offset().data(),
-                                                 nrowslocal);
-  std::span<const Scalar> Avalues(values().data(),
+  // impl::data_ptr converts a fancy pointer (e.g. thrust::device_ptr)
+  // to a raw pointer, as required by std::span's constructor.
+  std::span<const std::int64_t> Arow_ptr(impl::data_ptr(row_ptr()),
+                                         nrowslocal + 1);
+  std::span<const std::int32_t> Acols(impl::data_ptr(cols()),
+                                      Arow_ptr[nrowslocal]);
+  std::span<const std::int64_t> Aoff_diag_offset(
+      impl::data_ptr(off_diag_offset()), nrowslocal);
+  std::span<const Scalar> Avalues(impl::data_ptr(values()),
                                   Arow_ptr[nrowslocal] * _bs[0] * _bs[1]);
 
   std::span<const Scalar> _x = x.array();
@@ -1087,53 +1035,29 @@ void MatrixCSR<Scalar, V, W, X>::multT(la::Vector<Scalar>& x,
   std::span<const std::int64_t> Arow_begin(Arow_ptr.data(), nrowslocal);
   std::span<const std::int64_t> Arow_end(Arow_ptr.data() + 1, nrowslocal);
 
+  // Apply the blocks in the given range of each row
+  auto spmvT = [&Avalues, &Acols, &_x, &_y,
+                bs = _bs](std::span<const std::int64_t> row_begin,
+                          std::span<const std::int64_t> row_end)
+  {
+    common::impl::dispatch_bs(bs[1],
+                              [&Avalues, &Acols, &_x, &_y, &row_begin, &row_end,
+                               bs0 = bs[0]](auto bs1)
+                              {
+                                impl::spmvT<Scalar>(Avalues, row_begin, row_end,
+                                                    Acols, _x, _y, bs0, bs1);
+                              });
+  };
+
   // Compute ghost region contribution and scatter back. Zero only the
   // ghost portion of y so the caller's owned values are preserved (multT
   // accumulates).
   std::int32_t ncolslocal = index_map(1)->size_local();
   std::fill(std::next(_y.begin(), ncolslocal * _bs[1]), _y.end(), Scalar(0));
-  if (_bs[1] == 1)
-  {
-    impl::spmvT<Scalar>(Avalues, Aoff_diag_offset, Arow_end, Acols, _x, _y,
-                        _bs[0], std::integral_constant<int, 1>{});
-  }
-  else if (_bs[1] == 2)
-  {
-    impl::spmvT<Scalar>(Avalues, Aoff_diag_offset, Arow_end, Acols, _x, _y,
-                        _bs[0], std::integral_constant<int, 2>{});
-  }
-  else if (_bs[1] == 3)
-  {
-    impl::spmvT<Scalar>(Avalues, Aoff_diag_offset, Arow_end, Acols, _x, _y,
-                        _bs[0], std::integral_constant<int, 3>{});
-  }
-  else
-  {
-    impl::spmvT<Scalar>(Avalues, Aoff_diag_offset, Arow_end, Acols, _x, _y,
-                        _bs[0], _bs[1]);
-  }
+  spmvT(Aoff_diag_offset, Arow_end);
 
   y.scatter_rev(std::plus<Scalar>{});
 
-  if (_bs[1] == 1)
-  {
-    impl::spmvT<Scalar>(Avalues, Arow_begin, Aoff_diag_offset, Acols, _x, _y,
-                        _bs[0], std::integral_constant<int, 1>{});
-  }
-  else if (_bs[1] == 2)
-  {
-    impl::spmvT<Scalar>(Avalues, Arow_begin, Aoff_diag_offset, Acols, _x, _y,
-                        _bs[0], std::integral_constant<int, 2>{});
-  }
-  else if (_bs[1] == 3)
-  {
-    impl::spmvT<Scalar>(Avalues, Arow_begin, Aoff_diag_offset, Acols, _x, _y,
-                        _bs[0], std::integral_constant<int, 3>{});
-  }
-  else
-  {
-    impl::spmvT<Scalar>(Avalues, Arow_begin, Aoff_diag_offset, Acols, _x, _y,
-                        _bs[0], _bs[1]);
-  }
+  spmvT(Arow_begin, Aoff_diag_offset);
 }
 } // namespace dolfinx::la

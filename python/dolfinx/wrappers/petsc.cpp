@@ -12,10 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <dolfinx/common/IndexMap.h>
-#include <dolfinx/common/petsc.h>
-#include <dolfinx/fem/DofMap.h>
 #include <dolfinx/fem/Form.h>
-#include <dolfinx/fem/FunctionSpace.h>
 #include <dolfinx/fem/assembler.h>
 #include <dolfinx/fem/petsc.h>
 #include <dolfinx/la/SparsityPattern.h>
@@ -62,16 +59,6 @@ to_index_map_refs(const std::vector<std::pair<U, int>>& maps)
   std::ranges::transform(maps, std::back_inserter(_maps), [](auto& m)
                          { return std::pair{std::cref(*m.first), m.second}; });
   return _maps;
-}
-
-/// @brief Test if A has row and column block size 1, in which case
-/// blocked and non-blocked insertion of dof indices are equivalent.
-bool unit_block_size(Mat A)
-{
-  PetscInt bs0 = -1, bs1 = -1;
-  dolfinx::common::petsc::check(MatGetBlockSizes(A, &bs0, &bs1),
-                                "MatGetBlockSizes");
-  return bs0 == 1 and bs1 == 1;
 }
 
 /// @brief Convert a petsc4py InsertMode, passed as a Python int, to a
@@ -226,47 +213,21 @@ void petsc_fem_module(nb::module_& m)
                                     nb::c_contig>>& coefficients,
          std::array<nb::ndarray<const std::int8_t, nb::ndim<1>, nb::c_contig>,
                     2>
-             dof_markers,
-         bool unrolled)
+             dof_markers)
       {
         std::span<const std::int8_t> _dof_marker0(dof_markers[0].data(),
                                                   dof_markers[0].size());
         std::span<const std::int8_t> _dof_marker1(dof_markers[1].data(),
                                                   dof_markers[1].size());
-        if (unrolled)
-        {
-          auto set_fn = dolfinx::la::petsc::Matrix::set_block_expand_fn(
-              A, a.function_spaces()[0]->dofmap()->bs(),
-              a.function_spaces()[1]->dofmap()->bs(), ADD_VALUES);
-          dolfinx::fem::assemble_matrix(
-              set_fn, a, std::span(constants.data(), constants.size()),
-              dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
-              _dof_marker1);
-        }
-        else
-        {
-          // Non-blocked insertion is cheaper than the blocked interface,
-          // and equivalent when A has block size 1
-          if (unit_block_size(A))
-          {
-            dolfinx::fem::assemble_matrix(
-                dolfinx::la::petsc::Matrix::set_fn(A, ADD_VALUES), a,
-                std::span(constants.data(), constants.size()),
-                dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
-                _dof_marker1);
-          }
-          else
-          {
-            dolfinx::fem::assemble_matrix(
-                dolfinx::la::petsc::Matrix::set_block_fn(A, ADD_VALUES), a,
-                std::span(constants.data(), constants.size()),
-                dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
-                _dof_marker1);
-          }
-        }
+
+        dolfinx::fem::assemble_matrix(
+            dolfinx::la::petsc::Matrix::set_fn(A, ADD_VALUES), a,
+            std::span(constants.data(), constants.size()),
+            dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
+            _dof_marker1);
       },
       nb::arg("A"), nb::arg("a"), nb::arg("constants"), nb::arg("coeffs"),
-      nb::arg("dof_markers"), nb::arg("unrolled"),
+      nb::arg("dof_markers"),
       "Assemble bilinear form into an existing PETSc matrix");
 }
 
