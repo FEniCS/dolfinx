@@ -28,7 +28,7 @@ from ufl import SpatialCoordinate, TestFunction, TrialFunction, div, dx, grad, i
     [
         np.float32,
         np.float64,
-        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+        np.complex128,
     ],
 )
 @pytest.mark.skipif(not dolfinx.has_superlu_dist, reason="No SuperLU_DIST")
