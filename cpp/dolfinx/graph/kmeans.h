@@ -34,8 +34,8 @@ namespace dolfinx::graph
 ///
 /// @note Collective.
 ///
-/// @note There is no graph, so this cannot ghost: it always assigns
-/// exactly one destination per point.
+/// @note There is no graph, so this assigns exactly one destination per
+/// point. mesh::create_mesh adds ghost cells, if requested.
 ///
 /// @param[in] comm MPI communicator that the points are distributed
 /// across.

@@ -46,10 +46,11 @@ using partition_fn = std::function<graph::AdjacencyList<std::int32_t>(
 /// in space alone, with no access to the graph edges.
 ///
 /// With no graph, ghost destinations cannot be computed, so this
-/// signature has no `ghosting` parameter -- a partitioner of this type
-/// is never asked to ghost. See ::hybrid_partition_fn for a
-/// partitioning function that has access to both node positions and
-/// graph edges, and so can ghost.
+/// signature has no `ghosting` parameter. If ghost cells are requested,
+/// mesh::create_mesh finds them from the mesh dual graph and the
+/// destinations that this function returns. See ::hybrid_partition_fn
+/// for a partitioning function that uses both node positions and graph
+/// edges.
 ///
 /// @note Coordinates are always `double`, regardless of the mesh's
 /// scalar type: partition quality is insensitive to position precision,
@@ -66,7 +67,7 @@ using partition_fn = std::function<graph::AdjacencyList<std::int32_t>(
 /// `std::nullopt`, nodes are treated as having equal weight. Not every
 /// ::geom_partition_fn can honour node weights; one that cannot throws
 /// if given anything other than `std::nullopt`.
-/// @return Destination rank(s) for each input node.
+/// @return Destination rank for each input node.
 using geom_partition_fn = std::function<std::vector<int>(
     MPI_Comm, int, std::span<const double>, int,
     std::optional<std::span<const std::int32_t>>)>;

@@ -251,3 +251,37 @@ def test_distribute(num_threads) -> None:
     ref = graph.distribute(comm, data, destinations, 1)
     for a, b in zip((recv, src, global_index, ghost_owner), ref, strict=True):
         np.testing.assert_array_equal(a, b)
+
+
+@pytest.mark.parametrize(
+    "name", ["partition_morton", "partition_hilbert", "partition_kmeans", None]
+)
+@pytest.mark.parametrize(
+    "cell_type",
+    [mesh.CellType.triangle, mesh.CellType.quadrilateral],
+)
+def test_geometric_partitioner_ghosts(name, cell_type) -> None:
+    """Mesh creation adds ghost cells for a geometric partitioner."""
+    comm = MPI.COMM_WORLD
+
+    def callback(comm, nparts, x, node_weights):
+        return graph.partition_morton(comm, nparts, x, node_weights)
+
+    if name is None:
+        part = mesh.create_geometric_cell_partitioner(callback)
+    else:
+        part = getattr(graph, name)
+    n = 16
+    msh = mesh.create_unit_square(
+        comm, n, n, cell_type, partitioner=part, ghost_mode=mesh.GhostMode.shared_facet
+    )
+    cell_map = msh.topology.index_map(2)
+    assert cell_map.size_global == n * n * (2 if cell_type == mesh.CellType.triangle else 1)
+    if comm.size > 1:
+        assert comm.allreduce(cell_map.num_ghosts, MPI.SUM) > 0
+
+    # The owner of an interior facet has both of its cells
+    msh.topology.create_connectivity(1, 2)
+    num_facets = msh.topology.index_map(1).size_local
+    num_cells = np.diff(msh.topology.connectivity(1, 2).offsets)[:num_facets]
+    assert comm.allreduce(np.count_nonzero(num_cells == 1), MPI.SUM) == 4 * n
