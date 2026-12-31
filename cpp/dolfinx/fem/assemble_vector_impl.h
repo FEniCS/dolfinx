@@ -393,6 +393,61 @@ void assemble_interior_facets_vector(
   }
 }
 
+/// @brief Find the entities of an integral that have a constrained trial
+/// function (column) dof, i.e. those that can contribute to lifting.
+///
+/// @param[in] type Integral type.
+/// @param[in] entities1 Integration entities in the trial function mesh
+/// (see Form::domain_arg).
+/// @param[in] dofmap1 Trial function dofmap.
+/// @param[in] bs1 Block size of `dofmap1`.
+/// @param[in] bc1 Markers for constrained trial function dofs
+/// (unrolled).
+/// @return Positions in the list of entities, in ascending order.
+inline std::vector<std::int32_t>
+constrained_entities(IntegralType type, std::span<const std::int32_t> entities1,
+                     mdspan2_t dofmap1, int bs1,
+                     std::span<const std::int8_t> bc1)
+{
+  // A cell is stored as its index, and any other entity as a (cell,
+  // local index) pair for each attached cell
+  const bool two_sided = type == IntegralType::interior_facet;
+  const std::size_t width = type == IntegralType::cell ? 1 : two_sided ? 4 : 2;
+  const std::int32_t num_entities = entities1.size() / width;
+
+  std::vector<std::int32_t> active;
+  common::impl::dispatch_bs(
+      bs1,
+      [&active, &entities1, &dofmap1, &bc1, num_entities, two_sided,
+       width](auto bs)
+      {
+        const std::size_t num_dofs = dofmap1.extent(1);
+        auto has_bc = [&dofmap1, &bc1, num_dofs, bs](std::int32_t cell)
+        {
+          const std::int32_t* dofs = dofmap1.data_handle() + cell * num_dofs;
+          for (std::size_t i = 0; i < num_dofs; ++i)
+            for (int k = 0; k < bs; ++k)
+              if (bc1[bs * dofs[i] + k])
+                return true;
+          return false;
+        };
+
+        for (std::int32_t i = 0; i < num_entities; ++i)
+        {
+          // A negative index marks a cell that is not in the trial
+          // function mesh
+          const std::int32_t* cells = entities1.data() + i * width;
+          if ((cells[0] >= 0 and has_bc(cells[0]))
+              or (two_sided and cells[2] >= 0 and has_bc(cells[2])))
+          {
+            active.push_back(i);
+          }
+        }
+      });
+
+  return active;
+}
+
 /// Modify RHS vector to account for boundary condition such that:
 ///
 /// b <- b - alpha * A.(x_bc - x0)
@@ -443,16 +498,25 @@ void lift_bc(V&& b, const Form<T, U>& a, std::span<const T> constants,
     }
   };
 
-  // Use dolfinx::fem::impl::assemble_matrix assembler to work on the
-  // vector b. With LiftingMode=true, the kernel is only called on cells
-  // that have BC-constrained DOFs in the column space.
+  // Only entities with a constrained trial function dof contribute
+  auto select = [&a, &bc_markers1](IntegralType type, int i, int cell_type_idx,
+                                   std::int32_t)
+  {
+    const DofMap& dofmap1
+        = *a.function_spaces().at(1)->dofmaps().at(cell_type_idx);
+    return constrained_entities(type, a.domain_arg(type, 1, i, cell_type_idx),
+                                dofmap1.map(), dofmap1.bs(), bc_markers1);
+  };
+
+  // Use the matrix assembler to work on the vector b. No markers are
+  // passed because the constrained columns must not be zeroed.
   std::shared_ptr<const mesh::Mesh<U>> mesh = a.mesh();
   assert(mesh);
   std::span x = mesh->geometry().x();
   md::mdspan<const U, md::extents<std::size_t, md::dynamic_extent, 3>> _x(
       x.data(), x.size() / 3, 3);
-  impl::assemble_matrix<true>(lifting_fn, a, _x, constants, coefficients, {},
-                              bc_markers1);
+  impl::assemble_matrix(lifting_fn, a, _x, constants, coefficients, {}, {},
+                        select);
 }
 
 /// @brief Assemble linear form into a vector.

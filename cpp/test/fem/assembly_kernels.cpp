@@ -13,10 +13,12 @@
 // block sizes other than one, an integration domain whose cell list
 // differs from the argument's, and an active dof transformation.
 
+#include <algorithm>
 #include <array>
 #include <basix/mdspan.h>
 #include <catch2/catch_test_macros.hpp>
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/types.h>
 // fem/assembler.h, not the assemble_*_impl.h headers directly: those are
@@ -283,10 +285,11 @@ TEST_CASE("Assemble cells into a matrix (block sizes and bcs)",
   std::array<T, ndim * ndim> Ab;
   std::array<T, 3 * num_dofs_cell> cdofs_b;
 
+  auto all = std::views::iota(std::int32_t(0), std::int32_t(cells.size()));
   std::map<std::pair<std::int32_t, std::int32_t>, T> full;
-  fem::impl::assemble_cells_matrix<false>(
-      collect(full), geometry_pack(), c, arg(), arg(), {}, {}, kernel, {}, {},
-      std::span<T>(Ab), std::span<T>(cdofs_b));
+  fem::impl::assemble_cells_matrix(collect(full), geometry_pack(), c, all,
+                                   arg(), arg(), {}, {}, kernel, {}, {},
+                                   std::span<T>(Ab), std::span<T>(cdofs_b));
 
   // Every (test, trial) dof pair sharing a cell is touched, and no
   // entry is zero.
@@ -299,9 +302,9 @@ TEST_CASE("Assemble cells into a matrix (block sizes and bcs)",
   std::vector<std::int8_t> bc0(bs * num_dofs, 0);
   bc0[0] = 1;
   std::map<std::pair<std::int32_t, std::int32_t>, T> zeroed;
-  fem::impl::assemble_cells_matrix<false>(
-      collect(zeroed), geometry_pack(), c, arg(), arg(), bc0, {}, kernel, {},
-      {}, std::span<T>(Ab), std::span<T>(cdofs_b));
+  fem::impl::assemble_cells_matrix(collect(zeroed), geometry_pack(), c, all,
+                                   arg(), arg(), bc0, {}, kernel, {}, {},
+                                   std::span<T>(Ab), std::span<T>(cdofs_b));
 
   for (const auto& [rc, v] : zeroed)
   {
@@ -558,119 +561,213 @@ TEST_CASE("Assemble interior facets into a scalar", "[assembly_kernels]")
   CHECK(value == x_coords[3 * node0] + x_coords[3 * node1]);
 }
 
-TEST_CASE("Assemble cells into a matrix (lifting mode)", "[assembly_kernels]")
+namespace
 {
-  constexpr std::array<std::int32_t, 2> cells = {0, 1};
-  std::span<const std::int32_t> c(cells);
+/// Row dofs, column dofs and first value passed to each insertion.
+struct Insertions
+{
+  std::vector<std::vector<std::int32_t>> rows;
+  std::vector<std::vector<std::int32_t>> cols;
+  std::vector<T> values;
+
+  bool operator==(const Insertions&) const = default;
+
+  /// Insertion callback that records what it is passed.
+  auto callback()
+  {
+    return [this](std::span<const std::int32_t> r, int,
+                  std::span<const std::int32_t> c, int, std::span<const T> A)
+    {
+      rows.emplace_back(r.begin(), r.end());
+      cols.emplace_back(c.begin(), c.end());
+      values.push_back(A.front());
+    };
+  }
+};
+
+/// Dofs of a cell.
+std::vector<std::int32_t> cell_dofs(std::int32_t cell)
+{
+  auto it = dofs.begin() + num_dofs_cell * cell;
+  return std::vector<std::int32_t>(it, it + num_dofs_cell);
+}
+} // namespace
+
+TEST_CASE("Assemble selected cells into a matrix", "[assembly_kernels]")
+{
+  // The three meshes number the cells differently, and coefficients are
+  // ordered by position in the lists
+  constexpr std::array<std::int32_t, 3> cells = {0, 1, 0};
+  constexpr std::array<std::int32_t, 3> cells0 = {1, 0, 0};
+  constexpr std::array<std::int32_t, 3> cells1 = {0, 0, 1};
+  constexpr std::array<T, 6> coeffs = {10, 11, 20, 21, 30, 31};
   auto unset = unset_transform();
 
-  constexpr int bs = 1;
-  constexpr std::size_t ndim = bs * num_dofs_cell;
-
+  // Folds the second coefficient and the first node's x-coordinate (0
+  // on cell 0 and 1 on cell 1) into the first entry
   auto kernel
-      = [](T* Ae, const T*, const T*, const T*, const int*, const std::uint8_t*,
-           void*) { std::fill_n(Ae, ndim * ndim, T(1)); };
+      = [](T* Ae, const T* w, const T*, const T* cdofs, const int*,
+           const std::uint8_t*, void*) { Ae[0] = w[1] + 100 * cdofs[0]; };
 
-  auto arg = [&c, &unset]()
+  auto arg = [&unset](std::span<const std::int32_t> e)
   {
     return fem::FormArgument{fem::DofMapPack{dofmap3_t(dofs.data(), num_cells),
-                                             std::integral_constant<int, bs>{},
-                                             c},
+                                             std::integral_constant<int, 1>{},
+                                             e},
                              unset,
                              {}};
   };
 
-  std::array<T, ndim * ndim> Ab;
-  std::array<T, 3 * num_dofs_cell> cdofs_b;
-
-  auto run = [&](std::span<const std::int8_t> bc1)
+  auto run = [&](const fem::IndexList auto& active)
   {
-    std::vector<std::int32_t> rows;
-    auto collect
-        = [&rows](std::span<const std::int32_t> r, int,
-                  std::span<const std::int32_t>, int, std::span<const T>)
-    { rows.insert(rows.end(), r.begin(), r.end()); };
-    fem::impl::assemble_cells_matrix<true>(
-        collect, geometry_pack(), c, arg(), arg(), {}, bc1, kernel, {}, {},
+    std::array<T, num_dofs_cell * num_dofs_cell> Ab;
+    std::array<T, 3 * num_dofs_cell> cdofs_b;
+    Insertions out;
+    fem::impl::assemble_cells_matrix(
+        out.callback(), geometry_pack(), std::span(cells), active, arg(cells0),
+        arg(cells1), {}, {}, kernel, {},
+        md::mdspan<const T, md::dextents<std::size_t, 2>>(coeffs.data(), 3, 2),
         std::span<T>(Ab), std::span<T>(cdofs_b));
-    return rows;
+    return out;
   };
 
-  // Lifting mode indexes the column markers for every dof, so they
-  // must cover the column space; an empty span is not valid input.
-  // With nothing marked, no cell can contribute and all are skipped
-  // before the kernel runs.
-  std::vector<std::int8_t> bc_none(num_dofs, 0);
-  CHECK(run(bc_none).empty());
-
-  // Dof 0 belongs to cell 0 only, so only that cell is visited.
-  std::vector<std::int8_t> bc_dof0(num_dofs, 0);
-  bc_dof0[0] = 1;
-  CHECK(run(bc_dof0).size() == num_dofs_cell);
-
-  // Dof 2 belongs to both cells.
-  std::vector<std::int8_t> bc_dof2(num_dofs, 0);
-  bc_dof2[2] = 1;
-  CHECK(run(bc_dof2).size() == 2 * num_dofs_cell);
+  const Insertions all{{cell_dofs(1), cell_dofs(0), cell_dofs(0)},
+                       {cell_dofs(0), cell_dofs(0), cell_dofs(1)},
+                       {11, 121, 31}};
+  CHECK(run(std::views::iota(std::int32_t(0), std::int32_t(3))) == all);
+  CHECK(run(std::vector<std::int32_t>{0, 1, 2}) == all);
+  CHECK(run(std::vector<std::int32_t>{1, 2})
+        == Insertions{{cell_dofs(0), cell_dofs(0)},
+                      {cell_dofs(0), cell_dofs(1)},
+                      {121, 31}});
+  CHECK(run(std::vector<std::int32_t>{}) == Insertions{});
 }
 
-TEST_CASE("Assemble interior facets into a matrix (lifting mode)",
-          "[assembly_kernels]")
+TEST_CASE("Assemble selected entities into a matrix", "[assembly_kernels]")
 {
-  constexpr int bs = 1;
-  constexpr std::size_t nfacets = 2;
+  entities_t entities(entity_pairs.data(), num_cells, 2);
+  entities_t entities0(entity_pairs0.data(), num_cells, 2);
+  constexpr std::array<T, 2> coeffs = {10, 20};
+  auto unset = unset_transform();
 
-  // Two synthetic interior facets, both between cells 0 and 1.
-  constexpr std::array<std::int32_t, 8> facet_pairs = {0, 0, 1, 0, 0, 1, 1, 1};
+  auto kernel = [](T* Ae, const T* w, const T*, const T*, const int* entity,
+                   const std::uint8_t* perm, void*)
+  { Ae[0] = w[0] + 100 * (*entity) + 1000 * static_cast<T>(*perm); };
 
-  // In the trial function domain the first side of the second facet
-  // does not exist. Its half of the joint dofmap buffer is then left
-  // holding the first facet's dofs.
-  constexpr std::array<std::int32_t, 8> trial_pairs = {0, 0, 1, 0, -1, 1, 1, 1};
-
-  facets_t facets(facet_pairs.data(), nfacets, 2, 2);
-  facets_t trial_facets(trial_pairs.data(), nfacets, 2, 2);
-
-  int calls = 0;
-  auto kernel = [&calls](T* Ae, const T*, const T*, const T*, const int*,
-                         const std::uint8_t*, void*)
+  auto arg = [&unset](entities_t e)
   {
-    ++calls;
-    std::fill_n(Ae, 2 * num_dofs_cell * 2 * num_dofs_cell, T(1));
+    return fem::FormArgument{fem::DofMapPack{dofmap3_t(dofs.data(), num_cells),
+                                             std::integral_constant<int, 1>{},
+                                             e},
+                             unset,
+                             {}};
   };
 
+  std::array<T, num_dofs_cell * num_dofs_cell> Ab;
+  std::array<T, 3 * num_dofs_cell> cdofs_b;
+  Insertions out;
+  fem::impl::assemble_entities_matrix(
+      out.callback(), geometry_pack(), entities, std::vector<std::int32_t>{1},
+      arg(entities0), arg(entities), {}, {}, kernel, {},
+      md::mdspan<const T, md::dextents<std::size_t, 2>>(coeffs.data(), 2, 1),
+      perms_t(entity_perms.data(), num_cells, 3), std::span<T>(Ab),
+      std::span<T>(cdofs_b));
+
+  // Entity 1 is local entity 1 of cell 1, with permutation 4, and is
+  // attached to cell 0 in the test function mesh
+  CHECK(out == Insertions{{cell_dofs(0)}, {cell_dofs(1)}, {20 + 100 + 4000}});
+}
+
+TEST_CASE("Assemble selected interior facets into a matrix",
+          "[assembly_kernels]")
+{
+  // Two synthetic interior facets between cells 0 and 1. In the trial
+  // function mesh the second facet has no first cell.
+  constexpr std::array<std::int32_t, 8> facet_pairs = {0, 0, 1, 0, 0, 1, 1, 1};
+  constexpr std::array<std::int32_t, 8> trial_pairs = {0, 0, 1, 0, -1, 1, 1, 1};
+  constexpr std::array<T, 4> coeffs = {1, 2, 3, 4};
+  facets_t facets(facet_pairs.data(), 2, 2, 2);
+  facets_t trial_facets(trial_pairs.data(), 2, 2, 2);
   auto unset = unset_transform();
-  auto dmap = dofmap3_t(dofs.data(), num_cells);
-  fem::FormArgument row{
-      fem::DofMapPack{dmap, std::integral_constant<int, bs>{}, facets},
-      unset,
-      {}};
-  fem::FormArgument col{
-      fem::DofMapPack{dmap, std::integral_constant<int, bs>{}, trial_facets},
-      unset,
-      {}};
 
-  // Dof 0 appears in cell 0's dofmap but not cell 1's, so on the second
-  // facet the only live trial side carries no marked column.
-  std::vector<std::int8_t> bc1(num_dofs, 0);
-  bc1[0] = 1;
+  auto kernel = [](T* Ae, const T* w, const T*, const T*, const int* facet,
+                   const std::uint8_t*, void*)
+  {
+    std::fill_n(Ae, 4 * num_dofs_cell * num_dofs_cell,
+                w[0] + 10 * w[1] + 100 * facet[1]);
+  };
 
-  std::array<T, (2 * num_dofs_cell) * (2 * num_dofs_cell)> Ab;
+  auto arg = [&unset](facets_t e)
+  {
+    return fem::FormArgument{fem::DofMapPack{dofmap3_t(dofs.data(), num_cells),
+                                             std::integral_constant<int, 1>{},
+                                             e},
+                             unset,
+                             {}};
+  };
+
+  std::array<T, 4 * num_dofs_cell * num_dofs_cell> Ab;
   std::array<T, 2 * 3 * num_dofs_cell> cdofs_b;
   std::array<std::int32_t, 4 * num_dofs_cell> dofs_b;
   std::array<T, num_dofs_cell * num_dofs_cell> Ae_block_b;
-
-  auto nothing = [](std::span<const std::int32_t>, int,
-                    std::span<const std::int32_t>, int, std::span<const T>) {};
-  fem::impl::assemble_interior_facets_matrix<true>(
-      nothing, geometry_pack(), facets, row, col, {}, bc1, kernel, {},
-      fcoeffs_t(nullptr, nfacets, 2, 0), perms_t(), std::span<T>(Ab),
+  Insertions out;
+  fem::impl::assemble_interior_facets_matrix(
+      out.callback(), geometry_pack(), facets, std::vector<std::int32_t>{1},
+      arg(facets), arg(trial_facets), {}, {}, kernel, {},
+      fcoeffs_t(coeffs.data(), 2, 2, 1), perms_t(), std::span<T>(Ab),
       std::span<T>(cdofs_b), std::span<std::int32_t>(dofs_b),
       std::span<T>(Ae_block_b));
 
-  // Only the first facet can contribute a lifting term. Testing the
-  // joint dofmap instead of the two per-cell ones would see the first
-  // facet's dofs left in the absent side's half and run the kernel
-  // twice.
-  CHECK(calls == 1);
+  // Only the blocks for the trial cell that exists are inserted
+  CHECK(out
+        == Insertions{{cell_dofs(0), cell_dofs(1)},
+                      {cell_dofs(1), cell_dofs(1)},
+                      {143, 143}});
+}
+
+TEST_CASE("Find entities with a constrained column", "[assembly_kernels]")
+{
+  using positions_t = std::vector<std::int32_t>;
+  fem::impl::mdspan2_t dofmap(dofs.data(), num_cells, num_dofs_cell);
+
+  // Dof 0 is on cell 0 only, dof 3 on cell 1 only and dof 2 on both. Only
+  // the last component is marked. Block size 4 takes the run-time path.
+  for (int bs : {1, 2, 4})
+  {
+    auto find = [&dofmap, bs](fem::IntegralType type,
+                              std::span<const std::int32_t> entities1, int dof)
+    {
+      std::vector<std::int8_t> bc1(bs * num_dofs, 0);
+      if (dof >= 0)
+        bc1[bs * dof + bs - 1] = 1;
+      return fem::impl::constrained_entities(type, entities1, dofmap, bs, bc1);
+    };
+
+    // A negative cell is not in the trial function mesh
+    constexpr std::array<std::int32_t, 4> cells = {1, 0, -1, 1};
+    CHECK(find(fem::IntegralType::cell, cells, 0) == positions_t{1});
+    CHECK(find(fem::IntegralType::cell, cells, 3) == positions_t{0, 3});
+    CHECK(find(fem::IntegralType::cell, cells, 2) == positions_t{0, 1, 3});
+    CHECK(find(fem::IntegralType::cell, cells, -1).empty());
+    CHECK(find(fem::IntegralType::cell, {}, 0).empty());
+
+    // (cell, local index) pairs. The local index is not a cell.
+    constexpr std::array<std::int32_t, 6> entities = {1, 0, 0, 1, -1, 0};
+    for (auto type : {fem::IntegralType::exterior_facet,
+                      fem::IntegralType::vertex, fem::IntegralType::ridge})
+    {
+      CHECK(find(type, entities, 0) == positions_t{1});
+      CHECK(find(type, entities, 3) == positions_t{0});
+    }
+
+    // The second facet has no first cell and the third no second cell
+    constexpr std::array<std::int32_t, 12> facets
+        = {0, 0, 1, 0, -1, 1, 1, 1, 0, 2, -1, 2};
+    CHECK(find(fem::IntegralType::interior_facet, facets, 0)
+          == positions_t{0, 2});
+    CHECK(find(fem::IntegralType::interior_facet, facets, 3)
+          == positions_t{0, 1});
+    CHECK(find(fem::IntegralType::interior_facet, facets, 2)
+          == positions_t{0, 1, 2});
+  }
 }
