@@ -9,6 +9,7 @@
 #include "partition.h"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <boost/multiprecision/cpp_int.hpp>
 #include <cassert>
 #include <cstdint>
@@ -16,6 +17,7 @@
 #include <dolfinx/common/Timer.h>
 #include <dolfinx/common/sort.h>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -32,25 +34,44 @@ namespace
 /// a 63-bit key.
 constexpr int nbits = 21;
 
-/// @brief Interleave the low `nbits` bits of up to three coordinates into
-/// a Morton ('Z-order') curve key.
-std::uint64_t morton_key(std::array<std::uint32_t, 3> c, int /*gdim*/)
+/// @brief Spread the low `nbits` bits of `v` out so that they occupy
+/// every `gdim`-th bit position.
+template <int gdim>
+constexpr std::uint64_t spread_bits(std::uint64_t v)
 {
-  // Spread the low bits of `v` out so that they occupy every third bit
-  // position
-  auto spread = [](std::uint64_t v) -> std::uint64_t
+  static_assert(gdim >= 1 and gdim <= 3);
+  if constexpr (gdim == 2)
   {
-    v &= 0x1fffff;
+    v = (v | v << 16) & 0x0000ffff0000ffff;
+    v = (v | v << 8) & 0x00ff00ff00ff00ff;
+    v = (v | v << 4) & 0x0f0f0f0f0f0f0f0f;
+    v = (v | v << 2) & 0x3333333333333333;
+    v = (v | v << 1) & 0x5555555555555555;
+  }
+  else if constexpr (gdim == 3)
+  {
     v = (v | v << 32) & 0x1f00000000ffff;
     v = (v | v << 16) & 0x1f0000ff0000ff;
     v = (v | v << 8) & 0x100f00f00f00f00f;
     v = (v | v << 4) & 0x10c30c30c30c30c3;
     v = (v | v << 2) & 0x1249249249249249;
-    return v;
-  };
-
-  return spread(c[0]) | (spread(c[1]) << 1) | (spread(c[2]) << 2);
+  }
+  return v;
 }
+
+/// @brief Morton ('Z-order') curve key: the interleaved bits of the
+/// quantised coordinates, using `gdim * nbits` bits.
+struct MortonKey
+{
+  template <int gdim>
+  static std::uint64_t compute(const std::array<std::uint32_t, gdim>& c)
+  {
+    std::uint64_t key = 0;
+    for (int i = 0; i < gdim; ++i)
+      key |= spread_bits<gdim>(c[i]) << i;
+    return key;
+  }
+};
 
 /// Rank count below which post-office routing uses PCX. PCX uses O(P) memory;
 /// NBX is used above this limit to bound memory use.
@@ -250,62 +271,160 @@ std::size_t sample_size(MPI_Comm comm, std::size_t num_points, int nparts)
                 : 0);
 }
 
-/// @brief Distance along a Hilbert curve of a point with quantised
-/// coordinates.
+/// @brief Lookup table that converts coordinates to a position along a
+/// Hilbert curve, `levels` bits of each coordinate at a time.
 ///
-/// Uses Skilling's algorithm to transform the coordinates in place into
-/// the 'transpose' of the Hilbert index (J. Skilling, Programming the
-/// Hilbert curve, AIP Conf. Proc. 707, 2004), then interleaves the
-/// transpose to give the index itself.
-///
-/// @param[in] c Quantised coordinates, each using the low `nbits` bits.
-/// @param[in] gdim Number of coordinate components. The curve is
-/// constructed in `gdim` dimensions, so that (unlike a Morton key) the
-/// unused components cannot break the ordering.
-/// @return Distance along the curve, using `gdim * nbits` bits.
-std::uint64_t hilbert_key(std::array<std::uint32_t, 3> c, int gdim)
+/// The curve is that of Skilling's algorithm (J. Skilling, Programming
+/// the Hilbert curve, AIP Conf. Proc. 707, 2004). Working from the most
+/// significant bit, the algorithm uses one bit of each coordinate to
+/// find the next `gdim` bits of the key, and to choose how to transform
+/// the lower bits: by inverting coordinates and exchanging them with
+/// the first coordinate. The transformations compose to one of a small
+/// number of 'states', so the algorithm is a finite state machine that
+/// can be tabulated.
+template <int gdim>
+class HilbertTable
 {
-  // Transform the coordinates to the Hilbert index transpose
-  const std::uint32_t m = std::uint32_t(1) << (nbits - 1);
-  for (std::uint32_t q = m; q > 1; q >>= 1)
+public:
+  /// Number of bits of each coordinate consumed by one lookup
+  static constexpr int levels = 3;
+  static_assert(nbits % levels == 0);
+
+  /// Number of key bits produced by one lookup
+  static constexpr int width = gdim * levels;
+
+  /// Mask for the key bits of a table entry. The bits above are the next
+  /// state, positioned for use as a table offset.
+  static constexpr std::uint32_t mask = (std::uint32_t(1) << width) - 1;
+
+  HilbertTable()
   {
-    const std::uint32_t p = q - 1;
-    for (int i = 0; i < gdim; ++i)
+    // Find all states reachable from the initial one, with the key bits
+    // and the next state for each value of one bit per coordinate
+    constexpr int n = 1 << gdim;
+    std::vector<State> states(1);
+    std::vector<std::array<std::array<std::uint32_t, 2>, n>> steps;
+    for (std::size_t s = 0; s < states.size(); ++s)
     {
-      if (c[i] & q)
-        c[0] ^= p; // Invert
-      else
+      auto& step = steps.emplace_back();
+      for (int bits = 0; bits < n; ++bits)
       {
-        // Exchange
-        const std::uint32_t t = (c[0] ^ c[i]) & p;
-        c[0] ^= t;
-        c[i] ^= t;
+        auto [key, next] = advance(states[s], bits);
+        auto it = std::ranges::find(states, next);
+        step[bits] = {
+            key, static_cast<std::uint32_t>(std::distance(states.begin(), it))};
+        if (it == states.end())
+          states.push_back(next);
+      }
+    }
+
+    // At most 48 states (gdim = 3), so entries fit in 16 bits
+    assert((states.size() << width) <= (std::size_t(1) << 16));
+
+    // Compose `levels` steps into one lookup
+    _table.resize(states.size() << width);
+    for (std::size_t s = 0; s < states.size(); ++s)
+    {
+      for (std::uint32_t bits = 0; bits <= mask; ++bits)
+      {
+        std::uint32_t state = s;
+        std::uint32_t key = 0;
+        for (int l = levels - 1; l >= 0; --l)
+        {
+          auto [k, next] = steps[state][(bits >> (l * gdim)) & (n - 1)];
+          key = (key << gdim) | k;
+          state = next;
+        }
+        _table[(s << width) | bits]
+            = static_cast<std::uint16_t>((state << width) | key);
       }
     }
   }
 
-  // Gray encode
-  for (int i = 1; i < gdim; ++i)
-    c[i] ^= c[i - 1];
-  std::uint32_t t = 0;
-  for (std::uint32_t q = m; q > 1; q >>= 1)
+  /// @brief Table entry for a state and coordinate bits.
+  /// @param[in] entry Previous entry (0 for the first lookup).
+  /// @param[in] bits Interleaved coordinate bits, the first coordinate
+  /// being the most significant.
+  std::uint32_t operator()(std::uint32_t entry, std::uint32_t bits) const
   {
-    if (c[gdim - 1] & q)
-      t ^= q - 1;
+    return _table[(entry & ~mask) | bits];
   }
-  for (int i = 0; i < gdim; ++i)
-    c[i] ^= t;
 
-  // Interleave the transpose, most significant bit of c[0] first
-  std::uint64_t key = 0;
-  for (int j = nbits - 1; j >= 0; --j)
+private:
+  // Transformation of the not-yet-visited bits of the coordinates:
+  // component i is coordinate perm[i], inverted if flip[i]. `parity`
+  // is the inversion applied to all bits by the final Gray code step.
+  struct State
   {
+    std::array<int, 3> perm = {0, 1, 2};
+    std::array<int, 3> flip = {0, 0, 0};
+    int parity = 0;
+    bool operator==(const State&) const = default;
+  };
+
+  // Key bits and next state for one bit of each coordinate
+  static std::pair<std::uint32_t, State> advance(State s, int bits)
+  {
+    std::array<int, gdim> c;
     for (int i = 0; i < gdim; ++i)
-      key = (key << 1) | ((c[i] >> j) & 1);
+      c[i] = ((bits >> (gdim - 1 - s.perm[i])) & 1) ^ s.flip[i];
+
+    // Invert or exchange the lower bits
+    for (int i = 0; i < gdim; ++i)
+    {
+      if (c[i])
+        s.flip[0] ^= 1;
+      else
+      {
+        std::swap(s.perm[0], s.perm[i]);
+        std::swap(s.flip[0], s.flip[i]);
+      }
+    }
+
+    // Gray encode
+    std::uint32_t key = 0;
+    int gray = 0;
+    for (int i = 0; i < gdim; ++i)
+    {
+      gray ^= c[i];
+      key = (key << 1) | (gray ^ s.parity);
+    }
+    s.parity ^= gray;
+
+    return {key, s};
   }
 
-  return key;
-}
+  std::vector<std::uint16_t> _table;
+};
+
+/// @brief Distance along a Hilbert curve of a point with quantised
+/// coordinates, using `gdim * nbits` bits.
+///
+/// The curve is constructed in `gdim` dimensions.
+struct HilbertKey
+{
+  template <int gdim>
+  static std::uint64_t compute(const std::array<std::uint32_t, gdim>& c)
+  {
+    static const HilbertTable<gdim> table;
+    constexpr int width = HilbertTable<gdim>::width;
+    constexpr std::uint32_t mask = HilbertTable<gdim>::mask;
+
+    std::uint64_t bits = 0;
+    for (int i = 0; i < gdim; ++i)
+      bits |= spread_bits<gdim>(c[i]) << (gdim - 1 - i);
+
+    std::uint64_t key = 0;
+    std::uint32_t entry = 0;
+    for (int shift = gdim * nbits - width; shift >= 0; shift -= width)
+    {
+      entry = table(entry, (bits >> shift) & mask);
+      key = (key << width) | (entry & mask);
+    }
+    return key;
+  }
+};
+
 /// @brief Validate point coordinates and return the number of points.
 ///
 /// @param[in] x Point coordinates, row-major with `gdim` columns.
@@ -349,19 +468,18 @@ std::array<double, 6> compute_point_extent(std::span<const double> x, int gdim,
 
 /// @brief Quantise points and compute their space-filling-curve keys.
 ///
+/// @tparam Key Curve key (::MortonKey or ::HilbertKey).
 /// @param[in] x Point coordinates, row-major with `gdim` columns.
-/// @param[in] gdim Number of coordinate components per point.
 /// @param[in] num_points Number of points in `x`.
 /// @param[in] extent Point bounds as returned by compute_point_extent.
-/// @param[in] key Function that computes a key from quantised coordinates.
-/// @return A key for each point.
-template <typename K>
-std::vector<std::uint64_t>
-compute_sfc_keys(std::span<const double> x, int gdim, std::size_t num_points,
-                 const std::array<double, 6>& extent, K key)
+/// @return A key for each point, each less than `2^(gdim * nbits)`.
+template <typename Key, int gdim>
+std::vector<std::uint64_t> compute_sfc_keys(std::span<const double> x,
+                                            std::size_t num_points,
+                                            const std::array<double, 6>& extent)
 {
   constexpr double range = (1 << nbits) - 1;
-  std::array<double, 3> scale = {0, 0, 0};
+  std::array<double, gdim> scale;
   for (int d = 0; d < gdim; ++d)
   {
     const double width = extent[3 + d] + extent[d];
@@ -371,34 +489,232 @@ compute_sfc_keys(std::span<const double> x, int gdim, std::size_t num_points,
   std::vector<std::uint64_t> keys(num_points);
   for (std::size_t i = 0; i < num_points; ++i)
   {
-    std::array<std::uint32_t, 3> c = {0, 0, 0};
+    std::array<std::uint32_t, gdim> c;
     for (int d = 0; d < gdim; ++d)
     {
       c[d] = static_cast<std::uint32_t>(scale[d]
                                         * (x[gdim * i + d] + extent[d]));
     }
-    keys[i] = key(c, gdim);
+    keys[i] = Key::template compute<gdim>(c);
   }
 
   return keys;
 }
 
+/// @brief As above, with the number of coordinate components given at
+/// run time.
+template <typename Key>
+std::vector<std::uint64_t> compute_sfc_keys(std::span<const double> x, int gdim,
+                                            std::size_t num_points,
+                                            const std::array<double, 6>& extent)
+{
+  switch (gdim)
+  {
+  case 1:
+    return compute_sfc_keys<Key, 1>(x, num_points, extent);
+  case 2:
+    return compute_sfc_keys<Key, 2>(x, num_points, extent);
+  default:
+    return compute_sfc_keys<Key, 3>(x, num_points, extent);
+  }
+}
+
+/// @brief Shift that groups `n` keys into buckets by their leading bits,
+/// so that a bucket holds around 64 keys if keys are evenly spread.
+///
+/// @param[in] n Number of keys.
+/// @param[in] key_bits Number of bits used by the keys.
+/// @return Shift such that `key >> shift` is the bucket of a key. There
+/// are at most 2^16 buckets.
+int bucket_shift(std::size_t n, int key_bits)
+{
+  return key_bits - std::clamp(static_cast<int>(std::bit_width(n)) - 6, 0, 16);
+}
+
+/// @brief Compute the order that (stably) sorts keys.
+///
+/// Keys are scattered into buckets by their leading bits, and each
+/// bucket, which is small enough to stay in cache, is then sorted. Keys
+/// are moved together with their index, since looking keys up via the
+/// index makes a cache miss for almost every access.
+///
+/// @param[in] keys Keys to sort.
+/// @param[in] key_bits Number of bits used by the keys.
+/// @param[in] fn Function called as `fn(pos, i)`, where key `i` is in
+/// position `pos` of the sorted order.
+template <typename F>
+void for_each_sorted(std::span<const std::uint64_t> keys, int key_bits, F fn)
+{
+  const int shift = bucket_shift(keys.size(), key_bits);
+  std::vector<std::size_t> offsets((std::size_t(1) << (key_bits - shift)) + 1,
+                                   0);
+  for (std::uint64_t k : keys)
+    ++offsets[(k >> shift) + 1];
+  std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
+
+  using entry_t = std::pair<std::uint64_t, std::int32_t>;
+  auto entries = std::make_unique_for_overwrite<entry_t[]>(keys.size());
+  for (std::size_t i = 0; i < keys.size(); ++i)
+  {
+    entries[offsets[keys[i] >> shift]++]
+        = {keys[i], static_cast<std::int32_t>(i)};
+  }
+
+  // offsets[b] is now the end of bucket b
+  std::size_t begin = 0;
+  for (std::size_t end : offsets)
+  {
+    std::sort(entries.get() + begin, entries.get() + end);
+    for (; begin < end; ++begin)
+      fn(begin, entries[begin].second);
+  }
+}
+
+/// @brief Find the keys at given positions in the cumulative weight of
+/// the sorted keys, without sorting all keys.
+///
+/// The weight of each bucket of keys with the same leading bits is
+/// computed first. Only the buckets that hold a requested position are
+/// then sorted.
+///
+/// @param[in] keys Keys. Must not be empty.
+/// @param[in] key_bits Number of bits used by the keys.
+/// @param[in] weight Function that returns the (non-negative) weight of
+/// key `i`.
+/// @param[in] targets Positions, in ascending order.
+/// @return For each target, the first key in sorted order for which the
+/// weight up to and including the key exceeds the target, or the last
+/// key if there is none.
+template <typename W>
+std::vector<std::uint64_t> select_keys(std::span<const std::uint64_t> keys,
+                                       int key_bits, W weight,
+                                       std::span<const std::int64_t> targets)
+{
+  const int shift = bucket_shift(keys.size(), key_bits);
+  const std::size_t num_buckets = std::size_t(1) << (key_bits - shift);
+  std::vector<std::int64_t> bucket_weight(num_buckets, 0);
+  std::vector<std::int32_t> count(num_buckets, 0);
+  for (std::size_t i = 0; i < keys.size(); ++i)
+  {
+    bucket_weight[keys[i] >> shift] += weight(i);
+    ++count[keys[i] >> shift];
+  }
+
+  // Last bucket with a key, which holds targets that are not exceeded
+  std::size_t last = num_buckets - 1;
+  while (count[last] == 0)
+    --last;
+
+  // Find the bucket for each target, and the positions of the keys of
+  // these buckets in an array that holds keys from these buckets only
+  struct Bucket
+  {
+    std::size_t index;
+    std::int64_t weight_before;
+    std::size_t begin, end;
+    std::size_t num_targets;
+  };
+  std::vector<Bucket> buckets;
+  std::vector<std::int32_t> slot(num_buckets, -1);
+  std::size_t num_entries = 0;
+  {
+    std::size_t b = 0;
+    std::int64_t before = 0;
+    for (std::int64_t target : targets)
+    {
+      while (b < last and before + bucket_weight[b] <= target)
+        before += bucket_weight[b++];
+      if (slot[b] < 0)
+      {
+        slot[b] = static_cast<std::int32_t>(buckets.size());
+        buckets.push_back({b, before, num_entries, num_entries, 0});
+        num_entries += count[b];
+      }
+      ++buckets.back().num_targets;
+    }
+  }
+
+  using entry_t = std::pair<std::uint64_t, std::int64_t>;
+  auto entries = std::make_unique_for_overwrite<entry_t[]>(num_entries);
+  for (std::size_t i = 0; i < keys.size(); ++i)
+  {
+    if (std::int32_t s = slot[keys[i] >> shift]; s >= 0)
+      entries[buckets[s].end++] = {keys[i], weight(i)};
+  }
+
+  std::vector<std::uint64_t> selected;
+  selected.reserve(targets.size());
+  for (const Bucket& bucket : buckets)
+  {
+    std::sort(entries.get() + bucket.begin, entries.get() + bucket.end);
+    std::size_t pos = bucket.begin;
+    std::int64_t cumulative = bucket.weight_before + entries[pos].second;
+    for (std::size_t j = 0; j < bucket.num_targets; ++j)
+    {
+      const std::int64_t target = targets[selected.size()];
+      while (pos + 1 < bucket.end and cumulative <= target)
+        cumulative += entries[++pos].second;
+      selected.push_back(entries[pos].first);
+    }
+  }
+
+  return selected;
+}
+
+/// @brief Find the partition of each key from sorted splitters.
+///
+/// The search for a key is limited to the splitters that have the same
+/// leading bits as the key, of which there are usually none.
+///
+/// @param[in] keys Keys.
+/// @param[in] key_bits Number of bits used by the keys.
+/// @param[in] splitters Splitters, in ascending order.
+/// @return For each key, the number of splitters that are not greater
+/// than the key.
+std::vector<int> find_partitions(std::span<const std::uint64_t> keys,
+                                 int key_bits,
+                                 std::span<const std::uint64_t> splitters)
+{
+  // first[b] is the number of splitters in buckets before bucket b
+  const int shift = key_bits - std::min(key_bits, 12);
+  std::vector<int> first((std::size_t(1) << (key_bits - shift)) + 1, 0);
+  for (std::uint64_t s : splitters)
+    ++first[(s >> shift) + 1];
+  std::partial_sum(first.begin(), first.end(), first.begin());
+
+  std::vector<int> part(keys.size());
+  std::ranges::transform(
+      keys, part.begin(),
+      [&first, splitters, shift](std::uint64_t k) -> int
+      {
+        const std::uint64_t b = k >> shift;
+        const int p0 = first[b];
+        const int p1 = first[b + 1];
+        if (p0 == p1)
+          return p0;
+        auto it = std::upper_bound(splitters.begin() + p0,
+                                   splitters.begin() + p1, k);
+        return static_cast<int>(std::distance(splitters.begin(), it));
+      });
+
+  return part;
+}
+
 /// @brief Partition points into `nparts` groups of (approximately) equal
 /// weight by their position along a space-filling curve.
 ///
+/// @tparam Key Curve key (::MortonKey or ::HilbertKey).
 /// @param[in] comm MPI communicator the points are distributed across.
 /// @param[in] nparts Number of partitions.
 /// @param[in] x Point coordinates, row-major with `gdim` columns.
 /// @param[in] gdim Number of coordinate components per point.
-/// @param[in] key Curve key for a point, given its quantised coordinates
-/// and `gdim`.
 /// @param[in] weights Point weights, one entry per row of `x`. If
 /// `std::nullopt`, points are treated as having equal weight.
 /// @return Partition index in `[0, nparts)` for each point.
-template <typename K>
+template <typename Key>
 std::vector<int>
 partition_by_curve(MPI_Comm comm, int nparts, std::span<const double> x,
-                   int gdim, K key,
+                   int gdim,
                    std::optional<std::span<const std::int32_t>> weights)
 {
   const std::size_t num_points = check_point_coordinates(x, gdim);
@@ -417,8 +733,9 @@ partition_by_curve(MPI_Comm comm, int nparts, std::span<const double> x,
   std::array<double, 6> recv;
   MPI_Allreduce(extent.data(), recv.data(), 6, MPI_DOUBLE, MPI_MAX, comm);
   extent = recv;
-  std::vector<std::uint64_t> keys
-      = compute_sfc_keys(x, gdim, num_points, extent, key);
+  const std::vector<std::uint64_t> keys
+      = compute_sfc_keys<Key>(x, gdim, num_points, extent);
+  const int key_bits = gdim * nbits;
 
   // Sample the local keys/weights, using a global budget that is a
   // fixed factor per partition. A sample is kept for every non-empty
@@ -428,8 +745,8 @@ partition_by_curve(MPI_Comm comm, int nparts, std::span<const double> x,
   // order into `nparts` pieces of approximately equal weight, without
   // ever sorting the full key set across ranks.
   //
-  // Note: the local points are sorted by key first so that the sample
-  // is a systematic sample of the local (key, cumulative weight)
+  // Note: the sample is taken by position in the sorted local keys, so
+  // that it is a systematic sample of the local (key, cumulative weight)
   // relationship. Sampling in incoming order instead makes the sample a
   // random one, whose much larger variance shows up directly as
   // partition imbalance (measured: 7% versus under 1% for a mesh whose
@@ -444,85 +761,83 @@ partition_by_curve(MPI_Comm comm, int nparts, std::span<const double> x,
   const int rank = dolfinx::MPI::rank(comm);
   const std::size_t n = sample_size(comm, num_points, nparts);
 
-  std::vector<std::uint64_t> sample_keys(n);
-  // Exact per-sample representative weight (assigned below, after both
-  // branches), summing to exactly local_total regardless of how evenly
-  // n divides it. Used unconditionally -- local_total is num_points
-  // when `weights` is absent -- so the cross-rank cumulative tracking
-  // below is one exact-integer code path either way.
-  std::vector<std::int64_t> sample_weights(n);
+  std::vector<std::uint64_t> sample_keys;
   std::int64_t local_total = 0;
-  if (!weights)
+  bool nonnegative_weights = true;
+  if (weights)
   {
-    // Every point has equal weight, so the sample can be taken
-    // directly from the sorted keys, by position, with no need to
-    // track weights or an index permutation alongside them.
-    std::vector<std::uint64_t> keys_sorted(keys);
-    dolfinx::radix_sort(keys_sorted);
-    for (std::size_t j = 0; j < n; ++j)
-      sample_keys[j] = keys_sorted[(j * num_points) / n];
-    local_total = static_cast<std::int64_t>(num_points);
+    for (std::int32_t w : *weights)
+    {
+      local_total += w;
+      nonnegative_weights = nonnegative_weights and w >= 0;
+    }
   }
   else
-  {
-    std::vector<std::int32_t> order(num_points);
-    std::iota(order.begin(), order.end(), 0);
-    dolfinx::radix_sort(order, [&keys](std::int32_t i) { return keys[i]; });
+    local_total = static_cast<std::int64_t>(num_points);
 
-    bool nonnegative_weights = true;
-    for (std::size_t i = 0; i < num_points; ++i)
+  if (n > 0)
+  {
+    // Sample j is the first point whose cumulative weight exceeds
+    // target j. With weights, targets are computed in double, since
+    // local_total * j can overflow std::int64_t -- harmless here, as it
+    // only picks which local point becomes sample j, not a value
+    // needing exactness.
+    std::vector<std::int64_t> targets(n);
+    for (std::size_t j = 0; j < n; ++j)
     {
-      const std::int32_t weight = (*weights)[order[i]];
-      local_total += weight;
-      nonnegative_weights = nonnegative_weights and weight >= 0;
+      targets[j]
+          = weights ? static_cast<std::int64_t>(static_cast<double>(local_total)
+                                                * static_cast<double>(j) / n)
+                    : static_cast<std::int64_t>((j * num_points) / n);
     }
 
-    if (nonnegative_weights)
+    if (!weights)
     {
-      // Targets are ordered, so scan the cumulative weights once rather
-      // than materialising them and binary-searching for every sample.
-      std::size_t pos = 0;
-      std::int64_t cumulative = (*weights)[order[0]];
-      for (std::size_t j = 0; j < n; ++j)
-      {
-        // First point whose cumulative weight exceeds this target
-        // position (reduces to array position `j * num_points / n` for
-        // equal weights). Computed in double, since local_total * j can
-        // overflow std::int64_t -- harmless here, as it only picks which
-        // local point becomes sample j, not a value needing exactness.
-        const auto target = static_cast<std::int64_t>(
-            static_cast<double>(local_total) * static_cast<double>(j) / n);
-        while (pos + 1 < num_points and cumulative <= target)
-          cumulative += (*weights)[order[++pos]];
-        sample_keys[j] = keys[order[pos]];
-      }
+      sample_keys = select_keys(
+          keys, key_bits, [](std::size_t) { return std::int64_t(1); }, targets);
+    }
+    else if (nonnegative_weights)
+    {
+      sample_keys = select_keys(
+          keys, key_bits, [w = *weights](std::size_t i) -> std::int64_t
+          { return w[i]; }, targets);
     }
     else
     {
       // Negative weights do not form a monotone cumulative distribution.
-      // Retain the existing upper_bound behaviour for this unsupported
-      // input rather than changing its observable result here.
+      // They are not supported, but use a binary search, which stays
+      // within bounds.
+      std::vector<std::uint64_t> keys_sorted(num_points);
       std::vector<std::int64_t> cum(num_points);
-      std::partial_sum(order.begin(), order.end(), cum.begin(),
-                       [&weights](std::int64_t sum, std::int32_t i)
-                       { return sum + (*weights)[i]; });
-      for (std::size_t j = 0; j < n; ++j)
+      std::int64_t sum = 0;
+      for_each_sorted(keys, key_bits,
+                      [&](std::size_t pos, std::int32_t i)
+                      {
+                        keys_sorted[pos] = keys[i];
+                        cum[pos] = sum += (*weights)[i];
+                      });
+      for (std::int64_t target : targets)
       {
-        const auto target = static_cast<std::int64_t>(
-            static_cast<double>(local_total) * static_cast<double>(j) / n);
         auto it = std::ranges::upper_bound(cum, target);
         std::size_t pos = std::min(
             static_cast<std::size_t>(std::ranges::distance(cum.begin(), it)),
             num_points - 1);
-        sample_keys[j] = keys[order[pos]];
+        sample_keys.push_back(keys_sorted[pos]);
       }
     }
   }
+
+  // Exact per-sample representative weight, summing to exactly
+  // local_total regardless of how evenly n divides it. Used whether or
+  // not `weights` is given, so the cross-rank cumulative tracking below
+  // is one exact-integer code path either way.
+  //
   // Sample j's weight is the target range it was actually selected to
   // cover -- [scaled_target(local_total, j, n), scaled_target(...,
   // j+1, n)) -- not just any split summing to local_total: the
   // position formula's rounding doesn't spread remainders evenly, so a
   // mismatched split shows up directly as partition imbalance.
+  std::vector<std::int64_t> sample_weights(n);
   std::int64_t prev = 0;
   for (std::size_t j = 0; j < n; ++j)
   {
@@ -606,10 +921,9 @@ partition_by_curve(MPI_Comm comm, int nparts, std::span<const double> x,
   std::vector<std::int64_t> rcum;
   if (!nonnegative_sample_weights)
   {
-    rcum.resize(rorder.size());
-    std::partial_sum(rorder.begin(), rorder.end(), rcum.begin(),
-                     [&recv_buf](std::int64_t sum, std::int32_t i)
-                     { return sum + recv_buf[2 * i + 1]; });
+    std::int64_t sum = 0;
+    for (std::int32_t i : rorder)
+      rcum.push_back(sum += recv_buf[2 * i + 1]);
   }
 
   std::size_t pos = 0;
@@ -639,40 +953,27 @@ partition_by_curve(MPI_Comm comm, int nparts, std::span<const double> x,
   MPI_Allreduce(contrib.data(), splitters.data(), nparts - 1, MPI_UINT64_T,
                 MPI_SUM, comm);
 
-  std::vector<int> part(num_points);
-  std::ranges::transform(keys, part.begin(),
-                         [&splitters](std::uint64_t k)
-                         {
-                           return std::ranges::distance(
-                               splitters.begin(),
-                               std::ranges::upper_bound(splitters, k));
-                         });
-
-  return part;
+  return find_partitions(keys, key_bits, splitters);
 }
+
 /// @brief Reorder points by their space-filling-curve keys.
 ///
+/// @tparam Key Curve key (::MortonKey or ::HilbertKey).
 /// @param[in] x Point coordinates, row-major with `gdim` columns.
 /// @param[in] gdim Number of coordinate components per point.
-/// @param[in] key Function that computes a key from quantised coordinates.
 /// @return Reordering map from each input point to its output index.
-template <typename K>
-std::vector<std::int32_t> reorder_by_curve(std::span<const double> x, int gdim,
-                                           K key)
+template <typename Key>
+std::vector<std::int32_t> reorder_by_curve(std::span<const double> x, int gdim)
 {
   const std::size_t num_points = check_point_coordinates(x, gdim);
   const std::array<double, 6> extent
       = compute_point_extent(x, gdim, num_points);
-  std::vector<std::uint64_t> keys
-      = compute_sfc_keys(x, gdim, num_points, extent, key);
-
-  std::vector<std::int32_t> order(num_points);
-  std::iota(order.begin(), order.end(), 0);
-  dolfinx::radix_sort(order, [&keys](std::int32_t i) { return keys[i]; });
+  const std::vector<std::uint64_t> keys
+      = compute_sfc_keys<Key>(x, gdim, num_points, extent);
 
   std::vector<std::int32_t> map(num_points);
-  for (std::size_t i = 0; i < order.size(); ++i)
-    map[order[i]] = i;
+  for_each_sorted(keys, gdim * nbits, [&map](std::size_t pos, std::int32_t i)
+                  { map[i] = static_cast<std::int32_t>(pos); });
   return map;
 }
 } // namespace
@@ -683,7 +984,7 @@ std::vector<int> graph::partition_sfc_morton(
     std::optional<std::span<const std::int32_t>> node_weights)
 {
   common::Timer timer("Compute Morton SFC partition of points");
-  return partition_by_curve(comm, nparts, x, gdim, morton_key, node_weights);
+  return partition_by_curve<MortonKey>(comm, nparts, x, gdim, node_weights);
 }
 //-----------------------------------------------------------------------------
 std::vector<int> graph::partition_sfc_hilbert(
@@ -691,20 +992,20 @@ std::vector<int> graph::partition_sfc_hilbert(
     std::optional<std::span<const std::int32_t>> node_weights)
 {
   common::Timer timer("Compute Hilbert SFC partition of points");
-  return partition_by_curve(comm, nparts, x, gdim, hilbert_key, node_weights);
+  return partition_by_curve<HilbertKey>(comm, nparts, x, gdim, node_weights);
 }
 //-----------------------------------------------------------------------------
 std::vector<std::int32_t> graph::reorder_sfc_morton(std::span<const double> x,
                                                     int gdim)
 {
   common::Timer timer("Compute Morton SFC ordering of points");
-  return reorder_by_curve(x, gdim, morton_key);
+  return reorder_by_curve<MortonKey>(x, gdim);
 }
 //-----------------------------------------------------------------------------
 std::vector<std::int32_t> graph::reorder_sfc_hilbert(std::span<const double> x,
                                                      int gdim)
 {
   common::Timer timer("Compute Hilbert SFC ordering of points");
-  return reorder_by_curve(x, gdim, hilbert_key);
+  return reorder_by_curve<HilbertKey>(x, gdim);
 }
 //-----------------------------------------------------------------------------
