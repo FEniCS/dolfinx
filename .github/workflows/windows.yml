@@ -38,6 +38,9 @@ jobs:
       VCPKG_EXE: C:/vcpkg/vcpkg
       FEED_URL: https://nuget.pkg.github.com/FEniCS/index.json
       VCPKG_BINARY_SOURCES: "clear;nuget,https://nuget.pkg.github.com/FEniCS/index.json,readwrite"
+      # Use the environment from the MSVC step below. Without this,
+      # setuptools runs vcvarsall.bat for every form that is compiled.
+      DISTUTILS_USE_SDK: 1
 
     # A non-zero exit from a native command (cmake, pip, mpiexec, ...)
     # does not by itself stop a pwsh `run:` step or fail it, unlike
