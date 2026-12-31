@@ -17,7 +17,7 @@
 include_guard(GLOBAL)
 
 include(CMakePushCheckState)
-include(CheckCCompilerFlag)
+include(CheckCompilerFlag)
 include(CheckCXXCompilerFlag)
 include(CheckSymbolExists)
 
@@ -89,14 +89,12 @@ function(dolfinx_add_demo name)
 
   # Compile the UFL file with FFCx
   if(ARG_UFL)
-    # The language option is passed for C++ only, so that C kernels also
-    # build with FFCx versions that have no C++ backend.
     if(DOLFINX_DEMO_KERNEL_LANGUAGE STREQUAL "C")
-      set(_language "")
       set(_extension ".c")
+      set(_compiler C)
     elseif(DOLFINX_DEMO_KERNEL_LANGUAGE STREQUAL "C++")
-      set(_language "--language=C++")
       set(_extension ".cpp")
+      set(_compiler CXX)
     else()
       message(
         FATAL_ERROR
@@ -113,7 +111,8 @@ function(dolfinx_add_demo name)
     add_custom_command(
       OUTPUT ${_kernel}
       COMMAND
-        ffcx ${CMAKE_CURRENT_SOURCE_DIR}/${ARG_UFL} ${_scalar_type} ${_language}
+        ffcx ${CMAKE_CURRENT_SOURCE_DIR}/${ARG_UFL} ${_scalar_type}
+        --language=${DOLFINX_DEMO_KERNEL_LANGUAGE}
       VERBATIM
       DEPENDS ${ARG_UFL}
       COMMENT "Compile ${ARG_UFL} using FFCx"
@@ -123,22 +122,12 @@ function(dolfinx_add_demo name)
     # FFCx-generated kernels have unused parameters fixed by the UFCx ABI.
     # Probed, as -Wno-comment is below, since MSVC rejects -Wno- flags,
     # with the compiler that builds the kernel.
-    if(DOLFINX_DEMO_KERNEL_LANGUAGE STREQUAL "C++")
-      check_cxx_compiler_flag(
-        "-Wno-unused-parameter"
-        DOLFINX_HAVE_CXX_WNO_UNUSED_PARAMETER
-      )
-      set(_no_unused "${DOLFINX_HAVE_CXX_WNO_UNUSED_PARAMETER}")
-    else()
-      check_c_compiler_flag(
-        "-Wno-unused-parameter"
-        DOLFINX_HAVE_WNO_UNUSED_PARAMETER
-      )
-      set(_no_unused "${DOLFINX_HAVE_WNO_UNUSED_PARAMETER}")
-    endif()
+    set(_no_unused DOLFINX_HAVE_${_compiler}_WNO_UNUSED_PARAMETER)
+    check_compiler_flag(${_compiler} "-Wno-unused-parameter" ${_no_unused})
     set_source_files_properties(
       ${CMAKE_CURRENT_BINARY_DIR}/${_kernel}
-      PROPERTIES COMPILE_OPTIONS $<$<BOOL:${_no_unused}>:-Wno-unused-parameter>
+      PROPERTIES
+        COMPILE_OPTIONS $<$<BOOL:${${_no_unused}}>:-Wno-unused-parameter>
     )
   endif()
 

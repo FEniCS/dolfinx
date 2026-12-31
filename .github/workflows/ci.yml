@@ -204,8 +204,8 @@ jobs:
           ctest --output-on-failure -R "demo_.*_np_1"
           ctest --output-on-failure -R "demo_.*_np_2"
 
-      # The demos above use C kernels, the default. Run them on one process
-      # with the forms compiled to C++, for real and complex scalars.
+      # Switch the build above from C kernels, the default, to C++ and run
+      # the demos again. MPI and the index type do not affect the kernels.
       - name: Build and run C++ demos with C++ kernels
         if: >-
           ${{ matrix.petsc && matrix.mpi == 'openmpi'
@@ -214,11 +214,9 @@ jobs:
         run: |
           spack env activate ci
           spack load cmake ninja py-fenics-ffcx
-          cmake -Werror=dev --warn-uninitialized -G Ninja -DCMAKE_BUILD_TYPE=Developer \
-            -DDOLFINX_DEMO_KERNEL_LANGUAGE=C++ \
-            -B build/demo-cxx-kernels/ -S dolfinx-src/cpp/demo/
-          cmake --build build/demo-cxx-kernels
-          cd build/demo-cxx-kernels
+          cmake -Werror=dev --warn-uninitialized -DDOLFINX_DEMO_KERNEL_LANGUAGE=C++ build/demo
+          cmake --build build/demo
+          cd build/demo
           ctest --output-on-failure -R "demo_.*_np_1"
 
       # Only a static build puts the PRIVATE dependencies in the exported

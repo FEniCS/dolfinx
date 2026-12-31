@@ -7,6 +7,7 @@
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 
 import sys
+from pathlib import Path
 
 from mpi4py import MPI
 
@@ -18,7 +19,7 @@ from dolfinx import fem, la
 from dolfinx.mesh import create_unit_square
 
 complex_mark = pytest.mark.skipif(
-    sys.platform.startswith("win32"), reason="Complex kernels are not supported with MSVC"
+    sys.platform.startswith("win32"), reason="No complex C kernels on Windows"
 )
 
 
@@ -31,11 +32,9 @@ complex_mark = pytest.mark.skipif(
         pytest.param(np.complex128, marks=complex_mark),
     ],
 )
-def test_cpp_kernels(dtype, tmp_path) -> None:
+def test_cpp_kernels(dtype, tempdir) -> None:
     """Forms assembled with C and C++ kernels agree."""
-    comm = MPI.COMM_WORLD
-    xdtype = np.real(dtype(0)).dtype
-    mesh = create_unit_square(comm, 5, 4, dtype=xdtype)
+    mesh = create_unit_square(MPI.COMM_WORLD, 5, 4, dtype=dtype(0).real.dtype)
     V = fem.functionspace(mesh, ("Lagrange", 2))
     f = fem.Function(V, dtype=dtype)
     f.interpolate(lambda x: 1 + x[0] + x[1] ** 2)
@@ -47,16 +46,14 @@ def test_cpp_kernels(dtype, tmp_path) -> None:
     a += ufl.inner(ufl.jump(u), ufl.avg(v)) * ufl.dS
     L = ufl.inner(ufl.sqrt(f), v) * ufl.dx + ufl.inner(ufl.dot(ufl.grad(f), n), v) * ufl.ds
 
-    # Use the same new, empty cache directory on all ranks, so that the
-    # kernels are compiled rather than loaded from an earlier run
-    cache_dir = comm.bcast(tmp_path, root=0)
+    # An empty cache, so that the kernels are compiled here
+    cache_dir = Path(tempdir)
     jit_options = {"cache_dir": cache_dir, "timeout": 60}
 
     def assemble(language):
-        options = {"scalar_type": dtype, "language": language}
-        a_form, L_form = (
-            fem.form(F, dtype=dtype, form_compiler_options=options, jit_options=jit_options)
-            for F in (a, L)
+        options = {"language": language}
+        a_form, L_form = fem.form(
+            [a, L], dtype=dtype, form_compiler_options=options, jit_options=jit_options
         )
         A = fem.assemble_matrix(a_form)
         A.scatter_reverse()
