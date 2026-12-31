@@ -347,7 +347,8 @@ jobs:
               -DDOLFINX_ENABLE_HDF5=ON \
               -DDOLFINX_ENABLE_SUPERLU_DIST=ON \
               -DDOLFINX_ENABLE_SCOTCH=ON \
-              -DDOLFINX_ENABLE_PARMETIS=OFF &&
+              -DDOLFINX_ENABLE_PARMETIS=OFF \
+              -DDOLFINX_ENABLE_ADIOS2=OFF &&
             cmake --build dolfinx-build-dir/ &&
             cmake --install dolfinx-build-dir/
 
@@ -390,6 +391,7 @@ jobs:
               -DDOLFINX_ENABLE_SCOTCH=ON \
               -DDOLFINX_ENABLE_PARMETIS=OFF \
               -DDOLFINX_ENABLE_SUPERLU_DIST=ON \
+              -DDOLFINX_ENABLE_ADIOS2=OFF \
               -DCMAKE_BUILD_TYPE=Release &&
             cmake --build $GITHUB_WORKSPACE/dolfinx-build-dir/ &&
             sudo cmake --install dolfinx-build-dir/
@@ -398,7 +400,7 @@ jobs:
             pip -v install mpi4py ninja scikit-build-core[pyproject] nanobind delvewheel &&
             pwsh -NoProfile -Command "cmake -G Ninja -S dolfinx/cpp -B dolfinx-build-dir/
             ('-DPython3_EXECUTABLE=' + (Get-Command python.exe).Source)
-            -DCMAKE_BUILD_TYPE=Release -DDOLFINX_ENABLE_HDF5=ON -DINSTALL_RUNTIME_DEPENDENCIES=ON
+            -DCMAKE_BUILD_TYPE=Release -DDOLFINX_ENABLE_HDF5=ON -DDOLFINX_ENABLE_ADIOS2=OFF -DINSTALL_RUNTIME_DEPENDENCIES=ON
             ('-DCMAKE_TOOLCHAIN_FILE=' + $env:VCPKG_INSTALLATION_ROOT + '/scripts/buildsystems/vcpkg.cmake')
             -DVCPKG_OVERLAY_PORTS=dolfinx/cpp/cmake/vcpkg-overlay; exit $LASTEXITCODE" &&
             cmake --build dolfinx-build-dir/ &&
