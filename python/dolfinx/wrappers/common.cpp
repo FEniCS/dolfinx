@@ -58,11 +58,13 @@ consteval bool has_petsc4py()
 // Interface for dolfinx/common
 void common(nb::module_& m)
 {
-  // From dolfinx/common/defines.h
+  // From dolfinx/common/defines.h, except has_petsc4py.
+  // has_debug_wrappers is the build mode of the wrappers and of the
+  // DOLFINx templates that they instantiate.
   m.attr("git_commit_hash") = dolfinx::git_commit_hash();
   m.attr("has_adios2") = dolfinx::has_adios2();
-  m.attr("has_complex_ufcx_kernels") = dolfinx::has_complex_ufcx_kernels();
   m.attr("has_debug") = dolfinx::has_debug();
+  m.attr("has_debug_wrappers") = dolfinx::has_debug_caller();
   m.attr("has_hdf5") = dolfinx::has_hdf5();
   m.attr("has_kahip") = dolfinx::has_kahip();
   m.attr("has_parmetis") = dolfinx::has_parmetis();

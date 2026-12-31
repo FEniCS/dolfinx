@@ -11,13 +11,16 @@
 #include "SparsityPattern.h"
 #include "Vector.h"
 #include <algorithm>
+#include <array>
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/common/Timer.h>
 #include <dolfinx/common/log.h>
 #include <format>
+#include <iterator>
 #include <numeric>
 #include <ranges>
 #include <stdexcept>
@@ -531,6 +534,31 @@ void petsc::Vector::set_from_options()
 //-----------------------------------------------------------------------------
 Vec petsc::Vector::vec() const { return _x; }
 //-----------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
+std::array<PetscInt, 2> petsc::Matrix::blocked_insertion_sizes(Mat A)
+{
+  std::array<PetscInt, 2> bs = {-1, -1};
+  common::petsc::check(MatGetBlockSizes(A, &bs[0], &bs[1]), "MatGetBlockSizes");
+
+  // PETSc permits a blocked matrix to have scalar local-to-global maps, in
+  // which case values cannot be inserted by block
+  std::array<ISLocalToGlobalMapping, 2> maps = {nullptr, nullptr};
+  common::petsc::check(MatGetLocalToGlobalMapping(A, &maps[0], &maps[1]),
+                       "MatGetLocalToGlobalMapping");
+  for (std::size_t i = 0; i < maps.size(); ++i)
+  {
+    if (maps[i])
+    {
+      PetscInt map_bs = -1;
+      common::petsc::check(ISLocalToGlobalMappingGetBlockSize(maps[i], &map_bs),
+                           "ISLocalToGlobalMappingGetBlockSize");
+      if (map_bs != bs[i])
+        return {-1, -1};
+    }
+  }
+
+  return bs;
+}
 //-----------------------------------------------------------------------------
 petsc::Matrix::Matrix(MPI_Comm comm, const SparsityPattern& sp,
                       std::optional<std::string_view> type)

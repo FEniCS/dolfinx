@@ -6,7 +6,6 @@
 """Unit tests for dofmap construction."""
 
 import random
-import sys
 
 from mpi4py import MPI
 
@@ -350,23 +349,9 @@ def test_evaluation(cell_type, space_type, space_order) -> None:
     "dtype",
     [
         np.float32,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        np.complex64,
         np.float64,
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        np.complex128,
     ],
 )
 def test_integral(cell_type, space_type, space_order, dtype) -> None:

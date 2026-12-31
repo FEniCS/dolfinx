@@ -873,9 +873,9 @@ mesh::build_local_dual_graph(
   // Concatenate the unmatched facets. Edges are consumed per range
   // below, not joined.
   std::vector<std::int64_t> unmatched_facets
-      = common::concatenate(std::move(unmatched_facets_t));
+      = common::concatenate(std::move(unmatched_facets_t), num_threads);
   std::vector<std::int32_t> local_cells
-      = common::concatenate(std::move(local_cells_t));
+      = common::concatenate(std::move(local_cells_t), num_threads);
 
   timer4.stop();
   timer4.flush();

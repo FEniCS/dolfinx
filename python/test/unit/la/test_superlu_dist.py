@@ -38,7 +38,7 @@ else:
     [
         np.float32,
         np.float64,
-        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+        np.complex128,
     ],
 )
 @pytest.mark.parametrize("fact", ["DOFACT", "SamePattern"])
@@ -146,7 +146,7 @@ def test_superlu_solver(dtype, fact) -> None:
     [
         np.float32,
         np.float64,
-        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+        np.complex128,
     ],
 )
 def test_superlu_solver_blocked(dtype) -> None:
