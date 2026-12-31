@@ -34,5 +34,6 @@ target_sources(
         threading.h
         timing.h
         types.h
+        uninit_vector.h
         utils.h
 )
