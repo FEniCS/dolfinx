@@ -37,6 +37,9 @@ class DofMap;
 /// the dofmaps. If empty (`nullptr`), no graph reordering is applied.
 /// @param[in] num_threads Number of threads to use. Must be >= 1.
 /// @return The index map, block size, and dofmaps for each element type
+/// @note The dofmaps are not un-permuted. If the element needs dof
+/// permutations, the caller must apply the inverse permutation to the
+/// dofs of each cell, as in fem::create_dofmaps.
 std::tuple<common::IndexMap, int, std::vector<std::vector<std::int32_t>>>
 build_dofmap_data(MPI_Comm comm, const mesh::Topology& topology,
                   const std::vector<ElementDofLayout>& element_dof_layouts,

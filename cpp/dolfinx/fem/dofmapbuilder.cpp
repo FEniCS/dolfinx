@@ -284,11 +284,6 @@ build_basic_dofmaps(
             required_dim_et.push_back({d, et_index});
             const std::int32_t num_entity_dofs = entity_dofs_d[e].size();
             num_entity_dofs_et.push_back(num_entity_dofs);
-            auto im = topology.index_maps(d)[et_index];
-            topo_index_maps.push_back(im);
-            local_entity_offsets.push_back(
-                local_entity_offsets.back()
-                + num_entity_dofs * (im->size_local() + im->num_ghosts()));
             if (d < D
                 and !topology.connectivity({int(D), int(i)},
                                            {int(d), int(et_index)}))
@@ -298,6 +293,11 @@ build_basic_dofmaps(
                               "dim: {}, ent: {}",
                               i, d, et_index));
             }
+            auto im = topology.index_maps(d)[et_index];
+            topo_index_maps.push_back(im);
+            local_entity_offsets.push_back(
+                local_entity_offsets.back()
+                + num_entity_dofs * (im->size_local() + im->num_ghosts()));
           }
           else
           {
