@@ -70,3 +70,56 @@ def test_reorder_rcm_threads_components() -> None:
     r = reorder_rcm(g)
     for num_threads in (3, 8):
         np.testing.assert_array_equal(reorder_rcm(g, num_threads), r)
+
+
+def test_reorder_rcm_disconnected() -> None:
+    """Each component of a disconnected graph is reordered as if it were the whole graph."""
+    rng = np.random.default_rng(5)
+
+    # Many small random trees, and two larger components with a level
+    # wide enough for the search to start threads: a hub linked to m
+    # nodes, each linked to one more node
+    edges = [
+        np.stack([rng.integers(0, np.arange(1, n)), np.arange(1, n)], axis=1)
+        for n in rng.integers(1, 9, 4000)
+    ]
+    for m in (4200, 5000):
+        hub, leaf = np.arange(1, m + 1), np.arange(m + 1, 2 * m + 1)
+        edges.append(np.stack([np.append(0 * hub, hub), np.append(hub, leaf)], axis=1))
+    sizes = np.array([len(e) + 1 for e in edges])
+    num_nodes = sizes.sum()
+
+    # Number the nodes at random, so that components are interleaved
+    p = rng.permutation(num_nodes)
+    component = np.empty(num_nodes, dtype=np.int32)
+    component[p] = np.repeat(np.arange(sizes.size), sizes)
+    e = p[np.concatenate([e + o for e, o in zip(edges, np.cumsum(sizes) - sizes, strict=True)])]
+    src, dst = np.append(e[:, 0], e[:, 1]), np.append(e[:, 1], e[:, 0])
+    order = np.argsort(src, kind="stable")
+    links = dst[order].astype(np.int32)
+    offsets = np.searchsorted(src[order], np.arange(num_nodes + 1)).astype(np.int32)
+    degree = np.diff(offsets)
+
+    # Reorder each component on its own. Components are numbered in order
+    # of their first node of minimal degree.
+    parts = []
+    by_component = np.argsort(component, kind="stable")
+    for nodes in np.split(by_component, np.cumsum(sizes)[:-1]):
+        c_links = np.concatenate([links[offsets[i] : offsets[i + 1]] for i in nodes])
+        c_offsets = np.append(0, np.cumsum(degree[nodes])).astype(np.int32)
+        g = adjacencylist(np.searchsorted(nodes, c_links).astype(np.int32), c_offsets)
+        start = nodes[np.argmin(degree[nodes])]
+        parts.append((degree[start], start, nodes[np.argsort(reorder_rcm(g))]))
+    parts.sort(key=lambda part: part[:2])
+    r_ref = np.empty(num_nodes, dtype=np.int32)
+    r_ref[np.concatenate([nodes for _, _, nodes in parts])] = np.arange(num_nodes)
+
+    g = adjacencylist(links, offsets)
+    for num_threads in (1, 3, 8):
+        np.testing.assert_array_equal(reorder_rcm(g, num_threads), r_ref)
+
+
+def test_reorder_rcm_empty() -> None:
+    """A graph with no nodes gives an empty reordering."""
+    g = adjacencylist(np.array([], dtype=np.int32), np.array([0], dtype=np.int32))
+    assert reorder_rcm(g).size == 0
