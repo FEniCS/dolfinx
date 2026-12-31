@@ -19,7 +19,8 @@ from dolfinx import fem, la
 from dolfinx.mesh import create_unit_square
 
 complex_mark = pytest.mark.skipif(
-    sys.platform.startswith("win32"), reason="No complex C kernels on Windows"
+    sys.platform.startswith("win32"),
+    reason="Complex kernels are always C++ on Windows, so there is no C to compare with",
 )
 
 
