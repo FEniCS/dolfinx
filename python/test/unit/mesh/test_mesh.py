@@ -20,7 +20,13 @@ import ufl
 from basix.ufl import element
 from dolfinx import default_real_type, graph
 from dolfinx import mesh as _mesh
-from dolfinx.fem import assemble_scalar, coordinate_element, form, functionspace
+from dolfinx.fem import (
+    assemble_scalar,
+    coordinate_element,
+    form,
+    functionspace,
+    interpolate_geometry,
+)
 from dolfinx.mesh import (
     CellType,
     DiagonalType,
@@ -856,6 +862,60 @@ def test_create_mesh_default_cell_reordering() -> None:
     assert np.array_equal(
         msh_default.topology.original_cell_index, msh_rcm.topology.original_cell_index
     )
+
+
+@pytest.mark.skip_in_parallel
+@pytest.mark.parametrize("num_threads", [1, 3])
+@pytest.mark.parametrize("degree", [1, 2])
+def test_create_mesh_unordered_cells(degree, num_threads) -> None:
+    """Test mesh creation from cells in random order.
+
+    The mesh is large enough for the cells to be sorted before the
+    default reordering.
+    """
+    e = element("Lagrange", "triangle", degree, shape=(2,), dtype=default_real_type)
+    msh0 = create_unit_square(MPI.COMM_SELF, 128, 128, dtype=default_real_type)
+    msh0 = interpolate_geometry(msh0, coordinate_element(e.basix_element))
+    x = msh0.geometry.x[:, :2]
+    cells = np.random.default_rng(0).permutation(msh0.geometry.dofmaps[0]).astype(np.int64)
+
+    def check(msh):
+        original_cells = msh.topology.original_cell_index
+        assert np.array_equal(np.sort(original_cells), np.arange(len(cells)))
+        nodes = msh.geometry.input_global_indices
+        assert np.array_equal(nodes[msh.geometry.dofmaps[0]], cells[original_cells])
+        assert np.array_equal(msh.geometry.x[:, :2], x[nodes])
+
+    msh = _mesh.create_mesh(MPI.COMM_SELF, cells, e, x, num_threads=num_threads)
+    check(msh)
+
+    # A user-provided function is given the cells in the input order
+    msh = _mesh.create_mesh(
+        MPI.COMM_SELF,
+        cells,
+        e,
+        x,
+        num_threads=num_threads,
+        reorder_fn=lambda g: np.arange(g.num_nodes, dtype=np.int32),
+    )
+    check(msh)
+    assert np.array_equal(msh.topology.original_cell_index, np.arange(len(cells)))
+
+
+@pytest.mark.skip_in_parallel
+def test_dual_graph_unordered_cells() -> None:
+    """Test that the dual graph is numbered by the input cell order."""
+    msh = create_unit_square(MPI.COMM_SELF, 128, 128)
+    cells = np.array(msh.geometry.dofmaps[0], dtype=np.int64)
+    p = np.random.default_rng(0).permutation(len(cells))
+
+    def build(c):
+        return _mesh.build_dual_graph(MPI.COMM_SELF, CellType.triangle, graph.adjacencylist(c))
+
+    g0, g1 = build(cells), build(cells[p])
+    assert g0.num_nodes == g1.num_nodes
+    for i, c in enumerate(p):
+        assert set(p[g1.links(i)]) == set(g0.links(c))
 
 
 @pytest.mark.skip_in_parallel

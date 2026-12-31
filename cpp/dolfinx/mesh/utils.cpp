@@ -68,6 +68,51 @@ std::vector<std::int64_t> mesh::impl::reorder_cells(
     const std::span<const std::int64_t> cells_v_owned(
         cells_v[i].data(), num_owned_cells * num_cell_vertices);
 
+    // Reorder the owned cells and their 'original' indices, given the new
+    // index of each cell
+    auto reorder_owned
+        = [&, num_cell_vertices, i](std::span<const std::int32_t> remap)
+    {
+      impl::reorder_list(std::span(original_idx[i].data(), remap.size()), remap,
+                         num_threads);
+
+      // `cells_v[i]` aliases `cells[i]` for 'P1 geometry', where the two
+      // reorderings are the same operation on the same buffer
+      impl::reorder_list(
+          std::span(cells_v[i].data(), remap.size() * num_cell_vertices), remap,
+          num_threads);
+      if (cells_v[i].data() != cells[i].data())
+      {
+        impl::reorder_list(
+            std::span(cells[i].data(), remap.size() * doflayouts[i].num_dofs()),
+            remap, num_threads);
+      }
+    };
+
+    // Sort the owned cells for locality, if they are badly ordered. This
+    // speeds up building and re-ordering the dual graph. It is limited to
+    // the default re-ordering, since a user-provided function may depend
+    // on the order of the cells that it is given.
+    if (const graph::reorder_graph_fn* fn
+        = std::get_if<graph::reorder_graph_fn>(&reorder_fn);
+        fn and !*fn and !local_dual_graph)
+    {
+      if (const std::vector<std::int32_t> order
+          = vertex_order(cells_v_owned, num_cell_vertices, num_threads);
+          !order.empty())
+      {
+        // Invert to get the new index of each cell
+        std::vector<std::int32_t> remap(order.size());
+        common::for_each_range(order.size(), num_threads,
+                               [&order, &remap](std::size_t c0, std::size_t c1)
+                               {
+                                 for (std::size_t c = c0; c < c1; ++c)
+                                   remap[order[c]] = c;
+                               });
+        reorder_owned(remap);
+      }
+    }
+
     // Build local dual graph for cell type, from the owned (non-ghost)
     // cells only
     auto [graph, unmatched_facets, max_v]
@@ -138,22 +183,7 @@ std::vector<std::int64_t> mesh::impl::reorder_cells(
 
     cell_offset += gdim * num_owned_cells;
 
-    // Update 'original' indices of the owned cells
-    impl::reorder_list(std::span(original_idx[i].data(), remap.size()), remap,
-                       num_threads);
-
-    // Reorder cells. `cells_v[i]` aliases `cells[i]` for 'P1
-    // geometry', where the two reorderings are the same operation on
-    // the same buffer.
-    impl::reorder_list(
-        std::span(cells_v[i].data(), remap.size() * num_cell_vertices), remap,
-        num_threads);
-    if (cells_v[i].data() != cells[i].data())
-    {
-      impl::reorder_list(
-          std::span(cells[i].data(), remap.size() * doflayouts[i].num_dofs()),
-          remap, num_threads);
-    }
+    reorder_owned(remap);
   }
 
   // Build list of boundary vertices from unmatched facets across all
