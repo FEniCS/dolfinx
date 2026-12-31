@@ -904,6 +904,58 @@ def test_create_mesh_unordered_cells(degree, num_threads) -> None:
     assert np.array_equal(msh.topology.original_cell_index, np.arange(len(cells)))
 
 
+@pytest.mark.parametrize("ghost_mode", [GhostMode.none, GhostMode.shared_facet])
+@pytest.mark.parametrize("on_root", [True, False])
+@pytest.mark.parametrize("degree", [1, 2])
+def test_create_mesh_unordered_cells_parallel(degree, on_root, ghost_mode) -> None:
+    """Test distribution of a mesh with cells in random order.
+
+    The mesh is large enough for cells to be moved before partitioning.
+    """
+    comm = MPI.COMM_WORLD
+    e = element("Lagrange", "triangle", degree, shape=(2,), dtype=default_real_type)
+    msh0 = create_unit_square(MPI.COMM_SELF, 128, 128, dtype=default_real_type)
+    msh0 = interpolate_geometry(
+        msh0, coordinate_element(CellType.triangle, degree, dtype=default_real_type)
+    )
+    x = msh0.geometry.x[:, :2]
+    cells = np.random.default_rng(0).permutation(msh0.geometry.dofmaps[0]).astype(np.int64)
+
+    def local(v):
+        if on_root:
+            return v if comm.rank == 0 else v[:0]
+        return np.array_split(v, comm.size)[comm.rank]
+
+    def check(msh):
+        # Cells (including ghosts) match the input
+        original_cells = msh.topology.original_cell_index
+        nodes = msh.geometry.input_global_indices
+        assert np.array_equal(nodes[msh.geometry.dofmaps[0]], cells[original_cells])
+        assert np.array_equal(msh.geometry.x[:, :2], x[nodes])
+
+        # Each cell is owned by one rank
+        num_owned = msh.topology.index_map(2).size_local
+        owned = np.concatenate(comm.allgather(original_cells[:num_owned]))
+        assert np.array_equal(np.sort(owned), np.arange(len(cells)))
+
+    check(_mesh.create_mesh(comm, local(cells), e, local(x), ghost_mode=ghost_mode))
+
+    # A user-provided partitioner is given the cells in the input order
+    default = graph.partitioner()
+    num_nodes = []
+
+    def partitioner(comm, nparts, g, node_weights, edge_weights, ghosting):
+        num_nodes.append(g.num_nodes)
+        return default(comm, nparts, g, node_weights, edge_weights, ghosting)
+
+    check(
+        _mesh.create_mesh(
+            comm, local(cells), e, local(x), partitioner=partitioner, ghost_mode=ghost_mode
+        )
+    )
+    assert num_nodes == [len(local(cells))]
+
+
 @pytest.mark.skip_in_parallel
 def test_dual_graph_unordered_cells() -> None:
     """Test that the dual graph is numbered by the input cell order."""
