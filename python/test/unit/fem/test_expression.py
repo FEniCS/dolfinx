@@ -59,8 +59,8 @@ def test_restricted_expression(operator, entity_dim, dtype):
     [
         np.float32,
         np.float64,
-        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
-        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+        np.complex64,
+        np.complex128,
     ],
 )
 def test_rank0(dtype) -> None:
@@ -112,8 +112,8 @@ def test_rank0(dtype) -> None:
     [
         np.float32,
         np.float64,
-        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
-        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+        np.complex64,
+        np.complex128,
     ],
 )
 def test_rank1_hdiv(dtype) -> None:
@@ -180,8 +180,8 @@ def test_rank1_hdiv(dtype) -> None:
     [
         np.float32,
         np.float64,
-        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
-        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+        np.complex64,
+        np.complex128,
     ],
 )
 def test_simple_evaluation(dtype) -> None:
@@ -271,8 +271,8 @@ def test_simple_evaluation(dtype) -> None:
     [
         np.float32,
         np.float64,
-        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
-        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+        np.complex64,
+        np.complex128,
     ],
 )
 def test_assembly_into_quadrature_function(dtype) -> None:
@@ -374,8 +374,8 @@ def test_assembly_into_quadrature_function(dtype) -> None:
     [
         np.float32,
         np.float64,
-        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
-        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+        np.complex64,
+        np.complex128,
     ],
 )
 def test_expression_eval_cells_subset(dtype):
@@ -414,8 +414,8 @@ def test_expression_eval_cells_subset(dtype):
     [
         np.float32,
         np.float64,
-        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
-        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+        np.complex64,
+        np.complex128,
     ],
 )
 def test_expression_comm(dtype) -> None:
@@ -451,8 +451,8 @@ def compute_exterior_facet_entities(mesh, facets):
     [
         np.float32,
         np.float64,
-        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
-        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+        np.complex64,
+        np.complex128,
     ],
 )
 def test_facet_expression(dtype) -> None:
@@ -568,8 +568,8 @@ def test_rank1_blocked() -> None:
     [
         np.float32,
         np.float64,
-        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
-        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+        np.complex64,
+        np.complex128,
     ],
 )
 def test_submesh_codim_zero(dtype, qdegree) -> None:
@@ -620,8 +620,8 @@ def test_submesh_codim_zero(dtype, qdegree) -> None:
     [
         np.float32,
         np.float64,
-        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
-        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+        np.complex64,
+        np.complex128,
     ],
 )
 def test_submesh_codim_one(dtype, qdegree) -> None:
@@ -820,8 +820,8 @@ def compute_vertex_entities(mesh):
     [
         np.float32,
         np.float64,
-        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
-        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+        np.complex64,
+        np.complex128,
     ],
 )
 @pytest.mark.parametrize("tdim", [2, 3])
@@ -862,8 +862,8 @@ def test_ridge_expression(dtype, tdim):
     [
         np.float32,
         np.float64,
-        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
-        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+        np.complex64,
+        np.complex128,
     ],
 )
 @pytest.mark.parametrize("tdim", [2, 3])
@@ -915,8 +915,8 @@ def test_submesh_codim_two(dtype, tdim):
     [
         np.float32,
         np.float64,
-        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
-        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+        np.complex64,
+        np.complex128,
     ],
 )
 @pytest.mark.parametrize("tdim", [1, 2, 3])
@@ -954,8 +954,8 @@ def test_vertex_expression(dtype, tdim):
     [
         np.float32,
         np.float64,
-        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
-        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+        np.complex64,
+        np.complex128,
     ],
 )
 def test_submesh_codim_three(dtype):
@@ -997,8 +997,8 @@ def test_submesh_codim_three(dtype):
     [
         np.float32,
         np.float64,
-        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
-        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+        np.complex64,
+        np.complex128,
     ],
 )
 @pytest.mark.parametrize("tdim", [2, 3])
@@ -1034,8 +1034,8 @@ def test_expression_invalid_entities(dtype, tdim):
     [
         np.float32,
         np.float64,
-        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
-        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+        np.complex64,
+        np.complex128,
     ],
 )
 def test_interpolate(dtype) -> None:

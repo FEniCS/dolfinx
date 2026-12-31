@@ -220,8 +220,8 @@ def run_dg_test(mesh, V, degree, cg_solver):
     [
         np.float32,
         np.float64,
-        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
-        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+        np.complex64,
+        np.complex128,
     ],
 )
 def test_curl_curl_eigenvalue(family, order, dtype) -> None:

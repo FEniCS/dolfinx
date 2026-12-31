@@ -245,9 +245,8 @@ poisson_problem(np.float64, "ruge_stuben")
 
 # For complex, pyamg requires smoothed aggregation multigrid
 
-if not sys.platform.startswith("win32"):
-    poisson_problem(np.complex64, "smoothed_aggregation")
-    poisson_problem(np.complex128, "smoothed_aggregation")
+poisson_problem(np.complex64, "smoothed_aggregation")
+poisson_problem(np.complex128, "smoothed_aggregation")
 
 # Solve elasticity problem with different scalar types
 
