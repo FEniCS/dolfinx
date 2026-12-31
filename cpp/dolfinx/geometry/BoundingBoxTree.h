@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <dolfinx/common/log.h>
 #include <dolfinx/common/threading.h>
+#include <dolfinx/common/uninit_vector.h>
 #include <dolfinx/mesh/utils.h>
 #include <format>
 #include <functional>

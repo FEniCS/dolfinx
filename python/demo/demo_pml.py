@@ -40,7 +40,7 @@ import numpy as np
 from scipy.special import h2vp, hankel2, jv, jvp
 
 import ufl.algebra
-import ufl.indexed
+import ufl.core.expr
 from basix.ufl import element
 from dolfinx import default_real_type, default_scalar_type, fem, graph, mesh, plot
 from dolfinx.fem.petsc import LinearProblem
@@ -329,7 +329,7 @@ def curl_2d(a: fem.Function):
 # transformation in the following way:
 
 
-def pml_coordinates(x: ufl.indexed.Indexed, alpha: float, k0: complex, l_dom: float, l_pml: float):
+def pml_coordinates(x: ufl.core.expr.Expr, alpha: float, k0: complex, l_dom: float, l_pml: float):
     """Apply PML coordinate transformation to point x."""
     return x + 1j * alpha / k0 * x * (ufl.algebra.Abs(x) - l_dom / 2) / (l_pml / 2 - l_dom / 2) ** 2
 
@@ -582,10 +582,10 @@ y_pml = ufl.as_vector((x[0], pml_coordinates(x[1], alpha, k0, l_dom, l_pml)))
 
 
 def create_eps_mu(
-    pml: ufl.tensors.ListTensor,
-    eps_bkg: float | ufl.tensors.ListTensor,
-    mu_bkg: float | ufl.tensors.ListTensor,
-) -> tuple[ufl.tensors.ComponentTensor, ufl.tensors.ComponentTensor]:
+    pml: ufl.core.expr.Expr,
+    eps_bkg: float | ufl.core.expr.Expr,
+    mu_bkg: float | ufl.core.expr.Expr,
+) -> tuple[ufl.core.expr.Expr, ufl.core.expr.Expr]:
     """Permittivity and permeability tensors in the PML region."""
     J = ufl.grad(pml)
 

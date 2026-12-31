@@ -14,6 +14,7 @@ import basix
 from basix.ufl import element, mixed_element
 from dolfinx import default_real_type
 from dolfinx.fem import Function, FunctionSpace, functionspace
+from dolfinx.graph import partitioner as graph_partitioner
 from dolfinx.mesh import create_mesh, create_unit_cube
 from ufl import Cell, Mesh, TestFunction, TrialFunction, grad
 
@@ -177,6 +178,43 @@ def test_not_equal(W, V, W2, V2) -> None:
 
 def test_clone(W) -> None:
     assert W.clone() is not W
+
+
+def test_threads() -> None:
+    """Thread count does not change created or collapsed dofmaps."""
+    P2 = element("Lagrange", "tetrahedron", 2, shape=(3,), dtype=default_real_type)
+    P1 = element("Lagrange", "tetrahedron", 1, dtype=default_real_type)
+    P2P1 = mixed_element([P2, P1])
+
+    # Partition once: repeated partitioner calls can produce different
+    # partitions
+    destinations = None
+
+    def partitioner(*args):
+        nonlocal destinations
+        if destinations is None:
+            destinations = graph_partitioner()(*args)
+        return destinations
+
+    def create_spaces(num_threads):
+        # Use a new mesh, since the topology caches created entities
+        msh = create_unit_cube(MPI.COMM_WORLD, 20, 20, 20, partitioner=partitioner)
+        W = functionspace(msh, P2P1, num_threads=num_threads)
+        V, dofs = W.sub(0).collapse(num_threads=num_threads)
+        return W, V, dofs
+
+    W0, V0, dofs0 = create_spaces(1)
+    for num_threads in (2, 4):
+        W1, V1, dofs1 = create_spaces(num_threads)
+        for X0, X1 in ((W0, W1), (V0, V1)):
+            np.testing.assert_array_equal(X1.dofmap.list, X0.dofmap.list)
+            np.testing.assert_array_equal(X1.dofmap.index_map.ghosts, X0.dofmap.index_map.ghosts)
+        np.testing.assert_array_equal(dofs1[0], dofs0[0])
+
+    # Blocked and scalar subspaces are collapsed differently
+    for i in range(W0.num_sub_spaces):
+        with pytest.raises(ValueError):
+            W0.sub(i).collapse(num_threads=0)
 
 
 def test_collapse(W, V) -> None:
