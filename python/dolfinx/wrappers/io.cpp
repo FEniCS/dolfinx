@@ -9,6 +9,7 @@
 #include "dolfinx_wrappers/caster_mpi.h"
 #include <cstdint>
 #include <dolfinx/io/ADIOS2Writers.h>
+#include <dolfinx/io/FileMode.h>
 #include <dolfinx/io/VTKFile.h>
 #include <dolfinx/io/VTKHDF.h>
 #include <dolfinx/io/XDMFFile.h>
@@ -67,6 +68,13 @@ void io(nb::module_& m)
       "Extract the mesh topology with VTK ordering using "
       "geometry indices");
 
+  nb::enum_<dolfinx::io::FileMode>(m, "FileMode")
+      .value("read", dolfinx::io::FileMode::read, "Open an existing file")
+      .value("write", dolfinx::io::FileMode::write,
+             "Create or overwrite a file")
+      .value("append", dolfinx::io::FileMode::append,
+             "Append to a file or create it");
+
 #ifdef HAS_HDF5
   m.def("write_vtkhdf_mesh", &dolfinx::io::VTKHDF::write_mesh<double>,
         nb::arg("filename"), nb::arg("mesh"));
@@ -79,12 +87,6 @@ void io(nb::module_& m)
         nb::arg("point_or_cell"), nb::arg("filename"), nb::arg("mesh"),
         nb::arg("data"), nb::arg("time"));
 
-  nb::enum_<dolfinx::io::FileMode>(m, "FileMode")
-      .value("read", dolfinx::io::FileMode::read, "Open an existing file")
-      .value("write", dolfinx::io::FileMode::write,
-             "Create or overwrite a file")
-      .value("append", dolfinx::io::FileMode::append,
-             "Append to a file or create it");
   m.def(
       "read_vtkhdf_mesh_float64",
       [](MPICommWrapper comm, const std::string& filename, std::size_t gdim,
