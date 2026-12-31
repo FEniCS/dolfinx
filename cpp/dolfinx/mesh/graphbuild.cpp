@@ -590,38 +590,45 @@ match_facets(std::span<const std::int32_t> perm, std::size_t p0, std::size_t p1,
   for (std::vector<std::array<std::int32_t, 2>>& e : edges)
     e.reserve((p1 - p0) / (2 * edges.size())); // One per two facets
 
+  std::vector<std::int32_t> attached; // Cells attached to a facet
   dolfinx::for_each_run(
       perm, p0, p1, [facets](std::int32_t a, std::int32_t b)
       { return dolfinx::rows_equal(facets, a, b); },
       [perm, facets, facet_cells, max_facet_to_cell_links, &cell_range,
-       &unmatched_facets, &local_cells,
-       &edges](std::size_t first, std::size_t last)
+       &unmatched_facets, &local_cells, &edges,
+       &attached](std::size_t first, std::size_t last)
       {
-        // All facets in [first, last) are the same facet
+        // All facets in [first, last) are the same facet. Sort the
+        // attached cells, so that the result does not depend on the order
+        // in which the facets were built.
         const std::size_t cell_count = last - first;
+        attached.clear();
+        for (std::size_t i = first; i < last; ++i)
+          attached.push_back(facet_cells[perm[i]]);
+        std::ranges::sort(attached);
+
         if (!max_facet_to_cell_links
             or cell_count < static_cast<std::size_t>(*max_facet_to_cell_links))
         {
           // Store unmatched facets and the attached cell
-          for (std::size_t i = first; i < last; ++i)
+          for (std::int32_t cell : attached)
           {
-            std::int32_t idx = perm[i];
             for (std::span<const std::int64_t> col : facets)
-              unmatched_facets.push_back(col[idx]);
-            local_cells.push_back(facet_cells[idx]);
+              unmatched_facets.push_back(col[perm[first]]);
+            local_cells.push_back(cell);
           }
         }
 
         // Add dual graph edges (one direction only, the other is added
-        // later). All combinations within [first, last) are added, to
-        // the cell sub-ranges of both cells.
-        for (std::size_t a = first; a < last; ++a)
+        // later). All pairs of attached cells are added, to the cell
+        // sub-ranges of both cells.
+        for (std::size_t a = 0; a < cell_count; ++a)
         {
-          std::int32_t cell_a = facet_cells[perm[a]];
+          std::int32_t cell_a = attached[a];
           int ra = cell_range(cell_a);
-          for (std::size_t b = a + 1; b < last; ++b)
+          for (std::size_t b = a + 1; b < cell_count; ++b)
           {
-            std::int32_t cell_b = facet_cells[perm[b]];
+            std::int32_t cell_b = attached[b];
             int rb = cell_range(cell_b);
             edges[ra].push_back({cell_a, cell_b});
             if (rb != ra)
