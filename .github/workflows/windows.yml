@@ -30,7 +30,7 @@ jobs:
     # dependency would pass too. Pushes to 'main' keep the status badge
     # current.
     if: github.event_name != 'pull_request'
-    runs-on: windows-2022
+    runs-on: windows-2025
     permissions:
       packages: write
     env:
@@ -78,10 +78,19 @@ jobs:
       - name: Load environment variables
         run: |
           cat dolfinx-src/.github/workflows/fenicsx-refs.env >> $env:GITHUB_ENV
+          $workspace = $env:GITHUB_WORKSPACE -replace '\\', '/'
+          "DOLFINX_INSTALL_DIR=$workspace/dolfinx-install" >> $env:GITHUB_ENV
+          "UFCX_INSTALL_DIR=$workspace/ufcx-install" >> $env:GITHUB_ENV
+          "DOLFINX_VCPKG_DIR=$workspace/dolfinx-src/cpp/build-dir/vcpkg_installed" >> $env:GITHUB_ENV
+
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            dolfinx-src/python/pyproject.toml
+            dolfinx-src/.github/workflows/fenicsx-refs.env
 
       - name: Checkout UFL
         uses: actions/checkout@v7
@@ -119,7 +128,7 @@ jobs:
       - name: Insert add_dll_directory calls into Basix
         working-directory: basix/python/basix
         run: |
-          (Get-Content __init__.py).Replace('# WINDOWSDLL', 'import os; os.add_dll_directory("D:/a/dolfinx/dolfinx/dolfinx-src/cpp/build-dir/vcpkg_installed/x64-windows/bin")') | Set-Content __init__.py
+          (Get-Content __init__.py).Replace('# WINDOWSDLL', 'import os; os.add_dll_directory(os.path.join(os.environ["DOLFINX_VCPKG_DIR"], "x64-windows", "bin"))') | Set-Content __init__.py
           Get-Content __init__.py
 
       - name: Checkout FFCx
@@ -134,7 +143,7 @@ jobs:
         run: |
           cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -B build-dir -S cmake/
           cmake --build build-dir --config Release
-          cmake --install build-dir --config Release --prefix D:/a/dolfinx/ufcx-install
+          cmake --install build-dir --config Release --prefix $env:UFCX_INSTALL_DIR
 
       - uses: mpi4py/setup-mpi@v1.4.6
         with:
@@ -147,7 +156,7 @@ jobs:
       - name: Configure DOLFINx (C++)
         working-directory: dolfinx-src/cpp
         run: |
-          cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DDOLFINX_BUILD_DEMOS=ON -DINSTALL_RUNTIME_DEPENDENCIES=ON -DDOLFINX_BASIX_PYTHON=OFF -DDOLFINX_UFCX_PYTHON=OFF -Dufcx_DIR="D:/a/dolfinx/ufcx-install/share/ufcx/cmake" -DDOLFINX_ENABLE_HDF5=ON -DDOLFINX_ENABLE_SCOTCH=ON -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_OVERLAY_PORTS="cmake/vcpkg-overlay" -DVCPKG_MANIFEST_FEATURES=basix-from-source -B build-dir -S .
+          cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DDOLFINX_BUILD_DEMOS=ON -DINSTALL_RUNTIME_DEPENDENCIES=ON -DDOLFINX_BASIX_PYTHON=OFF -DDOLFINX_UFCX_PYTHON=OFF -Dufcx_DIR="$env:UFCX_INSTALL_DIR/share/ufcx/cmake" -DDOLFINX_ENABLE_HDF5=ON -DDOLFINX_ENABLE_SCOTCH=ON -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_OVERLAY_PORTS="cmake/vcpkg-overlay" -DVCPKG_MANIFEST_FEATURES=basix-from-source -DVCPKG_INSTALLED_DIR="$env:DOLFINX_VCPKG_DIR" -B build-dir -S .
 
       - name: Install Basix Python build dependencies
         run: |
@@ -155,7 +164,7 @@ jobs:
       - name: Install Basix (Python)
         working-directory: basix/python
         run: |
-          python -m pip -v install --check-build-dependencies --no-build-isolation --no-cache-dir .[ci] --config-settings=cmake.args=-DBasix_DIR="D:/a/dolfinx/dolfinx/dolfinx-src/cpp/build-dir/vcpkg_installed/x64-windows/share/basix" --config-settings=cmake.build-type="Release"
+          python -m pip -v install --check-build-dependencies --no-build-isolation .[ci] --config-settings=cmake.args=-GNinja --config-settings=cmake.args=-DBasix_DIR="$env:DOLFINX_VCPKG_DIR/x64-windows/share/basix" --config-settings=cmake.build-type="Release"
 
       - name: Install FFCx
         working-directory: ffcx
@@ -169,15 +178,15 @@ jobs:
           $ofi = (Get-ChildItem -Path $env:ONEAPI_ROOT -Recurse -Filter libfabric.dll | Select-Object -First 1).DirectoryName
           if (-not $ofi) { throw "libfabric.dll not found under $env:ONEAPI_ROOT" }
           $ofi = $ofi -replace '\\', '/'
-          (Get-Content __init__.py).Replace('# WINDOWSDLL', 'import os; os.add_dll_directory("D:/a/dolfinx/dolfinx-install/bin"); os.add_dll_directory("' + $ofi + '")') | Set-Content __init__.py
+          (Get-Content __init__.py).Replace('# WINDOWSDLL', 'import os; os.add_dll_directory(os.path.join(os.environ["DOLFINX_INSTALL_DIR"], "bin")); os.add_dll_directory("' + $ofi + '")') | Set-Content __init__.py
           Get-Content __init__.py
 
       - name: Build and install DOLFINx (C++)
         working-directory: dolfinx-src/cpp
         run: |
           cmake --build build-dir --config Release
-          cmake --install build-dir --config Release --prefix D:/a/dolfinx/dolfinx-install
-          echo "D:/a/dolfinx/dolfinx-install/bin" | Out-File -Append -FilePath $env:GITHUB_PATH -Encoding utf8
+          cmake --install build-dir --config Release --prefix $env:DOLFINX_INSTALL_DIR
+          echo "$env:DOLFINX_INSTALL_DIR/bin" | Out-File -Append -FilePath $env:GITHUB_PATH -Encoding utf8
 
       - name: Run C++ tests
         working-directory: dolfinx-src/cpp/build-dir
@@ -193,10 +202,11 @@ jobs:
         run: |
           pip install --group pyproject.toml:build
 
+      # Reuse the vcpkg dependencies already installed by the C++ build.
       - name: Install DOLFINx (Python)
         working-directory: dolfinx-src/python
         run: |
-          pip -v install --group pyproject.toml:test --check-build-dependencies --no-build-isolation . --config-settings=cmake.build-type="Release" --config-settings=cmake.args=-DBasix_DIR="D:/a/dolfinx/dolfinx/dolfinx-src/cpp/build-dir/vcpkg_installed/x64-windows/share/basix" --config-settings=cmake.args=-Dufcx_DIR="D:/a/dolfinx/ufcx-install/share/ufcx/cmake" --config-settings=cmake.args=-DDOLFINX_DIR="D:/a/dolfinx/dolfinx-install/lib/cmake/dolfinx" --config-settings=cmake.args=-DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" --config-settings=cmake.args=-DVCPKG_OVERLAY_PORTS="../cpp/cmake/vcpkg-overlay" --config-settings=cmake.args=-DVCPKG_MANIFEST_FEATURES=basix-from-source
+          pip -v install --group pyproject.toml:test --check-build-dependencies --no-build-isolation . --config-settings=cmake.build-type="Release" --config-settings=cmake.args=-DBasix_DIR="$env:DOLFINX_VCPKG_DIR/x64-windows/share/basix" --config-settings=cmake.args=-Dufcx_DIR="$env:UFCX_INSTALL_DIR/share/ufcx/cmake" --config-settings=cmake.args=-DDOLFINX_DIR="$env:DOLFINX_INSTALL_DIR/lib/cmake/dolfinx" --config-settings=cmake.args=-DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" --config-settings=cmake.args=-GNinja --config-settings=cmake.args=-DVCPKG_INSTALLED_DIR="$env:DOLFINX_VCPKG_DIR" --config-settings=cmake.args=-DVCPKG_MANIFEST_INSTALL=OFF
 
       - name: Run tests (Python, serial)
         working-directory: dolfinx-src/python/test
