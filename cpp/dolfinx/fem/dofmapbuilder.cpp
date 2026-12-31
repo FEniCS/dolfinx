@@ -114,104 +114,115 @@ void build_cell_dofs(std::span<std::int32_t> dofs, std::int32_t width,
 }
 //-----------------------------------------------------------------------------
 
-/// Build a graph for owned dofs and apply graph reordering function with
-/// multiple dofmaps. The dofmaps are 2D arrays, of fixed width, stored in
-/// `dofmap_t` format. The dofmaps all refer to dof indices in the same range
-/// [0:owned_size).
-/// @param[in] dofmaps The local dofmaps (cell -> dofs)
-/// @param[in] owned_size Number of dofs owned by this process
-/// @param[in] original_to_contiguous Map from dof indices in `dofmap`.
-/// to new indices that are ordered such that owned indices are [0,
-/// owned_size)
-/// @param[in] reorder_fn The graph reordering function to apply
-/// @return Map from original_to_contiguous[i] to new index after
-/// reordering
-std::vector<int>
-reorder_owned(const std::vector<dofmap_t>& dofmaps, std::int32_t owned_size,
-              const std::vector<int>& original_to_contiguous,
-              const std::function<std::vector<int>(
-                  const graph::AdjacencyList<std::int32_t>&)>& reorder_fn)
+/// @brief Build the graph of owned nodes that share a cell.
+/// @param[in] dofmaps The local dofmaps (cell -> dofs). All refer to the
+/// same dofs.
+/// @param[in] owned_size Number of nodes owned by this process.
+/// @param[in] original_to_contiguous Map from dofs in `dofmaps` to nodes,
+/// with owned nodes in `[0, owned_size)`.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
+/// @return Owned neighbours of each owned node, sorted.
+graph::AdjacencyList<std::int32_t>
+build_node_graph(const std::vector<dofmap_t>& dofmaps, std::int32_t owned_size,
+                 const std::vector<int>& original_to_contiguous,
+                 int num_threads)
 {
-  std::vector<std::int32_t> graph_data, graph_offsets;
-
-  // Compute maximum number of graph out edges per dof
-  std::vector<int> num_edges(owned_size);
-  for (auto& dofmap : dofmaps)
+  // Build map from owned nodes to cells, for each dofmap
+  std::vector<graph::AdjacencyList<std::int32_t>> node_to_cells;
+  node_to_cells.reserve(dofmaps.size());
+  for (const dofmap_t& dofmap : dofmaps)
   {
-    std::size_t num_cells = dofmap.array.size() / dofmap.width;
-    std::vector<std::int32_t> node_temp;
-    for (std::size_t cell = 0; cell < num_cells; ++cell)
-    {
-      node_temp.clear();
-      for (std::int32_t i = 0; i < dofmap.width; ++i)
-      {
-        std::int32_t node
-            = original_to_contiguous[dofmap.array[cell * dofmap.width + i]];
-        if (node < owned_size)
-          node_temp.push_back(node);
-      }
-      for (std::int32_t node : node_temp)
-        num_edges[node] += node_temp.size() - 1;
-    }
-  }
+    std::span<const std::int32_t> dofs(dofmap.array);
 
-  // Compute adjacency list with duplicate edges
-  std::vector<std::int32_t> offsets(num_edges.size() + 1, 0);
-  std::partial_sum(num_edges.begin(), num_edges.end(),
-                   std::next(offsets.begin(), 1));
-  std::vector<std::int32_t> edges(offsets.back());
-  for (auto& dofmap : dofmaps)
-  {
-    std::size_t num_cells = dofmap.array.size() / dofmap.width;
-    std::vector<std::int32_t> node_temp;
+    // Atomic updates are needed only if the loops over dofs are split
+    const bool atomic = common::num_sub_ranges(dofs.size(), num_threads) > 1;
 
-    for (std::size_t cell = 0; cell < num_cells; ++cell)
-    {
-      node_temp.clear();
-      for (std::int32_t i = 0; i < dofmap.width; ++i)
-      {
-        std::int32_t node
-            = original_to_contiguous[dofmap.array[cell * dofmap.width + i]];
-        if (node < owned_size)
-          node_temp.push_back(node);
-      }
+    std::vector<std::int32_t> offsets(owned_size + 1, 0);
+    common::for_each_range(dofs.size(), num_threads,
+                           [dofs, &original_to_contiguous, &offsets, owned_size,
+                            atomic](std::int64_t i0, std::int64_t i1)
+                           {
+                             for (std::int64_t i = i0; i < i1; ++i)
+                             {
+                               const std::int32_t node
+                                   = original_to_contiguous[dofs[i]];
+                               if (node < owned_size)
+                                 common::fetch_add(offsets[node], 1, atomic);
+                             }
+                           });
+    std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
 
-      for (std::size_t i = 0; i < node_temp.size(); ++i)
-      {
-        std::int32_t node_0 = node_temp[i];
-        for (std::size_t j = i + 1; j < node_temp.size(); ++j)
+    // The cells of each node are filled from the end, which turns the end
+    // offsets into start offsets. With more than one thread, the order
+    // of the cells is arbitrary.
+    std::vector<std::int32_t> cells(offsets.back());
+    common::for_each_range(
+        dofs.size(), num_threads,
+        [dofs, &original_to_contiguous, &offsets, &cells, owned_size, atomic,
+         width = dofmap.width](std::int64_t i0, std::int64_t i1)
         {
-          std::int32_t node_1 = node_temp[j];
-          edges[offsets[node_0]++] = node_1;
-          edges[offsets[node_1]++] = node_0;
+          for (std::int64_t i = i1 - 1; i >= i0; --i)
+          {
+            const std::int32_t node = original_to_contiguous[dofs[i]];
+            if (node < owned_size)
+              cells[common::fetch_add(offsets[node], -1, atomic) - 1]
+                  = i / width;
+          }
+        });
+    node_to_cells.emplace_back(std::move(cells), std::move(offsets));
+  }
+
+  // Build graph, with sorted edges
+  std::vector<std::int32_t> offsets(owned_size + 1, 0);
+  std::vector<std::int32_t> edges = common::collect<std::int32_t>(
+      owned_size, num_threads,
+      [&dofmaps, &node_to_cells, &original_to_contiguous, &offsets, owned_size](
+          std::int32_t n0, std::int32_t n1, std::vector<std::int32_t>& values)
+      {
+        // Mark only nodes in this range, to keep the marker small.
+        // Remove other repeated neighbours after sorting each row.
+        std::vector<std::int32_t> marker(n1 - n0, -1);
+        for (std::int32_t n = n0; n < n1; ++n)
+        {
+          const std::size_t start = values.size();
+          marker[n - n0] = n;
+          for (std::size_t k = 0; k < dofmaps.size(); ++k)
+          {
+            const std::int32_t width = dofmaps[k].width;
+            for (std::int32_t c : node_to_cells[k].links(n))
+            {
+              std::span<const std::int32_t> dofs(
+                  dofmaps[k].array.data() + static_cast<std::size_t>(c) * width,
+                  width);
+              for (std::int32_t dof : dofs)
+              {
+                const std::int32_t node = original_to_contiguous[dof];
+                if (node >= n0 and node < n1)
+                {
+                  std::int32_t& stamp = marker[node - n0];
+                  if (stamp == n)
+                    continue;
+                  stamp = n;
+                }
+                else if (node >= owned_size)
+                  continue;
+                values.push_back(node);
+              }
+            }
+          }
+
+          auto row
+              = std::ranges::subrange(values.begin() + start, values.end());
+          std::ranges::sort(row);
+          if (!row.empty() and (row.front() < n0 or row.back() >= n1))
+            values.erase(std::ranges::unique(row).begin(), values.end());
+          offsets[n + 1] = values.size() - start;
         }
-      }
-    }
-  }
+      });
+  std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
 
-  // Eliminate duplicate edges and create AdjacencyList
-  graph_offsets.resize(num_edges.size() + 1, 0);
-  std::int32_t current_offset = 0;
-  for (std::size_t i = 0; i < num_edges.size(); ++i)
-  {
-    auto range_begin = std::next(edges.begin(), current_offset);
-    auto edge_range = std::ranges::subrange(
-        range_begin, std::next(range_begin, num_edges[i]));
-    std::ranges::sort(edge_range);
-    auto it = std::ranges::unique(edge_range).begin();
-
-    graph_data.insert(graph_data.end(), range_begin, it);
-    graph_offsets[i + 1]
-        = graph_offsets[i] + std::ranges::distance(range_begin, it);
-    current_offset += num_edges[i];
-  }
-
-  // Re-order graph and return re-odering
-  assert(reorder_fn);
-  return reorder_fn(
-      graph::AdjacencyList(std::move(graph_data), std::move(graph_offsets)));
+  return graph::AdjacencyList(std::move(edges), std::move(offsets));
 }
-
 //-----------------------------------------------------------------------------
 /// Build a simple dofmap from ElementDofmap based on mesh entity
 /// indices (local and global)
@@ -451,6 +462,7 @@ build_basic_dofmaps(
 /// `dof_entity`.
 /// @param [in] reorder_fn Graph reordering function that is applied for
 /// dof re-ordering
+/// @param [in] num_threads Number of threads to use. Must be >= 1.
 /// @return The pair (old-to-new local index map, M), where M is the
 /// number of dofs owned by this process
 std::pair<std::vector<std::int32_t>, std::int32_t> compute_reordering_map(
@@ -458,7 +470,8 @@ std::pair<std::vector<std::int32_t>, std::int32_t> compute_reordering_map(
     const std::vector<std::pair<std::int8_t, std::int32_t>>& dof_entity,
     const std::vector<std::shared_ptr<const common::IndexMap>>& index_maps,
     const std::function<std::vector<int>(
-        const graph::AdjacencyList<std::int32_t>&)>& reorder_fn)
+        const graph::AdjacencyList<std::int32_t>&)>& reorder_fn,
+    int num_threads)
 {
   common::Timer t0("Dofmap builder: compute dof reordering map");
 
@@ -510,11 +523,9 @@ std::pair<std::vector<std::int32_t>, std::int32_t> compute_reordering_map(
 
   if (reorder_fn)
   {
-    // Re-order using graph ordering
-
     // Apply graph reordering to owned dofs
-    const std::vector<int> node_remap = reorder_owned(
-        dofmaps, owned_size, original_to_contiguous, reorder_fn);
+    const std::vector<int> node_remap = reorder_fn(build_node_graph(
+        dofmaps, owned_size, original_to_contiguous, num_threads));
     std::ranges::transform(
         original_to_contiguous, original_to_contiguous.begin(),
         [&node_remap, owned_size](auto index)
@@ -716,7 +727,7 @@ fem::build_dofmap_data(
   // Build re-ordering map for data locality and get number of owned
   // nodes
   const auto [old_to_new, num_owned] = compute_reordering_map(
-      node_graphs, dof_entity0, topo_index_maps, reorder_fn);
+      node_graphs, dof_entity0, topo_index_maps, reorder_fn, num_threads);
 
   logger().info("Get global indices");
 

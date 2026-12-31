@@ -128,6 +128,18 @@ coordinate type.
 
 [#4771](https://github.com/FEniCS/dolfinx/pull/4771).
 
+### Faster dof reordering
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+Building the graph used to reorder dofs is faster, including with one
+thread, and uses `num_threads`. This speeds up `FunctionSpace.collapse`
+and `Function.collapse` for a vector-valued subspace of a mixed space,
+and C++ function space creation with a `reorder_fn`. The dof numbering is
+unchanged.
+
+[#4839](https://github.com/FEniCS/dolfinx/pull/4839).
+
 ### Threaded reverse Cuthill-McKee reordering
 
 **Authors**: [Garth N. Wells](https://github.com/garth-wells)
