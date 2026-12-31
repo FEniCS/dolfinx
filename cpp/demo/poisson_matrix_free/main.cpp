@@ -72,6 +72,7 @@
 #include <dolfinx.h>
 #include <dolfinx/common/types.h>
 #include <dolfinx/fem/Constant.h>
+#include <iostream>
 #include <memory>
 #include <petscsystypes.h>
 
@@ -205,7 +206,7 @@ void solver(MPI_Comm comm)
 
   mesh->topology_mutable()->create_connectivity(1, 2);
   const std::vector<std::int32_t> facets
-      = mesh::exterior_facet_indices(*mesh->topology());
+      = mesh::exterior_facet_indices(*mesh->topology(), 0);
   std::vector<std::int32_t> bdofs = fem::locate_dofs_topological(
       *V->mesh()->topology_mutable(), *V->dofmap(), 1, facets);
   auto bc = std::make_shared<const fem::DirichletBC<T>>(u_D, bdofs);

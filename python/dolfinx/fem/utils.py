@@ -63,8 +63,13 @@ def build_sparsity_pattern(pattern: dolfinx.la.SparsityPattern, a: dolfinx.fem.f
     """Build a sparsity pattern from a bilinear form.
 
     Args:
-        pattern: The sparsity pattern to add to
+        pattern: The sparsity pattern to add to. The form's local dof
+            indices are inserted as block indices of its input index maps.
         a: Bilinear form to build a sparsity pattern for.
+
+    Raises:
+        ValueError: If an argument space is a subspace of a blocked
+            space whose index map is an input index map of ``pattern``.
 
     Note:
         The pattern is not finalised, i.e. the caller is responsible for
@@ -266,7 +271,9 @@ def compute_integration_domains(
     return _compute_integration_domains(integral_type, topology._cpp_object, entities)
 
 
-def interpolate_geometry(msh: dolfinx.mesh.Mesh, cmap: CoordinateElement) -> dolfinx.mesh.Mesh:
+def interpolate_geometry(
+    msh: dolfinx.mesh.Mesh, cmap: CoordinateElement, num_threads: int = 1
+) -> dolfinx.mesh.Mesh:
     """From a mesh create a mesh with geometry interpolated into cmap.
 
     Useful for creating a higher-order mesh from a lower-order one for
@@ -289,6 +296,9 @@ def interpolate_geometry(msh: dolfinx.mesh.Mesh, cmap: CoordinateElement) -> dol
     Args:
         msh: Input mesh.
         cmap: Coordinate element for the new geometry.
+        num_threads: Number of threads to use to create the new geometry
+            dofmap. Must be >= 1. The new coordinates are computed on
+            one thread.
 
     Returns:
         A new mesh with geometry in ``cmap``.
@@ -301,12 +311,12 @@ def interpolate_geometry(msh: dolfinx.mesh.Mesh, cmap: CoordinateElement) -> dol
             _cpp.mesh.Mesh_float32() as cpp_msh,
             _cpp.fem.CoordinateElement_float32() as cpp_cmap,
         ):
-            new_msh = _cpp.fem.interpolate_geometry(cpp_msh, cpp_cmap)
+            new_msh = _cpp.fem.interpolate_geometry(cpp_msh, cpp_cmap, num_threads)
         case (
             _cpp.mesh.Mesh_float64() as cpp_msh,
             _cpp.fem.CoordinateElement_float64() as cpp_cmap,
         ):
-            new_msh = _cpp.fem.interpolate_geometry(cpp_msh, cpp_cmap)
+            new_msh = _cpp.fem.interpolate_geometry(cpp_msh, cpp_cmap, num_threads)
         case _:
             raise TypeError("interpolate_geometry requires msh and cmap to have the same dtype.")
     new_cmap = new_msh.geometry.cmaps[0]

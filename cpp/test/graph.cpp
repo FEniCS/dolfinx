@@ -8,8 +8,12 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
+#include <dolfinx/common/MPI.h>
 #include <dolfinx/graph/AdjacencyList.h>
+#include <dolfinx/graph/partitioners.h>
 #include <dolfinx/graph/utils.h>
+#include <mpi.h>
+#include <numeric>
 #include <stdexcept>
 #include <vector>
 
@@ -81,5 +85,58 @@ TEST_CASE("Invalid adjacency list arrays", "[graph]")
   CHECK_THROWS_AS(graph::regular_adjacency_list(data, 0),
                   std::invalid_argument);
   CHECK_THROWS_AS(graph::regular_adjacency_list(data, 3),
+                  std::invalid_argument);
+}
+
+TEST_CASE("Destination ranks for a directed graph with 64-bit offsets",
+          "[graph]")
+{
+  // One node per rank, with global indices beyond the 32-bit range. Every
+  // node has an edge to the same target node, so the number of ranks sent
+  // to and received from differ
+  const int rank = dolfinx::MPI::rank(MPI_COMM_WORLD);
+  const int size = dolfinx::MPI::size(MPI_COMM_WORLD);
+  const int target = size / 2;
+  constexpr std::int64_t offset = std::int64_t(1) << 33;
+  std::vector<std::int64_t> node_disp(size + 1);
+  std::iota(node_disp.begin(), node_disp.end(), offset);
+  const graph::AdjacencyList<std::int64_t> graph
+      = graph::regular_adjacency_list(
+          std::vector<std::int64_t>{offset + target}, 1);
+
+  // The target node goes to all ranks, other nodes to their owner only
+  std::vector<int> expected{rank};
+  if (rank == target)
+  {
+    expected.resize(size);
+    std::iota(expected.begin(), expected.end(), 0);
+  }
+
+  // The owner comes first, then the other ranks in any order
+  std::vector<int> dest
+      = graph::compute_destination_ranks(MPI_COMM_WORLD, graph, node_disp,
+                                         std::vector<int>{rank})
+            .array();
+  REQUIRE(!dest.empty());
+  CHECK(dest.front() == rank);
+  std::ranges::sort(dest);
+  CHECK(dest == expected);
+}
+
+TEST_CASE("Invalid destination rank arguments", "[graph]")
+{
+  const graph::AdjacencyList<std::int64_t> graph(1);
+  const std::vector<std::int64_t> node_disp{0, 1};
+  const std::vector<int> part{0};
+
+  CHECK_THROWS_AS(graph::compute_destination_ranks(
+                      MPI_COMM_SELF, graph, std::vector<std::int64_t>{0}, part),
+                  std::invalid_argument);
+  CHECK_THROWS_AS(
+      graph::compute_destination_ranks(MPI_COMM_SELF, graph,
+                                       std::vector<std::int64_t>{0, 2}, part),
+      std::invalid_argument);
+  CHECK_THROWS_AS(graph::compute_destination_ranks(
+                      MPI_COMM_SELF, graph, node_disp, std::vector<int>{}),
                   std::invalid_argument);
 }

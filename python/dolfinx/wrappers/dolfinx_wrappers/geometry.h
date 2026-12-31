@@ -10,7 +10,6 @@
 #include "caster_mpi.h"
 #include <algorithm>
 #include <array>
-#include <boost/multiprecision/cpp_bin_float.hpp>
 #include <cstdint>
 #include <dolfinx/geometry/BoundingBoxTree.h>
 #include <dolfinx/geometry/gjk.h>
@@ -209,29 +208,32 @@ void declare_bbtree(nb::module_& m, std::string_view type)
   m.def(
       gjk_name.c_str(),
       [](nb::ndarray<const T, nb::c_contig> p,
-         nb::ndarray<const T, nb::c_contig> q)
+         nb::ndarray<const T, nb::c_contig> q, int max_iterations)
       {
+        if (max_iterations <= 0)
+          throw std::invalid_argument("max_iterations must be >= 1.");
         std::size_t p_s0 = num_points_3d(p, "p");
         std::size_t q_s0 = num_points_3d(q, "q");
+        if (p_s0 == 0 or q_s0 == 0)
+          throw std::invalid_argument("p and q must each have a point.");
         std::span<const T> _p(p.data(), 3 * p_s0), _q(q.data(), 3 * q_s0);
-        // Use double when T==float, and double_extended when T==double
-        using U = std::conditional_t<
-            std::is_same_v<T, float>, double,
-            boost::multiprecision::cpp_bin_float_double_extended>;
-
-        std::array<T, 3> d
-            = dolfinx::geometry::compute_distance_gjk<T, U>(_p, _q);
-        return nb::ndarray<T, nb::numpy>(d.data(), {d.size()}).cast();
+        auto [d, converged]
+            = dolfinx::geometry::compute_distance_gjk(_p, _q, max_iterations);
+        return nb::make_tuple(
+            nb::ndarray<T, nb::numpy>(d.data(), {d.size()}).cast(), converged);
       },
-      nb::arg("p"), nb::arg("q"));
+      nb::arg("p"), nb::arg("q"), nb::arg("max_iterations"));
 
   std::string gjks_name = std::string("compute_distances_gjk_").append(type);
   m.def(
       gjks_name.c_str(),
       [](const std::vector<nb::ndarray<const T, nb::c_contig>>& bodies,
-         nb::ndarray<const T, nb::c_contig> q, int num_threads)
+         nb::ndarray<const T, nb::c_contig> q, int num_threads,
+         int max_iterations)
       {
         std::size_t q_s0 = num_points_3d(q, "q");
+        if (q_s0 == 0)
+          throw std::invalid_argument("q must have a point.");
         std::span<const T> _q(q.data(), 3 * q_s0);
 
         std::vector<std::span<const T>> _bodies;
@@ -242,20 +244,20 @@ void declare_bbtree(nb::module_& m, std::string_view type)
             [](auto& body)
             {
               std::size_t body_s0 = num_points_3d(body, "body");
+              if (body_s0 == 0)
+                throw std::invalid_argument("Each body must have a point.");
               return std::span<const T>(body.data(), 3 * body_s0);
             });
 
-        using U = std::conditional_t<
-            std::is_same_v<T, float>, double,
-            boost::multiprecision::cpp_bin_float_double_extended>;
-
-        std::vector<T> distances
-            = dolfinx::geometry::compute_distances_gjk<T, U>(_bodies, _q,
-                                                             num_threads);
-        return dolfinx_wrappers::as_nbarray(std::move(distances),
-                                            {distances.size() / 3, 3});
+        auto [distances, converged] = dolfinx::geometry::compute_distances_gjk(
+            _bodies, _q, num_threads, max_iterations);
+        std::size_t num_bodies = converged.size();
+        return nb::make_tuple(
+            dolfinx_wrappers::as_nbarray(std::move(distances), {num_bodies, 3}),
+            dolfinx_wrappers::as_nbarray(std::move(converged)));
       },
-      nb::arg("bodies"), nb::arg("q"), nb::arg("num_threads"));
+      nb::arg("bodies"), nb::arg("q"), nb::arg("num_threads"),
+      nb::arg("max_iterations"));
 
   m.def(
       "squared_distance",

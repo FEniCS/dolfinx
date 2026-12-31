@@ -150,6 +150,10 @@ python -m pip install --find-links https://test.pypi.org/simple/fenics-dolfinx/ 
 python -m pip install --find-links https://test.pypi.org/simple/fenics-dolfinx/ fenics-dolfinx openmpi
 ```
 
+DOLFINx has stopped building release and development wheels for Intel Macs
+(`macosx_x86_64`). On an Intel Mac, follow the [source installation
+instructions](#from-source).
+
 **Windows** (x86_64, PowerShell)
 
 If you need Python or the Visual Studio C++ Build Tools, install them with
@@ -179,7 +183,7 @@ Linux
 python -m pip install --pre --extra-index-url https://test.pypi.org/simple/ fenics-dolfinx mpich
 ```
 
-macOS
+macOS (Apple silicon)
 
 ```shell
 python -m pip install --pre --extra-index-url https://test.pypi.org/simple/ fenics-dolfinx openmpi

@@ -6,8 +6,14 @@
 
 #pragma once
 
+#include <complex>
+#include <concepts>
+#include <cstdint>
 #include <dolfinx/common/defines.h>
 #include <dolfinx/common/types.h>
+#include <functional>
+#include <stdexcept>
+#include <type_traits>
 #include <ufcx.h>
 
 namespace dolfinx::fem::impl

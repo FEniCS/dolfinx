@@ -368,14 +368,19 @@ class Topology:
         """Return the MPI communicator associated with the topology."""
         return self._cpp_object.comm
 
-    def create_connectivity(self, d0: int, d1: int) -> None:
+    def create_connectivity(self, d0: int, d1: int, num_threads: int = 1) -> None:
         """Build entity connectivity ``d0 -> d1``.
+
+        Entities of dimension ``d0`` and ``d1`` are created if they do
+        not exist.
 
         Args:
             d0: Dimension of entities connectivity is from.
             d1: Dimension of entities connectivity is to.
+            num_threads: Number of threads to use. Must be >= 1. The
+                result does not depend on it.
         """
-        self._cpp_object.create_connectivity(d0, d1)
+        self._cpp_object.create_connectivity(d0, d1, num_threads)
 
     def create_entities(self, dim: int, num_threads: int = 1) -> bool:
         """Create entities of given topological dimension.
@@ -1203,20 +1208,24 @@ def refine(
         partitioner: Partitioner to distribute the refined mesh. If a
             :py:class:`IdentityPartitionerPlaceholder` is passed (default)
             no redistribution is performed, i.e. refined cells remain on
-            the same process as the parent cell, but the ghost layer is
-            updated. If a custom partitioner is passed, it will be used for
-            distributing the refined mesh. If ``None`` is passed no
-            redistribution will happen.
+            the same process as the parent cell, and the refined mesh
+            always includes ghost cells. If a custom partitioner is
+            passed, it will be used for distributing the refined mesh. If
+            ``None`` is passed no redistribution will happen.
         option: Controls whether parent cells and/or parent facets are
-            computed.
+            computed. Must include parent cells if ``partitioner`` is an
+            :py:class:`IdentityPartitionerPlaceholder` (default).
         ghost_mode: Ghost mode used in the mesh partitioning, passed to
             ``partitioner`` at call time if it is a callable. Has no
             effect if ``partitioner`` is an
-            :py:class:`IdentityPartitionerPlaceholder` (see the note
-            above).
+            :py:class:`IdentityPartitionerPlaceholder`.
 
     Returns:
-       Refined mesh, (optional) parent cells, (optional) parent facets
+       Refined mesh, (optional) parent cells, (optional) parent facets.
+       The parent data is in the order of the refined cells before
+       distribution, not the order of the cells in the refined mesh. The
+       two are related by ``original_cell_index`` of the refined mesh
+       topology.
     """
     mesh1, parent_cell, parent_facet = _cpp.refinement.refine(
         msh._cpp_object, edges, _wrap_partitioner(partitioner), option, ghost_mode
@@ -1383,12 +1392,16 @@ def _wrap_cell_reorder(
 
 
 def _create_mesh_coordinate_element(
-    e: ufl.Mesh | basix.finite_element.FiniteElement | basix.ufl._BasixElement | _CoordinateElement,
+    e: ufl.Mesh
+    | basix.finite_element.FiniteElement
+    | basix.ufl._BasixElement
+    | basix.ufl._BlockedElement
+    | _CoordinateElement,
     gdim: int,
 ) -> tuple[_CoordinateElement, ufl.Mesh | None]:
     """Create a coordinate element and UFL domain from a mesh element."""
     if isinstance(e, ufl.domain.Mesh):
-        e_ufl = e.ufl_coordinate_element()
+        e_ufl = typing.cast(basix.ufl._ElementBase, e.ufl_coordinate_element())
         return _coordinate_element_from_basix(e_ufl.basix_element), e
     if isinstance(e, basix.finite_element.FiniteElement):
         cmap = _coordinate_element_from_basix(e)
@@ -1409,7 +1422,11 @@ def _create_mesh_coordinate_element(
 def create_mesh(
     comm: _MPI.Comm,
     cells: npt.NDArray[np.int64],
-    e: ufl.Mesh | basix.finite_element.FiniteElement | basix.ufl._BasixElement | _CoordinateElement,
+    e: ufl.Mesh
+    | basix.finite_element.FiniteElement
+    | basix.ufl._BasixElement
+    | basix.ufl._BlockedElement
+    | _CoordinateElement,
     x: npt.NDArray[np.floating],
     partitioner: _MeshPartitioner = None,
     ghost_mode: GhostMode = GhostMode.none,
@@ -1423,8 +1440,8 @@ def create_mesh(
         comm: MPI communicator to define the mesh on.
         cells: Cells of the mesh. ``cells[i]`` are the 'nodes' of
             cell ``i``.
-        e: UFL mesh. The mesh scalar type is determined by the scalar
-            type of ``e``.
+        e: UFL mesh or coordinate element. The mesh scalar type is
+            determined by the scalar type of ``e``.
         x: Mesh geometry ('node' coordinates), with shape
             ``(num_nodes, gdim)``.
         partitioner: ``None``, a partitioner function, or a pair

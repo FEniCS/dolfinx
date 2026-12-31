@@ -18,6 +18,7 @@ from dolfinx.fem import assemble_scalar, coordinate_element, form, interpolate_g
 from dolfinx.mesh import (
     CellType,
     create_rectangle,
+    create_unit_cube,
     create_unit_square,
     entities_to_geometry,
 )
@@ -61,6 +62,24 @@ def test_interpolate_geometry_p1_to_p2(dtype) -> None:
         # P2 geometry has original vertices + midpoints.
         expected = np.vstack([v, 0.5 * (v[0] + v[1]), 0.5 * (v[0] + v[2]), 0.5 * (v[1] + v[2])])
         _assert_close_up_to_row_permutation(x_new[dm_new[c]], expected, atol=atol)
+
+
+def test_interpolate_geometry_threads() -> None:
+    """Thread count does not change the interpolated geometry."""
+    msh = create_unit_cube(MPI.COMM_WORLD, 20, 20, 20, dtype=np.float64)
+    cmap = coordinate_element(CellType.tetrahedron, 2, dtype=np.float64)
+
+    geometry0 = interpolate_geometry(msh, cmap).geometry
+    for num_threads in (2, 4):
+        geometry1 = interpolate_geometry(msh, cmap, num_threads=num_threads).geometry
+        np.testing.assert_array_equal(geometry1.dofmaps[0], geometry0.dofmaps[0])
+        np.testing.assert_array_equal(geometry1.x, geometry0.x)
+        np.testing.assert_array_equal(
+            geometry1.input_global_indices, geometry0.input_global_indices
+        )
+
+    with pytest.raises(ValueError):
+        interpolate_geometry(msh, cmap, num_threads=0)
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])

@@ -2,6 +2,232 @@
 
 ## v0.13.0 (draft)
 
+### Threaded mesh geometry utilities
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+In C++, `mesh::locate_entities`, `mesh::locate_entities_boundary`,
+`mesh::exterior_facet_indices` and `mesh::compute_incident_entities`
+accept an optional `num_threads`. Computing cell centroids for geometric
+partitioning uses the mesh construction threads. The results do not
+depend on the number of threads.
+
+**Breaking changes**
+
+- `locate_entities_boundary` no longer creates the vertex-to-cell
+  connectivity. Create it before passing located vertices to
+  `fem.locate_dofs_topological`, which otherwise raises an error:
+
+  ```python
+  msh.topology.create_connectivity(0, msh.topology.dim)
+  vertices = mesh.locate_entities_boundary(msh, 0, marker)
+  dofs = fem.locate_dofs_topological(V, 0, vertices)
+  ```
+
+- The C++ overloads of `mesh::exterior_facet_indices` and
+  `mesh::locate_entities` without a facet or entity type index are
+  deprecated. Pass the index, which is `0` for a mesh with one type of
+  facet or entity.
+
+[#4776](https://github.com/FEniCS/dolfinx/pull/4776).
+
+### Threaded bounding box trees
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+Building a `geometry::BoundingBoxTree` for the entities of a mesh is
+faster, including with one thread. In C++, the constructor accepts an
+optional `num_threads`. The tree does not depend on the number of
+threads.
+
+[#4777](https://github.com/FEniCS/dolfinx/pull/4777).
+
+### Threaded mesh refinement
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+In C++, `refinement::refine` accepts an optional `num_threads`, which is
+also used to create the refined mesh. For interval meshes, only this
+last step is threaded. The results do not depend on the number of
+threads.
+
+**Breaking changes**
+
+- The C++ functions `refinement::plaza::compute_refinement_data` and
+  `refinement::create_new_vertices` have a new required argument,
+  `num_threads`. Pass `1` for the previous behaviour.
+
+[#4778](https://github.com/FEniCS/dolfinx/pull/4778).
+
+### Threaded function space creation and collapse
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells) and [Jørgen S.
+Dokken](https://github.com/jorgensd)
+
+`functionspace`, `create_dofmaps`, `FunctionSpace.collapse` and
+`Function.collapse` accept an optional `num_threads`, as do the
+corresponding C++ functions. Collapsing uses the threads only when the
+collapsed dofmap has a block structure that the parent does not, e.g.
+for a vector-valued subspace of a mixed space. The results do not depend
+on the number of threads.
+
+**Breaking changes**
+
+- The C++ functions `fem::create_dofmap` and `fem::create_dofmaps` have a
+  new required argument, `num_threads`. Pass `1` for the previous
+  behaviour.
+
+[#4812](https://github.com/FEniCS/dolfinx/pull/4812).
+
+### Threaded geometry interpolation
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+`interpolate_geometry` accepts an optional `num_threads`, in C++ and
+Python. The threads are used to create the new geometry dofmap; the new
+coordinates are computed on one thread. The result does not depend on
+the number of threads.
+
+[#4842](https://github.com/FEniCS/dolfinx/pull/4842).
+
+### Faster and more robust GJK distance computations
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+The GJK distance algorithm uses a new simplex solver that improves
+accuracy for high-aspect-ratio cells, such as those in boundary-layer
+meshes, and removes the Boost.Multiprecision dependency
+([#3836](https://github.com/FEniCS/dolfinx/issues/3836)). The algorithm
+uses the input precision throughout. For very small or large
+coordinates, cast all point arrays to `float64` before calling if
+intermediate products could underflow or overflow in `float32`.
+
+**Breaking changes**
+
+- In Python, `compute_distance_gjk` returns a vector and a Boolean.
+  `compute_distances_gjk` returns an array of vectors and a Boolean
+  array. Each flag reports convergence within `max_iterations`, which
+  defaults to 15 simplex updates. If a query reaches the limit without
+  converging, it returns its last vector. The norm is an upper bound
+  on the distance up to floating-point rounding.
+- The C++ functions also return pairs. Omit the former explicit
+  scalar template arguments so the compiler can deduce the range types.
+- `determine_point_ownership` tests each candidate cell using a
+  distance cutoff of `100 * eps` times the largest absolute mesh
+  coordinate across all ranks. Previously it used the fixed distance
+  cutoff `sqrt(10 * eps)`. A cell must first pass the bounding-box
+  search with the supplied `padding`. With `find_closest_cell=False`,
+  points with no candidate within the cutoff are left unowned.
+- `compute_colliding_cells` replaces the fixed distance cutoff of
+  `1e-6` with `100 * eps` times the largest absolute coordinate of the
+  query point and the candidate cell's nodes. The cutoff can increase
+  or decrease depending on the coordinate magnitudes and dtype.
+
+In both collision cutoffs, `eps` is the machine epsilon of the mesh
+coordinate type.
+
+[#4771](https://github.com/FEniCS/dolfinx/pull/4771).
+
+### Threaded reverse Cuthill-McKee reordering
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+The default reverse Cuthill-McKee cell reordering in mesh construction
+uses the mesh construction threads. The reordering does not depend on
+the number of threads.
+[#4758](https://github.com/FEniCS/dolfinx/pull/4758).
+
+**Breaking changes**
+
+- In C++, `graph::reorder_rcm` takes a required `num_threads` argument.
+  In Python, `graph.reorder_rcm` accepts an optional `num_threads`.
+
+### Intel macOS wheels
+
+DOLFINx has stopped building wheels for Intel Macs (`macosx_x86_64`).
+On Intel Macs, follow the [source installation
+instructions](https://github.com/FEniCS/dolfinx#from-source).
+See [#4757](https://github.com/FEniCS/dolfinx/issues/4757).
+
+### Matrix insertion callbacks
+
+C++ matrix insertion callbacks (`la::MatSet`) are called as
+`(rows, bs0, cols, bs1, values)`, with the data block sizes supplied by the
+caller (assemblers, discrete operators and `set_diagonal`). Three-argument
+callbacks are no longer supported. `MatrixCSR::mat_add_values()` and
+`MatrixCSR::mat_set_values()` no longer take block sizes. `MatrixCSR::add` and
+`MatrixCSR::set` take their arguments in the same order as the callbacks.
+`la::petsc::Matrix::set_fn` accepts data of any block size, whatever the block
+size of the matrix, and replaces `set_block_fn` and `set_block_expand_fn`,
+which are removed.
+In Python, `MatrixCSR.add(x, rows, cols, bs)` is now
+`MatrixCSR.add(rows, bs0, cols, bs1, x)`, and likewise for `MatrixCSR.set`.
+Row and column data block sizes may differ, and `x` may be a flat array or
+have shape `(len(rows) * bs0, len(cols) * bs1)`.
+A `fem.assemble_matrix_fn` callback is now called as
+`fn(rows, bs0, cols, bs1, vals)` rather than `fn(rows, cols, vals)` (see
+`fem.MatrixInsertionCallback`), and `vals` has shape
+`(len(rows) * bs0, len(cols) * bs1)`. The shape was
+`(len(rows), len(cols))`, which was wrong for block sizes greater than 1.
+Matrix insertion callbacks, in C++ and in Python, should report errors by
+throwing or raising an exception. A C++ callback must return `void`; the return
+value of a Python callback is ignored.
+`la::petsc::Matrix::set_fn` callbacks now also throw on a PETSc error in Release
+builds.
+`fem.petsc.assemble_matrix` now assembles a form correctly into a matrix with
+different block sizes; previously the result could be silently wrong.
+See [#4801](https://github.com/FEniCS/dolfinx/issues/4801).
+
+### PETSc C-function bindings moved to `dolfinx.la.petsc`
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+`numba_utils`, `ctypes_utils` and `cffi_utils`, which expose PETSc's
+`MatSetValuesLocal` and `MatSetValuesBlockedLocal` to compiled kernels,
+have moved from `dolfinx.fem.petsc` to `dolfinx.la.petsc`. They are
+loaded on first access, so importing `dolfinx.fem.petsc` or
+`dolfinx.la.petsc` no longer loads the PETSc library through ctypes and
+CFFI or imports Numba.
+
+**Breaking changes**
+
+- The `dolfinx.fem.petsc` names are deprecated. They emit a
+  `DeprecationWarning` and return the classes from `dolfinx.la.petsc`.
+- Importing `dolfinx.fem.petsc` no longer registers CFFI's
+  `float _Complex` and `double _Complex` types with Numba; this now
+  happens when one of the three classes is first accessed. With cffi
+  older than 1.17, Numba kernels that pass complex data through CFFI
+  and do not use these classes must register the types themselves:
+
+  ```python
+  import cffi
+  import numba
+  import numba.core.typing.cffi_utils as cffi_support
+
+  ffi = cffi.FFI()
+  cffi_support.register_type(ffi.typeof("float _Complex"), numba.types.complex64)
+  cffi_support.register_type(ffi.typeof("double _Complex"), numba.types.complex128)
+  ```
+
+[#4750](https://github.com/FEniCS/dolfinx/pull/4750).
+
+### Debug mode queries
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+`has_debug` reports whether the DOLFINx C++ library was built with
+assertions on, in C++ and Python. Checks in C++ header (template) code
+follow the build mode of the code that includes it, which can differ.
+This mode is reported by `dolfinx::has_debug_caller` in C++, and for the
+Python wrappers by `dolfinx.has_debug_wrappers`.
+[#4833](https://github.com/FEniCS/dolfinx/pull/4833).
+
+**Breaking changes**
+
+- `dolfinx.has_debug` in Python previously reported the build mode of
+  the wrappers. Use `dolfinx.has_debug_wrappers` for this.
+- In C++, `dolfinx::has_debug` is no longer `consteval`.
+
 ## v0.12.0
 
 Since v0.11.0 we have merged 371 pull requests into DOLFINx, with contributions from 17 people.

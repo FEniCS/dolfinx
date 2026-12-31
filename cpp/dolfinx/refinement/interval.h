@@ -95,8 +95,8 @@ compute_refinement_data(const mesh::Mesh<T>& mesh,
   }
 
   // Construct the new vertices
-  const auto [new_vertex_map, new_vertex_coords, xshape]
-      = create_new_vertices(neighbor_comm, cell_ranks, mesh, refinement_marker);
+  const auto [new_vertex_map, new_vertex_coords, xshape] = create_new_vertices(
+      neighbor_comm, cell_ranks, mesh, refinement_marker, 1);
   MPI_Comm_free(&neighbor_comm);
 
   auto c_to_v = mesh.topology()->connectivity(1, 0);

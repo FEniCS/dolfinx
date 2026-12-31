@@ -696,9 +696,15 @@ class Function(ufl.Coefficient, Generic[Scalar]):
             raise RuntimeError("No subfunctions to extract")
         return tuple(self.sub(i) for i in range(num_sub_spaces))
 
-    def collapse(self) -> Function[Scalar]:
-        """Create a collapsed version of this Function."""
-        u_collapsed = self._cpp_object.collapse()
+    def collapse(self, num_threads: int = 1) -> Function[Scalar]:
+        """Create a collapsed version of this Function.
+
+        Args:
+            num_threads: Number of threads to use. Must be >= 1. See
+                :meth:`FunctionSpace.collapse` for when the threads are
+                used.
+        """
+        u_collapsed = self._cpp_object.collapse(num_threads)
         V_collapsed = FunctionSpace(
             self.function_space._mesh,
             self.ufl_element(),
@@ -732,16 +738,21 @@ def functionspace(
         | tuple[str, int, tuple]
         | tuple[str, int, tuple, bool]
     ),
+    num_threads: int = 1,
 ) -> FunctionSpace:
     """Create a finite element function space.
 
     Args:
         mesh: Mesh that space is defined on.
         element: Finite element description.
+        num_threads: Number of threads to use. Must be >= 1.
 
     Returns:
         A function space.
     """
+    if num_threads < 1:
+        raise ValueError("num_threads must be >= 1.")
+
     # Create UFL element
     dtype = mesh.geometry.x.dtype
     ufl_e: basix.ufl._ElementBase
@@ -773,6 +784,7 @@ def functionspace(
             mesh.comm,
             mesh.topology._cpp_object,
             dolfinx_element._cpp_object,
+            num_threads,
         )
     if not np.issubdtype(mesh.geometry.x.dtype, dolfinx_element.dtype):
         raise ValueError("Mesh and element dtype are not compatible.")
@@ -935,14 +947,22 @@ class FunctionSpace(ufl.FunctionSpace, Generic[Real]):
         """Mesh on which the function space is defined."""
         return self._mesh
 
-    def collapse(self) -> tuple[FunctionSpace[Real], list[npt.NDArray[np.int32]]]:
+    def collapse(
+        self, num_threads: int = 1
+    ) -> tuple[FunctionSpace[Real], list[npt.NDArray[np.int32]]]:
         """Create a new function space by collapsing a subspace.
+
+        Args:
+            num_threads: Number of threads to use. Must be >= 1.
+                Used only when the collapsed dofmap is rebuilt to have a
+                block structure, e.g. for a vector-valued subspace of a
+                mixed space; otherwise the collapse is serial.
 
         Returns:
             A new function space and the map from new to old
             degrees-of-freedom.
         """
-        cpp_space, dofs = self._cpp_object.collapse()
+        cpp_space, dofs = self._cpp_object.collapse(num_threads)
         V = FunctionSpace(self._mesh, self.ufl_element(), cpp_space)
         return V, dofs
 

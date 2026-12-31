@@ -89,7 +89,8 @@ def find_colliding_cells(mesh, bbox, dtype, num_threads):
     body_1 = list(expand_bboxes(bboxes, dtype))
 
     # Compute distances and check for collision
-    distances = compute_distances_gjk(body_1, bounding_box, num_threads)
+    distances, converged = compute_distances_gjk(body_1, bounding_box, num_threads)
+    assert converged.all()
     norm_dist = np.linalg.norm(distances, axis=1) ** 2
     tol = 10 * np.finfo(dtype).eps
     colliding_cells = np.flatnonzero(norm_dist < tol).astype(np.int32)
@@ -125,7 +126,9 @@ def test_padded_bbox(padding, dtype) -> None:
         # 2*epsilon
         element_0 = extract_geometricial_data(mesh_0, mesh_0.topology.dim, [collisions[0][0]])[0]
         element_1 = extract_geometricial_data(mesh_1, mesh_1.topology.dim, [collisions[0][1]])[0]
-        distance = np.linalg.norm(compute_distance_gjk(element_0, element_1))
+        d, converged = compute_distance_gjk(element_0, element_1)
+        assert converged
+        distance = np.linalg.norm(d)
         assert np.isclose(distance, 2 * eps, rtol=1.0e-5, atol=1.0e-7)
     else:
         assert len(collisions) == 0
@@ -311,6 +314,18 @@ def test_compute_closest_entity_1d(dim, dtype) -> None:
                 assert np.isin(closest_entities[i], colliding_entity_bboxes.links(i))
 
 
+def _entities_containing(mesh, dim, candidates, p):
+    """Return the entities in ``candidates`` that contain the point ``p``.
+
+    A bounding box can contain ``p`` when its entity does not, e.g. on a
+    process that holds only some of the cells around ``p``.
+    """
+    if len(candidates) == 0:
+        return candidates
+    d2 = squared_distance(mesh, dim, candidates, np.tile(p, (len(candidates), 1)))
+    return candidates[d2 < np.finfo(p.dtype).eps]
+
+
 @pytest.mark.parametrize("dim", [0, 1, 2])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_compute_closest_entity_2d(dim, dtype) -> None:
@@ -338,8 +353,9 @@ def test_compute_closest_entity_2d(dim, dtype) -> None:
         if len(colliding_cells) > 0:
             assert np.isin(closest_entities[0], colliding_cells)
     else:
-        if len(colliding_entity_bboxes.links(0)) > 0:
-            assert np.isin(closest_entities[0], colliding_entity_bboxes.links(0))
+        containing = _entities_containing(mesh, dim, colliding_entity_bboxes.links(0), p_c)
+        if len(containing) > 0:
+            assert np.isin(closest_entities[0], containing)
 
 
 @pytest.mark.parametrize("dim", [1, 2, 3])
@@ -368,8 +384,9 @@ def test_compute_closest_entity_3d(dim, dtype) -> None:
         if len(colliding_cells) > 0:
             assert np.isin(closest_entities[0], colliding_cells)
     else:
-        if len(colliding_entity_bboxes.links(0)) > 0:
-            assert np.isin(closest_entities[0], colliding_entity_bboxes.links(0))
+        containing = _entities_containing(mesh, dim, colliding_entity_bboxes.links(0), p_c)
+        if len(containing) > 0:
+            assert np.isin(closest_entities[0], containing)
 
 
 @pytest.mark.parametrize("dim", [1, 2, 3])

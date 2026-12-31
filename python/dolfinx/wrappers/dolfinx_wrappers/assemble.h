@@ -22,7 +22,6 @@
 #include <dolfinx/la/MatrixCSR.h>
 #include <dolfinx/la/SparsityPattern.h>
 #include <dolfinx/mesh/Mesh.h>
-#include <format>
 #include <functional>
 #include <memory>
 #include <nanobind/nanobind.h>
@@ -152,50 +151,7 @@ void declare_discrete_operators(nanobind::module_& m)
         // Build operator
         dolfinx::la::MatrixCSR<T> A(sp);
 
-        auto [bs0, bs1] = A.block_size();
-        if (bs0 == 1 and bs1 == 1)
-        {
-          dolfinx::fem::interpolation_matrix<T, U>(
-              V0, V1, A.template mat_add_values<1, 1>());
-        }
-        else if (bs0 == 2 and bs1 == 1)
-        {
-          dolfinx::fem::interpolation_matrix<T, U>(
-              V0, V1, A.template mat_add_values<2, 1>());
-        }
-        else if (bs0 == 1 and bs1 == 2)
-        {
-          dolfinx::fem::interpolation_matrix<T, U>(
-              V0, V1, A.template mat_add_values<1, 2>());
-        }
-        else if (bs0 == 2 and bs1 == 2)
-        {
-          dolfinx::fem::interpolation_matrix<T, U>(
-              V0, V1, A.template mat_add_values<2, 2>());
-        }
-        else if (bs0 == 3 and bs1 == 1)
-        {
-          dolfinx::fem::interpolation_matrix<T, U>(
-              V0, V1, A.template mat_add_values<3, 1>());
-        }
-        else if (bs0 == 1 and bs1 == 3)
-        {
-          dolfinx::fem::interpolation_matrix<T, U>(
-              V0, V1, A.template mat_add_values<1, 3>());
-        }
-        else if (bs0 == 3 and bs1 == 3)
-        {
-          dolfinx::fem::interpolation_matrix<T, U>(
-              V0, V1, A.template mat_add_values<3, 3>());
-        }
-        else
-        {
-          throw std::invalid_argument(std::format(
-              "Interpolation matrix not supported between block sizes "
-              "{} and {}.",
-              bs0, bs1));
-        }
-
+        dolfinx::fem::interpolation_matrix<T>(V0, V1, A.mat_add_values());
         return A;
       },
       nb::arg("V0"), nb::arg("V1"));
@@ -383,103 +339,23 @@ void declare_assembly_functions(nanobind::module_& m)
         std::span<const std::int8_t> _dof_marker1(dof_marker1.data(),
                                                   dof_marker1.size());
 
-        // Get index map block size. Note that mixed-topology meshes
-        // will have multiple DOF maps, but the block sizes are the same.
-        const std::array<int, 2> data_bs
-            = {a.function_spaces().at(0)->dofmaps().front()->index_map_bs(),
-               a.function_spaces().at(1)->dofmaps().front()->index_map_bs()};
-
-        if (data_bs[0] != data_bs[1])
-        {
-          throw std::invalid_argument(
-              "Non-square blocksize unsupported in Python.");
-        }
-
-        if (data_bs[0] == 1)
-        {
-          dolfinx::fem::assemble_matrix(
-              A.mat_add_values(), a,
-              std::span<const T>(constants.data(), constants.size()),
-              dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
-              _dof_marker1);
-        }
-        else if (data_bs[0] == 2)
-        {
-          auto mat_add = A.template mat_add_values<2, 2>();
-          dolfinx::fem::assemble_matrix(
-              mat_add, a, std::span(constants.data(), constants.size()),
-              dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
-              _dof_marker1);
-        }
-        else if (data_bs[0] == 3)
-        {
-          auto mat_add = A.template mat_add_values<3, 3>();
-          dolfinx::fem::assemble_matrix(
-              mat_add, a, std::span(constants.data(), constants.size()),
-              dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
-              _dof_marker1);
-        }
-        else if (data_bs[0] == 4)
-        {
-          auto mat_add = A.template mat_add_values<4, 4>();
-          dolfinx::fem::assemble_matrix(
-              mat_add, a, std::span(constants.data(), constants.size()),
-              dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
-              _dof_marker1);
-        }
-        else if (data_bs[0] == 5)
-        {
-          auto mat_add = A.template mat_add_values<5, 5>();
-          dolfinx::fem::assemble_matrix(
-              mat_add, a, std::span(constants.data(), constants.size()),
-              dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
-              _dof_marker1);
-        }
-        else if (data_bs[0] == 6)
-        {
-          auto mat_add = A.template mat_add_values<6, 6>();
-          dolfinx::fem::assemble_matrix(
-              mat_add, a, std::span(constants.data(), constants.size()),
-              dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
-              _dof_marker1);
-        }
-        else if (data_bs[0] == 7)
-        {
-          auto mat_add = A.template mat_add_values<7, 7>();
-          dolfinx::fem::assemble_matrix(
-              mat_add, a, std::span(constants.data(), constants.size()),
-              dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
-              _dof_marker1);
-        }
-        else if (data_bs[0] == 8)
-        {
-          auto mat_add = A.template mat_add_values<8, 8>();
-          dolfinx::fem::assemble_matrix(
-              mat_add, a, std::span(constants.data(), constants.size()),
-              dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
-              _dof_marker1);
-        }
-        else if (data_bs[0] == 9)
-        {
-          auto mat_add = A.template mat_add_values<9, 9>();
-          dolfinx::fem::assemble_matrix(
-              mat_add, a, std::span(constants.data(), constants.size()),
-              dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
-              _dof_marker1);
-        }
-        else
-          throw std::invalid_argument("Block size not supported in Python.");
+        dolfinx::fem::assemble_matrix(
+            A.mat_add_values(), a,
+            std::span<const T>(constants.data(), constants.size()),
+            dolfinx_wrappers::py_to_cpp_coeffs(coefficients), _dof_marker0,
+            _dof_marker1);
       },
       nb::arg("A"), nb::arg("a"), nb::arg("constants"), nb::arg("coeffs"),
       nb::arg("dof_marker0"), nb::arg("dof_marker1"), "Experimental.");
   m.def(
       "assemble_matrix",
-      [](std::function<int(
+      [](std::function<void(
              nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig,
                          nb::numpy>,
+             int,
              nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig,
                          nb::numpy>,
-             nb::ndarray<const T, nb::ndim<2>, nb::c_contig, nb::numpy>)>
+             int, nb::ndarray<const T, nb::ndim<2>, nb::c_contig, nb::numpy>)>
              fin,
          const dolfinx::fem::Form<T, U>& a,
          nb::ndarray<const T, nb::ndim<1>, nb::c_contig> constants,
@@ -489,19 +365,21 @@ void declare_assembly_functions(nanobind::module_& m)
          nb::ndarray<const std::int8_t, nb::ndim<1>, nb::c_contig> dof_marker0,
          nb::ndarray<const std::int8_t, nb::ndim<1>, nb::c_contig> dof_marker1)
       {
-        auto f = [&fin](const dolfinx::common::LocalIndexRange auto& rows,
-                        const dolfinx::common::LocalIndexRange auto& cols,
-                        std::span<const T> data)
+        auto f
+            = [&fin](const dolfinx::common::LocalIndexRange auto& rows, int bs0,
+                     const dolfinx::common::LocalIndexRange auto& cols, int bs1,
+                     std::span<const T> data)
         {
           const std::size_t num_rows = std::ranges::size(rows);
           const std::size_t num_cols = std::ranges::size(cols);
-          return fin(
-              nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig,
+          fin(nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig,
                           nb::numpy>(std::ranges::data(rows), {num_rows}),
+              bs0,
               nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig,
                           nb::numpy>(std::ranges::data(cols), {num_cols}),
+              bs1,
               nb::ndarray<const T, nb::ndim<2>, nb::c_contig, nb::numpy>(
-                  data.data(), {num_rows, num_cols}));
+                  data.data(), {num_rows * bs0, num_cols * bs1}));
         };
         dolfinx::fem::assemble_matrix(
             f, a, std::span(constants.data(), constants.size()),
