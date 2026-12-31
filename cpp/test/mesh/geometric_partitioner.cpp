@@ -177,11 +177,12 @@ TEST_CASE("SFC point partition", "[partition_sfc]")
 
 TEST_CASE("SFC point partition balance", "[partition_sfc]")
 {
-  // Points on all ranks cover the whole domain, in no particular order,
-  // with points on rank 0 only in the second case
+  // Points on all ranks cover the whole domain, in no particular order
+  // and concentrated close to a corner, with points on rank 0 only in
+  // the second case
   MPI_Comm comm = MPI_COMM_WORLD;
   const int rank = dolfinx::MPI::rank(comm);
-  constexpr int nparts = 7;
+  constexpr int nparts = 40;
 
   for (bool all_ranks : {true, false})
   {
@@ -191,7 +192,7 @@ TEST_CASE("SFC point partition balance", "[partition_sfc]")
       std::mt19937 generator(rank);
       std::vector<double> x(num_points * gdim);
       for (double& v : x)
-        v = generator() / 4294967296.0;
+        v = std::pow(generator() / 4294967296.0, 3);
       std::vector<std::int32_t> weights(num_points);
       for (std::int32_t& w : weights)
         w = 1 + generator() % 5;
@@ -211,7 +212,7 @@ TEST_CASE("SFC point partition balance", "[partition_sfc]")
                         MPI_SUM, comm);
           const std::int64_t sum
               = std::accumulate(total.begin(), total.end(), std::int64_t(0));
-          CHECK(*std::ranges::max_element(total) * nparts <= 1.05 * sum);
+          CHECK(*std::ranges::max_element(total) * nparts <= 1.015 * sum);
         };
 
         const std::vector<int> part
@@ -327,6 +328,38 @@ TEST_CASE("SFC curve properties", "[partition_sfc]")
   // A Morton curve, in contrast, jumps.
   CHECK(max_step(curve_order(&graph::partition_sfc_hilbert)) == 1);
   CHECK(max_step(curve_order(&graph::partition_sfc_morton)) > 1);
+}
+
+TEST_CASE("SFC partition balance with a coarse sample", "[partition_sfc]")
+{
+  // Samples are shared between ranks by number of points. Ranks other
+  // than rank 0 have few points with a large weight, and hence a coarse
+  // sample, which must be corrected to balance the partitions.
+  MPI_Comm comm = MPI_COMM_WORLD;
+  const int rank = dolfinx::MPI::rank(comm);
+  constexpr int nparts = 10;
+  const int num_points = rank == 0 ? 100000 : 4000;
+  const std::vector<std::int32_t> weights(num_points, rank == 0 ? 1 : 250);
+  std::mt19937 generator(rank);
+  std::vector<double> x(3 * num_points);
+  for (double& v : x)
+    v = generator() / 4294967296.0;
+
+  for (auto partition :
+       {&graph::partition_sfc_morton, &graph::partition_sfc_hilbert})
+  {
+    const std::vector<int> part
+        = partition(comm, nparts, x, 3, std::span<const std::int32_t>(weights));
+    REQUIRE(part.size() == weights.size());
+    std::vector<std::int64_t> local(nparts, 0), total(nparts, 0);
+    for (int i = 0; i < num_points; ++i)
+      local.at(part[i]) += weights[i];
+    MPI_Allreduce(local.data(), total.data(), nparts, MPI_INT64_T, MPI_SUM,
+                  comm);
+    const std::int64_t sum
+        = std::accumulate(total.begin(), total.end(), std::int64_t(0));
+    CHECK(*std::ranges::max_element(total) * nparts <= 1.015 * sum);
+  }
 }
 
 TEST_CASE("SFC partition of a long domain", "[partition_sfc]")

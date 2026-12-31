@@ -80,6 +80,13 @@ constexpr int pcx_rank_limit = 10000;
 /// Number of samples per output partition.
 constexpr int oversample = 256;
 
+/// Largest partition weight, relative to the average, for which the
+/// partitions are not corrected.
+constexpr double balance_tol = 1.01;
+
+/// Maximum number of times that partitions are corrected.
+constexpr int max_corrections = 6;
+
 /// @brief A plan for routing values to the MPI rank that "owns" them,
 /// via a sparse neighbourhood exchange.
 ///
@@ -680,7 +687,11 @@ std::vector<int> find_partitions(std::span<const std::uint64_t> keys,
   const int shift = key_bits - std::min(key_bits, 12);
   std::vector<int> first((std::size_t(1) << (key_bits - shift)) + 1, 0);
   for (std::uint64_t s : splitters)
-    ++first[(s >> shift) + 1];
+  {
+    // A splitter past the end of the curve is greater than all keys
+    if (s >> key_bits == 0)
+      ++first[(s >> shift) + 1];
+  }
   std::partial_sum(first.begin(), first.end(), first.begin());
 
   std::vector<int> part(keys.size());
@@ -860,18 +871,22 @@ partition_by_curve(MPI_Comm comm, int nparts, std::span<const double> x,
   // rank is empty the reduced max stays negative -- impossible for a
   // real key -- flagging the degenerate case before casting back to
   // std::uint64_t.
-  std::array<std::int64_t, 2> local_bounds
+  //
+  // The third entry is set if any rank has a negative weight.
+  std::array<std::int64_t, 3> local_bounds
       = {n > 0 ? -static_cast<std::int64_t>(sample_keys.front())
                : -std::numeric_limits<std::int64_t>::max(),
          n > 0 ? static_cast<std::int64_t>(sample_keys.back())
-               : std::numeric_limits<std::int64_t>::min()};
-  std::array<std::int64_t, 2> global_bounds;
-  MPI_Allreduce(local_bounds.data(), global_bounds.data(), 2, MPI_INT64_T,
+               : std::numeric_limits<std::int64_t>::min(),
+         nonnegative_weights ? 0 : 1};
+  std::array<std::int64_t, 3> global_bounds;
+  MPI_Allreduce(local_bounds.data(), global_bounds.data(), 3, MPI_INT64_T,
                 MPI_MAX, comm);
 
   // Degenerate case: no points anywhere
   if (global_bounds[1] < 0)
     return std::vector<int>(num_points, 0);
+  const bool nonnegative = global_bounds[2] == 0;
 
   std::uint64_t gmin = static_cast<std::uint64_t>(-global_bounds[0]);
   std::uint64_t gmax = static_cast<std::uint64_t>(global_bounds[1]);
@@ -917,48 +932,143 @@ partition_by_curve(MPI_Comm comm, int nparts, std::span<const double> x,
   if (total_weight <= 0)
     return std::vector<int>(num_points, 0);
 
-  // Each target lands in exactly one rank's [offset, offset+local_weight)
-  // range; contributions are otherwise left at 0 so the final Allreduce
-  // can just sum them.
-  std::vector<std::uint64_t> contrib(nparts - 1, 0);
-  const bool nonnegative_sample_weights = std::ranges::all_of(
-      rorder, [&recv_buf](std::int32_t i) { return recv_buf[2 * i + 1] >= 0; });
   std::vector<std::int64_t> rcum;
-  if (!nonnegative_sample_weights)
+  if (!nonnegative)
   {
     std::int64_t sum = 0;
     for (std::int32_t i : rorder)
       rcum.push_back(sum += recv_buf[2 * i + 1]);
   }
 
-  std::size_t pos = 0;
-  std::int64_t cumulative = rorder.empty() ? 0 : recv_buf[2 * rorder[0] + 1];
-  for (int p = 1; p < nparts; ++p)
+  // Find the key at each of the given positions (in ascending order) in
+  // the cumulative weight of the distributed sample. Each target lands
+  // in exactly one rank's [offset, offset+local_weight) range;
+  // contributions are otherwise left at 0 so the Allreduce can just sum
+  // them.
+  auto find_splitters = [&](std::span<const std::int64_t> targets)
   {
-    std::int64_t target = scaled_target(total_weight, p, nparts);
-    if (target >= offset and target < offset + local_weight)
+    std::vector<std::uint64_t> contrib(targets.size(), 0);
+    std::size_t pos = 0;
+    std::int64_t cumulative = rorder.empty() ? 0 : recv_buf[2 * rorder[0] + 1];
+    for (std::size_t p = 0; p < targets.size(); ++p)
     {
-      if (nonnegative_sample_weights)
+      const std::int64_t target = targets[p] - offset;
+      if (target < 0 or target >= local_weight)
+        continue;
+      if (nonnegative)
       {
-        while (pos + 1 < rorder.size() and cumulative <= target - offset)
+        while (pos + 1 < rorder.size() and cumulative <= target)
           cumulative += recv_buf[2 * rorder[++pos] + 1];
-        contrib[p - 1] = static_cast<std::uint64_t>(recv_buf[2 * rorder[pos]]);
+        contrib[p] = static_cast<std::uint64_t>(recv_buf[2 * rorder[pos]]);
       }
       else
       {
-        auto it = std::ranges::upper_bound(rcum, target - offset);
+        auto it = std::ranges::upper_bound(rcum, target);
         std::size_t i = std::min(
             static_cast<std::size_t>(std::ranges::distance(rcum.begin(), it)),
             rorder.size() - 1);
-        contrib[p - 1] = static_cast<std::uint64_t>(recv_buf[2 * rorder[i]]);
+        contrib[p] = static_cast<std::uint64_t>(recv_buf[2 * rorder[i]]);
       }
     }
-  }
-  std::vector<std::uint64_t> splitters(nparts - 1);
-  MPI_Allreduce(contrib.data(), splitters.data(), nparts - 1, MPI_UINT64_T,
-                MPI_SUM, comm);
+    std::vector<std::uint64_t> splitters(targets.size());
+    MPI_Allreduce(contrib.data(), splitters.data(), targets.size(),
+                  MPI_UINT64_T, MPI_SUM, comm);
+    return splitters;
+  };
 
-  return find_partitions(keys, key_bits, splitters);
+  std::vector<std::int64_t> targets(nparts - 1);
+  for (int p = 1; p < nparts; ++p)
+    targets[p - 1] = scaled_target(total_weight, p, nparts);
+  std::vector<std::uint64_t> splitters = find_splitters(targets);
+  std::vector<int> part = find_partitions(keys, key_bits, splitters);
+  if (!nonnegative)
+    return part;
+
+  // The sample is not exact: each rank contributes an error to the
+  // position of a splitter, and the sum of the errors grows with the
+  // number of ranks that have points close to the splitter. The global
+  // weight of each partition gives the exact weight before each
+  // splitter. Use this to correct the splitters until the balance is
+  // good enough. All ranks have the same data, and so take the same
+  // decisions.
+
+  // Allow for a difference of one point
+  const double max_weight
+      = balance_tol * static_cast<double>(total_weight) / nparts + 1;
+
+  // Splitters that have been tried, ordered by key
+  struct Splitter
+  {
+    std::uint64_t key;
+    std::int64_t before;   // Weight of all points with a smaller key
+    std::int64_t position; // Position of the key in the sample
+    auto operator<=>(const Splitter&) const = default;
+  };
+  std::vector<Splitter> tried
+      = {{0, 0, 0}, {std::uint64_t(1) << key_bits, total_weight, total_weight}};
+  std::vector<std::int64_t> positions = targets;
+  for (int k = 0;; ++k)
+  {
+    std::vector<std::int64_t> weight(nparts, 0);
+    for (std::size_t i = 0; i < num_points; ++i)
+      weight[part[i]] += weights ? (*weights)[i] : 1;
+    MPI_Allreduce(MPI_IN_PLACE, weight.data(), nparts, MPI_INT64_T, MPI_SUM,
+                  comm);
+    if (k == 0
+        and static_cast<double>(*std::ranges::max_element(weight))
+                <= max_weight)
+    {
+      return part;
+    }
+
+    std::int64_t before = 0;
+    for (std::size_t p = 0; p < splitters.size(); ++p)
+    {
+      before += weight[p];
+      tried.push_back({splitters[p], before, positions[p]});
+    }
+    std::ranges::sort(tried);
+
+    // For each target, find the last tried splitter s0 with a weight that
+    // does not exceed the target, and the next one, s1. Take the closest,
+    // and estimate where between s0 and s1 the target is.
+    std::vector<std::uint64_t> best(splitters.size());
+    std::int64_t max_diff = 0;
+    std::int64_t before_prev = 0;
+    auto it = tried.begin();
+    for (std::size_t p = 0; p < targets.size(); ++p)
+    {
+      while (it->before <= targets[p])
+        ++it;
+      const Splitter& s0 = *std::prev(it);
+      const Splitter& s1 = *it;
+      const Splitter& s
+          = targets[p] - s0.before <= s1.before - targets[p] ? s0 : s1;
+      best[p] = s.key;
+      max_diff = std::max(max_diff, s.before - before_prev);
+      before_prev = s.before;
+
+      // The sample follows the density of the points, but its resolution
+      // is limited. Interpolate the position in the sample first, and the
+      // key when s0 and s1 are close.
+      const double t = static_cast<double>(targets[p] - s0.before)
+                       / static_cast<double>(s1.before - s0.before);
+      positions[p] = s0.position
+                     + static_cast<std::int64_t>(
+                         t * static_cast<double>(s1.position - s0.position));
+      splitters[p] = s0.key
+                     + static_cast<std::uint64_t>(
+                         t * static_cast<double>(s1.key - s0.key));
+    }
+    max_diff = std::max(max_diff, total_weight - before_prev);
+
+    if (k == max_corrections or static_cast<double>(max_diff) <= max_weight)
+      return find_partitions(keys, key_bits, best);
+
+    if (k < max_corrections / 2)
+      splitters = find_splitters(positions);
+    part = find_partitions(keys, key_bits, splitters);
+  }
 }
 
 /// @brief Reorder points by their space-filling-curve keys.
