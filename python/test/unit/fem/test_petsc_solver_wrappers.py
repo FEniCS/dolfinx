@@ -235,45 +235,35 @@ class TestPETScSolverWrappers:
         k, m = dolfinx.fem.Function(V), dolfinx.fem.Function(V)
         c = dolfinx.fem.Constant(msh, PETSc.ScalarType(0))
 
-        def f(x):
-            return 1 + x[0] + 3 * x[1]
-
-        def g(x):
-            return 2 - x[0] + x[1]
-
         # Exact solutions, also used as the boundary values
         u_ex, p_ex = dolfinx.fem.Function(V), dolfinx.fem.Function(Q)
-        u_ex.interpolate(f)
-        p_ex.interpolate(g)
+        u_ex.interpolate(lambda x: 1 + x[0] + 3 * x[1])
+        p_ex.interpolate(lambda x: 2 - x[0] + x[1])
 
-        tdim = msh.topology.dim
-        msh.topology.create_connectivity(tdim - 1, tdim)
-        facets = dolfinx.mesh.exterior_facet_indices(msh.topology)
-        bcs = [
-            dolfinx.fem.dirichletbc(w, dolfinx.fem.locate_dofs_topological(W, tdim - 1, facets))
-            for w, W in ((u_ex, V), (p_ex, Q))
-        ]
+        def bc(w):
+            dofs = dolfinx.fem.locate_dofs_geometrical(
+                w.function_space, lambda x: np.isclose(x[0], 0)
+            )
+            return dolfinx.fem.dirichletbc(w, dofs)
 
         u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
         p, q = ufl.TrialFunction(Q), ufl.TestFunction(Q)
         if kind is None:
             a = (k + c * m) * ufl.inner(u, v) * ufl.dx
-            L = (k + c * m) * ufl.inner(u_ex, v) * ufl.dx
-            bcs = bcs[:1]
+            L = ufl.action(a, u_ex)
+            exact = [u_ex]
         else:
-            a = [
-                [k * ufl.inner(u, v) * ufl.dx, c * m * ufl.inner(p, v) * ufl.dx],
-                [None, m * ufl.inner(p, q) * ufl.dx],
-            ]
-            L = [
-                k * ufl.inner(u_ex, v) * ufl.dx + c * m * ufl.inner(p_ex, v) * ufl.dx,
-                m * ufl.inner(p_ex, q) * ufl.dx,
-            ]
+            a00 = k * ufl.inner(u, v) * ufl.dx
+            a01 = c * m * ufl.inner(p, v) * ufl.dx
+            a11 = m * ufl.inner(p, q) * ufl.dx
+            a = [[a00, a01], [None, a11]]
+            L = [ufl.action(a00, u_ex) + ufl.action(a01, p_ex), ufl.action(a11, p_ex)]
+            exact = [u_ex, p_ex]
 
         problem = dolfinx.fem.petsc.LinearProblem(
             a,
             L,
-            bcs=bcs,
+            bcs=[bc(w) for w in exact],
             kind=kind,
             petsc_options_prefix=f"test_changed_coefficients_{kind}_",
             petsc_options={
@@ -286,12 +276,11 @@ class TestPETScSolverWrappers:
 
         tol = 500 * np.finfo(dolfinx.default_scalar_type).eps
         for i in (1, 2):
-            k.interpolate(lambda x, i=i: i + x[0])
-            m.interpolate(lambda x, i=i: 3 - i * x[1])
+            k.interpolate(lambda x: i + x[0])
+            m.interpolate(lambda x: 3 - i * x[1])
             c.value = i
             wh = problem.solve()
-            pairs = [(wh, u_ex)] if kind is None else zip(wh, (u_ex, p_ex), strict=True)
-            for w, w_ex in pairs:
+            for w, w_ex in zip([wh] if kind is None else wh, exact, strict=True):
                 assert close(msh.comm, w.x.array, w_ex.x.array, tol)
 
     @pytest.mark.parametrize(

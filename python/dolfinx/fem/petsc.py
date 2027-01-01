@@ -1641,6 +1641,7 @@ class LinearProblem(typing.Generic[_U]):
             constants=constants if block else [constants],  # type: ignore[arg-type]
             coeffs=coeffs if block else [coeffs],  # type: ignore[arg-type]
         )
+        del constants, coeffs  # Free the packed data before the solve
         dolfinx.la.petsc._ghost_update(
             self.b,
             PETSc.InsertMode.ADD,  # type: ignore[arg-type]
