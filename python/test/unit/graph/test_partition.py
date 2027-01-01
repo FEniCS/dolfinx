@@ -148,7 +148,7 @@ def test_hybrid_callback() -> None:
     assert msh.topology.index_map(2).size_global == 2 * 12 * 12
 
 
-@pytest.mark.parametrize("name", ["partition_morton", "partition_hilbert"])
+@pytest.mark.parametrize("name", ["partition_morton", "partition_hilbert", "partition_kmeans"])
 def test_geometric_partitioner(name) -> None:
     """Geometric handles stay usable directly and through mesh creation."""
     part = getattr(graph, name)

@@ -170,7 +170,8 @@ def create_geometric_cell_partitioner(
     Args:
         part: A custom geometric graph partitioning function. The
             built-in geometric partitioners (``dolfinx.graph``'s
-            ``partition_morton``, ``partition_hilbert`` and
+            ``partition_morton``, ``partition_hilbert``,
+            ``partition_kmeans`` and
             ``partitioner_parmetis_geom``) already return a
             :class:`~dolfinx.graph.GeometricPartitioner` and do not
             need to be wrapped.

@@ -17,6 +17,7 @@
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/common/local_range.h>
 #include <dolfinx/fem/CoordinateElement.h>
+#include <dolfinx/graph/kmeans.h>
 #include <dolfinx/graph/partition.h>
 #include <dolfinx/graph/partitioners.h>
 #include <dolfinx/graph/sfc.h>
@@ -271,6 +272,7 @@ TEST_CASE("Geometric partitioning with distributed geometry",
   };
 
   check_partitioner(graph::partition_sfc_hilbert);
+  check_partitioner(graph::partition_kmeans);
 #ifdef HAS_PARMETIS
   check_partitioner(graph::parmetis::geom_partitioner);
 #endif
@@ -357,6 +359,88 @@ TEST_CASE("SFC partition balance with a coarse sample", "[partition_sfc]")
         = partition(comm, nparts, x, 3, std::span<const std::int32_t>(weights));
     CHECK(imbalance(comm, nparts, part, weights) <= 1.015);
   }
+}
+
+TEST_CASE("Balanced k-means point partition", "[partition_kmeans]")
+{
+  // Points on all ranks in no particular order, with points on rank 0
+  // only in the second case
+  MPI_Comm comm = MPI_COMM_WORLD;
+  const int rank = dolfinx::MPI::rank(comm);
+  constexpr int nparts = 12;
+
+  for (bool all_ranks : {true, false})
+  {
+    for (int gdim = 1; gdim <= 3; ++gdim)
+    {
+      const int num_points = all_ranks or rank == 0 ? 20000 : 0;
+      std::mt19937 generator(rank);
+      std::vector<double> x(num_points * gdim);
+      for (double& v : x)
+        v = generator() / 4294967296.0;
+      std::vector<std::int32_t> weights(num_points);
+      for (std::int32_t& w : weights)
+        w = 1 + generator() % 5;
+
+      // Largest weight relative to the average, and mean squared distance
+      // to the centroid of the partition
+      auto quality = [&](const std::vector<int>& part, bool weighted)
+      {
+        REQUIRE(part.size() == std::size_t(num_points));
+        std::vector<double> data(5 * nparts, 0);
+        for (int i = 0; i < num_points; ++i)
+        {
+          REQUIRE(part[i] >= 0);
+          REQUIRE(part[i] < nparts);
+          double* v = data.data() + 5 * part[i];
+          const double w = weighted ? weights[i] : 1;
+          v[0] += w;
+          for (int d = 0; d < gdim; ++d)
+          {
+            v[1 + d] += w * x[gdim * i + d];
+            v[4] += w * x[gdim * i + d] * x[gdim * i + d];
+          }
+        }
+        MPI_Allreduce(MPI_IN_PLACE, data.data(), data.size(), MPI_DOUBLE,
+                      MPI_SUM, comm);
+        double total = 0;
+        double max = 0;
+        double dist2 = 0;
+        for (int p = 0; p < nparts; ++p)
+        {
+          const double* v = data.data() + 5 * p;
+          total += v[0];
+          max = std::max(max, v[0]);
+          dist2 += v[4] - (v[1] * v[1] + v[2] * v[2] + v[3] * v[3]) / v[0];
+        }
+        return std::pair(max * nparts / total, dist2 / total);
+      };
+
+      const std::span<const std::int32_t> w(weights);
+      for (bool weighted : {false, true})
+      {
+        std::optional<std::span<const std::int32_t>> node_weights;
+        if (weighted)
+          node_weights = w;
+        const auto [balance0, dist0] = quality(
+            graph::partition_sfc_hilbert(comm, nparts, x, gdim, node_weights),
+            weighted);
+        const auto [balance1, dist1] = quality(
+            graph::partition_kmeans(comm, nparts, x, gdim, node_weights),
+            weighted);
+        CHECK(balance1 <= 1.021);
+
+        // Partitions are more compact. In 1D, both are intervals.
+        if (gdim > 1)
+          CHECK(dist1 < 0.97 * dist0);
+      }
+    }
+  }
+
+  // Points that cannot be separated, and more partitions than points
+  const std::vector<double> x(30, 1.0);
+  CHECK(graph::partition_kmeans(comm, nparts, x, 3).size() == 10);
+  CHECK(graph::partition_kmeans(comm, 1, x, 3) == std::vector<int>(10, 0));
 }
 
 TEST_CASE("SFC partition of a long domain", "[partition_sfc]")
