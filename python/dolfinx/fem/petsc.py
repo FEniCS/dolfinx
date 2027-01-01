@@ -1130,16 +1130,17 @@ def _apply_lifting_petsc(
     ``j``, from :func:`_lifting_bc_markers` and
     :func:`_lifting_bc_values`.
     """
+    # Coefficients for each block row of a nest or blocked vector
+    coeffs_ = typing.cast(
+        Sequence[Sequence[dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]] | None],
+        [None] * len(a) if coeffs is None else coeffs,
+    )
     if b.getType() == PETSc.Vec.Type.NEST:
         x0 = [] if x0 is None else x0.getNestSubVecs()  # type: ignore[attr-defined]
         if constants is None:
             constants = [pack_constants(forms) for forms in a]  # type: ignore
         assert constants is not None
         constants_ = typing.cast(Sequence[Sequence[npt.NDArray | None]], constants)
-        coeffs_ = typing.cast(
-            Sequence[Sequence[dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]] | None],
-            [None] * len(a) if coeffs is None else coeffs,
-        )
         for b_sub, a_sub, const, coeff in zip(
             b.getNestSubVecs(),
             a,
@@ -1185,14 +1186,6 @@ def _apply_lifting_petsc(
                             else typing.cast(Sequence[npt.NDArray | None], constants[i])
                         )
                         assert const is not None
-                        coeff = (
-                            None
-                            if coeffs is None
-                            else typing.cast(
-                                Sequence[dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]],
-                                coeffs,
-                            )[i]
-                        )
                         const_ = [
                             np.empty(0, dtype=PETSc.ScalarType) if val is None else val
                             for val in const
@@ -1207,7 +1200,7 @@ def _apply_lifting_petsc(
                             xlocal,
                             float(alpha),
                             const_,
-                            coeff,  # type: ignore[arg-type]
+                            coeffs_[i],  # type: ignore[arg-type]
                         )
                         size = off1 - off0
                         b_l.array_w[off0:off1] = bx_[:size]

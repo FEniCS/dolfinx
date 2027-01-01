@@ -117,7 +117,7 @@ void pack_impl(std::span<T> coeffs, std::int32_t cell, auto bs,
 /// (see get_cell_orientation_info).
 /// @param[in] cells Cell index for each entity. A negative entry marks
 /// an entity absent from `u`'s mesh (e.g. the far side of an
-/// interface), and is skipped.
+/// interface), for which zeros are packed.
 /// @param[in] active Positions in `cells` to pack. Data for position
 /// `e` is packed into row `e` of `c`, and other rows are not modified.
 /// @param[in] offset Offset of `u`'s data within each row of `c`.
@@ -155,13 +155,15 @@ void pack_coefficient_entity(std::span<T> c, int cstride,
       {
         for (std::int32_t e : active)
         {
+          auto cell_coeff
+              = c.subspan(std::size_t(e) * cstride + offset, space_dim);
           if (std::int32_t cell = cells(e); cell >= 0)
           {
-            auto cell_coeff
-                = c.subspan(std::size_t(e) * cstride + offset, space_dim);
             pack_impl(cell_coeff, cell, bs, v, cell_info, dofmap,
                       transformation, transform_set);
           }
+          else
+            std::ranges::fill(cell_coeff, T(0));
         }
       });
 }
@@ -215,12 +217,11 @@ std::pair<std::size_t, int> coefficient_storage_size(const Form<T, U>& form,
 /// @param[in] active Positions in Form::domain of the entities to pack.
 /// @param[in,out] c Coefficient data for all entities of the integral,
 /// with the layout described in fem::pack_coefficients. Only the rows of
-/// the `active` entities are modified.
-/// @param[in] cstride Number of coefficient data entries per entity.
+/// the `active` entities are modified, and in these only the data of
+/// coefficients that are active in the integral.
 template <dolfinx::scalar T, std::floating_point U>
 void pack_coefficients(const Form<T, U>& form, IntegralType integral_type,
-                       int idx, const IndexList auto& active, std::span<T> c,
-                       int cstride)
+                       int idx, const IndexList auto& active, std::span<T> c)
 {
   const std::vector<std::shared_ptr<const Function<T, U>>>& coefficients
       = form.coefficients();
@@ -228,6 +229,7 @@ void pack_coefficients(const Form<T, U>& form, IntegralType integral_type,
     return;
 
   const std::vector<int> offsets = form.coefficient_offsets();
+  const int cstride = offsets.back();
   switch (integral_type)
   {
   case IntegralType::cell:
@@ -269,7 +271,6 @@ void pack_coefficients(const Form<T, U>& form, IntegralType integral_type,
     // facet integrals
     for (int coeff : form.active_coeffs(IntegralType::interior_facet, idx))
     {
-      auto mesh = coefficients[coeff]->function_space()->mesh();
       std::span<const std::int32_t> facets_b
           = form.domain_coeff(IntegralType::interior_facet, idx, coeff);
       md::mdspan<const std::int32_t,
@@ -409,12 +410,11 @@ void pack_coefficients(const Form<T, U>& form,
   for (auto& [integral_key, coeff_data] : coeffs)
   {
     auto [integral_type, idx] = integral_key;
-    auto& [c, cstride] = coeff_data;
+    std::span<T> c(coeff_data.first);
     const std::int32_t num_entities = form.domain(integral_type, idx, 0).size()
                                       / entity_width(integral_type);
     impl::pack_coefficients(form, integral_type, idx,
-                            std::views::iota(std::int32_t(0), num_entities),
-                            std::span(c), cstride);
+                            std::views::iota(std::int32_t(0), num_entities), c);
   }
 }
 

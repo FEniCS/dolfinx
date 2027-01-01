@@ -345,9 +345,6 @@ void apply_lifting(
         "Mismatch in size between a and bc markers/values in assembler.");
   }
 
-  const std::map<std::pair<IntegralType, int>,
-                 std::pair<std::span<const T>, int>>
-      no_coeffs;
   for (std::size_t j = 0; j < a.size(); ++j)
   {
     if (!a[j] or bc_markers1[j].empty())
@@ -373,8 +370,9 @@ void apply_lifting(
       _x0 = x0[j];
 
     impl::lift_bc(b, a[j]->get(), constants[j],
-                  coeffs.empty() ? no_coeffs : coeffs[j], bc_values1[j],
-                  bc_markers1[j], _x0, alpha);
+                  coeffs.empty() ? std::nullopt
+                                 : std::optional(std::cref(coeffs[j])),
+                  bc_values1[j], bc_markers1[j], _x0, alpha);
   }
 }
 

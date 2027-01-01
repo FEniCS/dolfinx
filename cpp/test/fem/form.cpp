@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <basix/finite-element.h>
+#include <basix/mdspan.h>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
@@ -346,17 +347,27 @@ TEST_CASE("Pack form coefficients for selected entities", "[form_coefficient]")
     auto [type, idx] = key;
     REQUIRE(cstride == 4);
     const std::size_t row
-        = type == fem::IntegralType::interior_facet ? 2 * cstride : cstride;
+        = c.size() / (M.domain(type, idx, 0).size() / fem::entity_width(type));
 
     // Only the rows of the selected entities are modified
     const std::vector<std::int32_t> active = {0, 2};
     std::vector<double> some(c.size(), -1);
-    fem::impl::pack_coefficients(M, type, idx, active, std::span(some),
-                                 cstride);
+    fem::impl::pack_coefficients(M, type, idx, active, std::span(some));
     for (std::size_t i = 0; i < c.size(); ++i)
     {
       const bool selected = std::ranges::find(active, i / row) != active.end();
       CHECK(some[i] == (selected ? c[i] : -1));
     }
   }
+
+  // Zeros are packed for a cell that is not in the coefficient mesh
+  const std::vector<std::int32_t> absent = {0, -1};
+  std::vector<double> c(8, -1);
+  fem::impl::pack_coefficient_entity(
+      std::span(c), 4, *f, {}, md::mdspan(absent.data(), absent.size()),
+      std::views::iota(std::int32_t(0), std::int32_t(2)), 0);
+  CHECK(std::ranges::all_of(std::span(c).first(4),
+                            [](double v) { return v > 0; }));
+  CHECK(std::ranges::all_of(std::span(c).last(4),
+                            [](double v) { return v == 0; }));
 }

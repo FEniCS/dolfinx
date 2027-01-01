@@ -422,8 +422,8 @@ constrained_entities(IntegralType type, std::span<const std::int32_t> entities1,
 /// @param[in,out] b Vector to be modified.
 /// @param[in] a Bilinear form that generates A.
 /// @param[in] constants Constants that appear in `a`.
-/// @param[in] coefficients Coefficients that appear in `a`. If empty,
-/// they are packed here, for the constrained entities only.
+/// @param[in] coefficients Coefficients that appear in `a`. If not
+/// provided, they are packed here, for the constrained entities only.
 /// @param[in] bc_values1 Boundary condition 'values'.
 /// @param[in] bc_markers1 Indices (columns of A, rows of x) to
 /// which bcs belong.
@@ -432,12 +432,13 @@ constrained_entities(IntegralType type, std::span<const std::int32_t> entities1,
 /// @param[in] alpha Scaling to apply.
 template <dolfinx::scalar T, std::floating_point U, typename V>
   requires AssemblyVector<V, T>
-void lift_bc(V&& b, const Form<T, U>& a, std::span<const T> constants,
-             const std::map<std::pair<IntegralType, int>,
-                            std::pair<std::span<const T>, int>>& coefficients,
-             std::span<const T> bc_values1,
-             std::span<const std::int8_t> bc_markers1, std::span<const T> x0,
-             T alpha)
+void lift_bc(
+    V&& b, const Form<T, U>& a, std::span<const T> constants,
+    std::optional<std::reference_wrapper<const std::map<
+        std::pair<IntegralType, int>, std::pair<std::span<const T>, int>>>>
+        coefficients,
+    std::span<const T> bc_values1, std::span<const std::int8_t> bc_markers1,
+    std::span<const T> x0, T alpha)
 {
   auto lifting_fn = [alpha, &b, &bc_values1, &bc_markers1,
                      &x0](auto rows, auto bs0, auto cols, auto bs1, auto Ae)
@@ -496,7 +497,7 @@ void lift_bc(V&& b, const Form<T, U>& a, std::span<const T> constants,
   std::vector<std::unique_ptr<T[]>> storage;
   std::map<std::pair<IntegralType, int>, std::pair<std::span<const T>, int>>
       packed;
-  if (coefficients.empty())
+  if (!coefficients)
   {
     for (IntegralType type : types)
     {
@@ -505,15 +506,7 @@ void lift_bc(V&& b, const Form<T, U>& a, std::span<const T> constants,
         auto [size, cstride] = coefficient_storage_size(a, type, i);
         storage.push_back(std::make_unique_for_overwrite<T[]>(size));
         std::span<T> c(storage.back().get(), size);
-
-        // Zero first, as packing skips a cell that is not in the mesh of
-        // a coefficient
-        const std::vector<std::int32_t>& rows = active.at({type, i, 0});
-        const std::size_t row
-            = type == IntegralType::interior_facet ? 2 * cstride : cstride;
-        for (std::int32_t e : rows)
-          std::ranges::fill(c.subspan(e * row, row), T(0));
-        pack_coefficients(a, type, i, rows, c, cstride);
+        pack_coefficients(a, type, i, active.at({type, i, 0}), c);
         packed[{type, i}] = {c, cstride};
       }
     }
@@ -528,7 +521,7 @@ void lift_bc(V&& b, const Form<T, U>& a, std::span<const T> constants,
   md::mdspan<const U, md::extents<std::size_t, md::dynamic_extent, 3>> _x(
       x.data(), x.size() / 3, 3);
   impl::assemble_matrix(lifting_fn, a, _x, constants,
-                        coefficients.empty() ? packed : coefficients, {}, {},
+                        coefficients ? coefficients->get() : packed, {}, {},
                         select);
 }
 
