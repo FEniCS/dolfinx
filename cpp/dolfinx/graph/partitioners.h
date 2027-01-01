@@ -53,13 +53,16 @@ enum class strategy : std::uint8_t
   quality,
   safety,
   speed,
-  scalability
+  scalability,
+  speed_scalability ///< Both speed and scalability, the DOLFINx default
 };
 
 /// @brief Create a graph partitioning function that uses PT-SCOTCH.
 ///
-/// @note The default strategy is strategy::speed rather than
-/// strategy::none (SCOTCH's own default). For a mesh dual graph,
+/// @note The default strategy is strategy::speed_scalability rather
+/// than strategy::none (SCOTCH's own default). Without the scalability
+/// flag, SCOTCH can copy the whole graph to every rank when refining a
+/// partition, and run out of memory. For a mesh dual graph,
 /// strategy::speed has been measured to be around 20% faster with no
 /// measurable change in the number of cut edges. Note also that
 /// strategy::quality is slower *and* cuts more edges than
@@ -71,7 +74,8 @@ enum class strategy : std::uint8_t
 /// this does not affect the run time appreciably.
 /// @param[in] seed Random number generator seed
 /// @return A graph partitioning function
-graph::partition_fn partitioner(scotch::strategy strategy = strategy::speed,
+graph::partition_fn partitioner(scotch::strategy strategy
+                                = strategy::speed_scalability,
                                 double imbalance = 0.025, int seed = 0);
 #endif
 

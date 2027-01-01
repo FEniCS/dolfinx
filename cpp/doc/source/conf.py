@@ -158,7 +158,7 @@ nitpick_ignore_regex = [
     # C++ ignores non-types when looking up a name followed by `::`.
     (
         "cpp:identifier",
-        r"^(mesh::(EntityMap|GhostMode(::none)?)|strategy::speed|tag::consensus_nbx)$",
+        r"^(mesh::(EntityMap|GhostMode(::none)?)|strategy::speed_scalability|tag::consensus_nbx)$",
     ),
     # The namespace part of a qualified name, e.g. `graph` in
     # `graph::AdjacencyList`. The C++ domain creates a reference for
