@@ -103,7 +103,7 @@ def test_reorder_rcm_disconnected() -> None:
     by_component = np.argsort(component, kind="stable")
     for nodes in np.split(by_component, np.cumsum(sizes)[:-1]):
         c_links = np.concatenate([g.links(i) for i in nodes])
-        c_offsets = np.append(0, np.cumsum(degree[nodes])).astype(np.int32)
+        c_offsets = np.concatenate(([0], np.cumsum(degree[nodes])), dtype=np.int32)
         c = adjacencylist(np.searchsorted(nodes, c_links).astype(np.int32), c_offsets)
         start = nodes[np.argmin(degree[nodes])]
         parts.append((degree[start], start, nodes[np.argsort(reorder_rcm(c))]))
