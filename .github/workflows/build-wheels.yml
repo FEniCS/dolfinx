@@ -171,6 +171,8 @@ jobs:
         uses: TheMrMilchmann/setup-msvc-dev@b01428496a7be6ea8716337c299ffccc9fadc0c8 # v4.1.1
         with:
           arch: x64
+          # MSVC 14.52 crashes compiling mdspan in the interpolation demos.
+          toolset: "14.44"
 
       - uses: actions/setup-python@v7
 
