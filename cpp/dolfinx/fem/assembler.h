@@ -290,7 +290,10 @@ bc_lifting_data(
 /// generates the matrix \f$A_{j}\f$. All forms in `a` must share the
 /// same test function space. The trial function spaces can differ.
 /// @param[in] constants Constant data appearing in the forms `a`.
-/// @param[in] coeffs Coefficient data appearing in the forms `a`.
+/// @param[in] coeffs Coefficient data appearing in the forms `a`. If
+/// empty, the coefficients are packed by this function, for only the
+/// entities that have a constrained dof. Otherwise must have the same
+/// length as `a`.
 /// @param[in] bc_markers1 Constrained dof markers on the trial space of
 /// `a[j]`, owned and ghost (unrolled): `bc_markers1[j][i]` is non-zero
 /// if dof `i` is constrained. An empty `bc_markers1[j]` means block `j`
@@ -330,6 +333,12 @@ void apply_lifting(
         "Mismatch in size between x0 and bilinear form in assembler.");
   }
 
+  if (!coeffs.empty() and coeffs.size() != a.size())
+  {
+    throw std::invalid_argument(
+        "Mismatch in size between a and coeffs in assembler.");
+  }
+
   if (bc_markers1.size() != a.size() or bc_values1.size() != a.size())
   {
     throw std::invalid_argument(
@@ -360,8 +369,10 @@ void apply_lifting(
     if (!x0.empty())
       _x0 = x0[j];
 
-    impl::lift_bc(b, a[j]->get(), constants[j], coeffs[j], bc_values1[j],
-                  bc_markers1[j], _x0, alpha);
+    impl::lift_bc(b, a[j]->get(), constants[j],
+                  coeffs.empty() ? std::nullopt
+                                 : std::optional(std::cref(coeffs[j])),
+                  bc_values1[j], bc_markers1[j], _x0, alpha);
   }
 }
 
@@ -480,7 +491,8 @@ void apply_lifting(
 /// difference between this function and apply_lifting() is that
 /// apply_lifting() requires packed form constant and coefficient data
 /// to be passed to the function, whereas this function packs the
-/// constant and coefficient form data and then calls apply_lifting().
+/// constant and coefficient form data. Coefficients are packed for only
+/// the entities that have a constrained dof.
 ///
 /// @note Ghost contributions are not accumulated (not sent to owner).
 /// Caller is responsible for reverse-scatter to update the ghosts.
@@ -518,37 +530,16 @@ void apply_lifting(
         std::vector<std::reference_wrapper<const DirichletBC<T, U>>>>& bcs1,
     const std::vector<std::span<const T>>& x0, T alpha)
 {
-  std::vector<
-      std::map<std::pair<IntegralType, int>, std::pair<std::vector<T>, int>>>
-      coeffs;
   std::vector<std::vector<T>> constants;
   for (const auto& _a : a)
-  {
-    if (_a)
-    {
-      auto coefficients = allocate_coefficient_storage(_a->get());
-      pack_coefficients(_a->get(), coefficients);
-      coeffs.push_back(coefficients);
-      constants.push_back(pack_constants(_a->get()));
-    }
-    else
-    {
-      coeffs.emplace_back();
-      constants.emplace_back();
-    }
-  }
+    constants.push_back(_a ? pack_constants(_a->get()) : std::vector<T>());
 
   std::vector<std::span<const T>> _constants(constants.begin(),
                                              constants.end());
-  std::vector<std::map<std::pair<IntegralType, int>,
-                       std::pair<std::span<const T>, int>>>
-      _coeffs;
-  std::ranges::transform(coeffs, std::back_inserter(_coeffs),
-                         [](auto& c) { return make_coefficients_span(c); });
 
   auto [bc_markers1, bc_values1] = impl::bc_lifting_data(a, bcs1);
   apply_lifting(
-      b, a, _constants, _coeffs,
+      b, a, _constants, {},
       std::vector<std::span<const std::int8_t>>(bc_markers1.begin(),
                                                 bc_markers1.end()),
       std::vector<std::span<const T>>(bc_values1.begin(), bc_values1.end()), x0,

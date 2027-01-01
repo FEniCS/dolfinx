@@ -25,13 +25,16 @@ from dolfinx.fem import (
     functionspace,
     locate_dofs_geometrical,
     locate_dofs_topological,
+    pack_coefficients,
 )
 from dolfinx.mesh import (
     CellType,
     GhostMode,
+    create_submesh,
     create_unit_cube,
     create_unit_square,
     exterior_facet_indices,
+    locate_entities,
 )
 from ufl import dx, inner
 
@@ -167,6 +170,51 @@ def test_lifting_coefficients(bs, ghost_mode):
     assert b_max > 0
     atol = 50 * np.finfo(default_real_type).eps * b_max
     np.testing.assert_allclose(b.array[:n], -alpha * b_ref.array[:n], rtol=0, atol=atol)
+
+
+def test_lifting_packs_constrained_entities():
+    """Test lifting that packs coefficients against pre-packed coefficients.
+
+    Lifting without packed coefficients packs them for only the entities
+    with a constrained dof. The coefficients include one with dof
+    transformations, and one on a submesh that is missing from one side
+    of some facets. The conditions are on one side of the domain, so in
+    parallel some processes can have no constrained dofs.
+    """
+    msh = create_unit_cube(
+        MPI.COMM_WORLD, 5, 3, 3, ghost_mode=GhostMode.shared_facet, dtype=default_real_type
+    )
+    tdim = msh.topology.dim
+    msh.topology.create_connectivity(tdim - 1, tdim)
+
+    # Submesh, whose boundary has facets with a constrained dof
+    cells = locate_entities(msh, tdim, lambda x: x[1] <= 1 / 3 + 1e-6)
+    submesh, entity_map = create_submesh(msh, tdim, cells)[:2]
+
+    V = functionspace(msh, ("Lagrange", 2))
+    f = Function(functionspace(msh, ("N1curl", 2)))
+    f.interpolate(lambda x: np.stack([1 + x[1], x[2] - x[0], 2 + x[0] * x[1]]))
+    h = Function(functionspace(submesh, ("Lagrange", 1)))
+    h.interpolate(lambda x: 1 + x[0] + 2 * x[1])
+
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    n = ufl.FacetNormal(msh)
+    dx, ds, dS = (ufl.Measure(name, domain=msh) for name in ("dx", "ds", "dS"))
+    a = inner(f, f) * inner(u, v) * dx + inner(f, n) * inner(u, v) * ds
+    a += ufl.avg(f[0]) * inner(ufl.jump(u.dx(0)), ufl.avg(v)) * dS
+    a += (h("+") + 2 * h("-")) * inner(ufl.avg(u), ufl.avg(v)) * dS
+    a = form(a, entity_maps=[entity_map])
+
+    g = Function(V)
+    g.interpolate(lambda x: 2 + x[1])
+    bc = dirichletbc(g, locate_dofs_geometrical(V, lambda x: np.isclose(x[0], 0)))
+
+    b, b_packed = create_vector(V, dtype=a.dtype), create_vector(V, dtype=a.dtype)
+    apply_lifting(b.array, [a], [[bc]])
+    apply_lifting(b_packed.array, [a], [[bc]], coeffs=[pack_coefficients(a)])
+    b_max = msh.comm.allreduce(np.abs(b.array).max(), op=MPI.MAX)
+    assert b_max > 0
+    np.testing.assert_array_equal(b.array, b_packed.array)
 
 
 def test_constant_bc_constructions():

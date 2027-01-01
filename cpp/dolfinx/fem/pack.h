@@ -18,6 +18,7 @@
 #include <basix/mdspan.h>
 #include <cassert>
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/dispatch.h>
 #include <dolfinx/mesh/EntityMap.h>
@@ -25,6 +26,7 @@
 #include <dolfinx/mesh/Topology.h>
 #include <functional>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <numeric>
 #include <optional>
@@ -32,6 +34,7 @@
 #include <span>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 /// @file pack.h
@@ -100,27 +103,30 @@ void pack_impl(std::span<T> coeffs, std::int32_t cell, auto bs,
     transform(coeffs, cell_info, cell, 1);
 }
 
-/// @brief Pack a single coefficient for a set of active entities.
+/// @brief Pack a single coefficient for a set of entities.
 ///
 /// @tparam T Scalar type of the coefficient.
 /// @tparam U Floating point type of the mesh geometry.
 /// @param[out] c Coefficient storage to pack into, shape
-/// `(cells.extent(0), cstride)`, flattened row-major.
+/// `(active.size(), cstride)`, flattened row-major.
 /// @param[in] cstride Row length of `c`, i.e. the total number of
 /// coefficient values packed per entity across *all* coefficients
 /// sharing `c` (not just `u`'s own `space_dim` values).
 /// @param[in] u Function to extract coefficient data from.
 /// @param[in] cell_info Cell permutation information, indexed by cell
 /// (see get_cell_orientation_info).
-/// @param[in] cells Cell index for each active entity. A negative
-/// entry marks an entity absent from `u`'s mesh (e.g. the far side of
-/// an interface), and is skipped.
+/// @param[in] cells Cell index for each entity. A negative entry marks
+/// an entity absent from `u`'s mesh (e.g. the far side of an
+/// interface), for which zeros are packed.
+/// @param[in] active Positions in `cells` to pack. Data for the `i`th
+/// position is packed into row `i` of `c`.
 /// @param[in] offset Offset of `u`'s data within each row of `c`.
 template <dolfinx::scalar T, std::floating_point U>
 void pack_coefficient_entity(std::span<T> c, int cstride,
                              const Function<T, U>& u,
                              std::span<const std::uint32_t> cell_info,
-                             auto cells, std::int32_t offset)
+                             auto cells, const IndexList auto& active,
+                             std::int32_t offset)
 {
   static_assert(cells.rank() == 1);
 
@@ -144,19 +150,150 @@ void pack_coefficient_entity(std::span<T> c, int cstride,
   // Specialise the block size so that `pack_impl` can unroll over it
   common::impl::dispatch_bs(
       dofmap.bs(),
-      [&cells, &c, &cstride, &offset, &space_dim, &v, &cell_info, &dofmap,
-       &transformation, transform_set](auto bs)
+      [&cells, &active, &c, &cstride, &offset, &space_dim, &v, &cell_info,
+       &dofmap, &transformation, transform_set](auto bs)
       {
-        for (std::size_t e = 0; e < cells.extent(0); ++e)
+        for (std::size_t row = 0; std::int32_t e : active)
         {
+          auto cell_coeff = c.subspan(cstride * row++ + offset, space_dim);
           if (std::int32_t cell = cells(e); cell >= 0)
           {
-            auto cell_coeff = c.subspan(e * cstride + offset, space_dim);
             pack_impl(cell_coeff, cell, bs, v, cell_info, dofmap,
                       transformation, transform_set);
           }
+          else
+            std::ranges::fill(cell_coeff, T(0));
         }
       });
+}
+
+/// @brief Pack the coefficients of a Form for some of the entities of an
+/// integral.
+///
+/// @note Collective, including on ranks where `active` is empty, as cell
+/// permutation data may be created.
+///
+/// @param[in] form Form to pack the coefficients for.
+/// @param[in] integral_type Integral type.
+/// @param[in] idx Integral index (see Form::domain).
+/// @param[in] active Positions in Form::domain of the entities to pack.
+/// @param[in,out] c Coefficient data, with a row for each entity in
+/// `active`. The layout of a row is described in fem::pack_coefficients.
+/// Only the data of coefficients that are active in the integral is
+/// modified.
+template <dolfinx::scalar T, std::floating_point U>
+void pack_coefficients(const Form<T, U>& form, IntegralType integral_type,
+                       int idx, const IndexList auto& active, std::span<T> c)
+{
+  const std::vector<std::shared_ptr<const Function<T, U>>>& coefficients
+      = form.coefficients();
+  if (coefficients.empty())
+    return;
+
+  const std::vector<int> offsets = form.coefficient_offsets();
+  const int cstride = offsets.back();
+  switch (integral_type)
+  {
+  case IntegralType::cell:
+  {
+    // `form.mesh()` is fixed for the whole call, so its dimension
+    // is fetched once rather than once per active coefficient.
+    const int form_tdim = form.mesh()->topology()->dim();
+
+    // Iterate over coefficients that are active in cell integrals
+    for (int coeff : form.active_coeffs(IntegralType::cell, idx))
+    {
+      // Get coefficient mesh
+      auto mesh = coefficients[coeff]->function_space()->mesh();
+      assert(mesh);
+
+      // A cell-integral coefficient must be defined over cells (or
+      // a mesh view of them), not lower-codimension entities such
+      // as facets -- that combination doesn't make sense and is a
+      // logic error, so fail loudly rather than pack it anyway.
+      if (int codim = form_tdim - mesh->topology()->dim(); codim > 0)
+      {
+        throw std::invalid_argument("Should not be packing coefficients with "
+                                    "codim>0 in a cell integral");
+      }
+
+      std::span<const std::int32_t> cells_b
+          = form.domain_coeff(IntegralType::cell, idx, coeff);
+      md::mdspan cells(cells_b.data(), cells_b.size());
+      std::span<const std::uint32_t> cell_info
+          = impl::get_cell_orientation_info(*coefficients[coeff]);
+      impl::pack_coefficient_entity(c, cstride, *coefficients[coeff], cell_info,
+                                    cells, active, offsets[coeff]);
+    }
+    break;
+  }
+  case IntegralType::interior_facet:
+  {
+    // Iterate over coefficients that are active in interior
+    // facet integrals
+    for (int coeff : form.active_coeffs(IntegralType::interior_facet, idx))
+    {
+      std::span<const std::int32_t> facets_b
+          = form.domain_coeff(IntegralType::interior_facet, idx, coeff);
+      md::mdspan<const std::int32_t,
+                 md::extents<std::size_t, md::dynamic_extent, 4>>
+          facets(facets_b.data(), facets_b.size() / 4, 4);
+
+      std::span<const std::uint32_t> cell_info
+          = impl::get_cell_orientation_info(*coefficients[coeff]);
+
+      // Data for the '+' and '-' sides of coefficient `coeff` are
+      // interleaved per-coefficient (not stored as two contiguous
+      // blocks), i.e. layout is [coeff0 '+', coeff0 '-', coeff1
+      // '+', coeff1 '-', ...]. `2 * offsets[coeff]` is therefore
+      // the start of coefficient `coeff`'s '+' data, immediately
+      // followed by its '-' data at `offsets[coeff] +
+      // offsets[coeff + 1]`.
+
+      // Pack coefficient ['+']
+      auto cells0 = md::submdspan(facets, md::full_extent, 0);
+      impl::pack_coefficient_entity(c, 2 * cstride, *coefficients[coeff],
+                                    cell_info, cells0, active,
+                                    2 * offsets[coeff]);
+
+      // Pack coefficient ['-']
+      auto cells1 = md::submdspan(facets, md::full_extent, 2);
+      impl::pack_coefficient_entity(c, 2 * cstride, *coefficients[coeff],
+                                    cell_info, cells1, active,
+                                    offsets[coeff] + offsets[coeff + 1]);
+    }
+    break;
+  }
+  case IntegralType::exterior_facet:
+  case IntegralType::vertex:
+  case IntegralType::ridge:
+  {
+    // Iterate over coefficients that are active in exterior_facet,
+    // vertex, and ridge integrals (all use the same (cell,
+    // local_entity_index) entity layout)
+    for (int coeff : form.active_coeffs(integral_type, idx))
+    {
+      // Get coefficient mesh
+      auto mesh = coefficients[coeff]->function_space()->mesh();
+      assert(mesh);
+
+      std::span<const std::int32_t> entities_b
+          = form.domain_coeff(integral_type, idx, coeff);
+      md::mdspan<const std::int32_t,
+                 md::extents<std::size_t, md::dynamic_extent, 2>>
+          entities(entities_b.data(), entities_b.size() / 2, 2);
+      std::span<const std::uint32_t> cell_info
+          = impl::get_cell_orientation_info(*coefficients[coeff]);
+      impl::pack_coefficient_entity(c, cstride, *coefficients[coeff], cell_info,
+                                    md::submdspan(entities, md::full_extent, 0),
+                                    active, offsets[coeff]);
+    }
+    break;
+  }
+  default:
+    throw std::invalid_argument(
+        "Could not pack coefficient. Integral type not supported.");
+  }
 }
 } // namespace impl
 
@@ -251,123 +388,17 @@ void pack_coefficients(const Form<T, U>& form,
                        std::map<std::pair<IntegralType, int>,
                                 std::pair<std::vector<T>, int>>& coeffs)
 {
-  const std::vector<std::shared_ptr<const Function<T, U>>>& coefficients
-      = form.coefficients();
-  const std::vector<int> offsets = form.coefficient_offsets();
+  if (form.coefficients().empty())
+    return;
 
   for (auto& [integral_key, coeff_data] : coeffs)
   {
     auto [integral_type, idx] = integral_key;
-    std::vector<T>& c = coeff_data.first;
-    int cstride = coeff_data.second;
-    if (!coefficients.empty())
-    {
-      switch (integral_type)
-      {
-      case IntegralType::cell:
-      {
-        // `form.mesh()` is fixed for the whole call, so its dimension
-        // is fetched once rather than once per active coefficient.
-        const int form_tdim = form.mesh()->topology()->dim();
-
-        // Iterate over coefficients that are active in cell integrals
-        for (int coeff : form.active_coeffs(IntegralType::cell, idx))
-        {
-          // Get coefficient mesh
-          auto mesh = coefficients[coeff]->function_space()->mesh();
-          assert(mesh);
-
-          // A cell-integral coefficient must be defined over cells (or
-          // a mesh view of them), not lower-codimension entities such
-          // as facets -- that combination doesn't make sense and is a
-          // logic error, so fail loudly rather than pack it anyway.
-          if (int codim = form_tdim - mesh->topology()->dim(); codim > 0)
-          {
-            throw std::invalid_argument(
-                "Should not be packing coefficients with "
-                "codim>0 in a cell integral");
-          }
-
-          std::span<const std::int32_t> cells_b
-              = form.domain_coeff(IntegralType::cell, idx, coeff);
-          md::mdspan cells(cells_b.data(), cells_b.size());
-          std::span<const std::uint32_t> cell_info
-              = impl::get_cell_orientation_info(*coefficients[coeff]);
-          impl::pack_coefficient_entity(std::span(c), cstride,
-                                        *coefficients[coeff], cell_info, cells,
-                                        offsets[coeff]);
-        }
-        break;
-      }
-      case IntegralType::interior_facet:
-      {
-        // Iterate over coefficients that are active in interior
-        // facet integrals
-        for (int coeff : form.active_coeffs(IntegralType::interior_facet, idx))
-        {
-          auto mesh = coefficients[coeff]->function_space()->mesh();
-          std::span<const std::int32_t> facets_b
-              = form.domain_coeff(IntegralType::interior_facet, idx, coeff);
-          md::mdspan<const std::int32_t,
-                     md::extents<std::size_t, md::dynamic_extent, 4>>
-              facets(facets_b.data(), facets_b.size() / 4, 4);
-
-          std::span<const std::uint32_t> cell_info
-              = impl::get_cell_orientation_info(*coefficients[coeff]);
-
-          // Data for the '+' and '-' sides of coefficient `coeff` are
-          // interleaved per-coefficient (not stored as two contiguous
-          // blocks), i.e. layout is [coeff0 '+', coeff0 '-', coeff1
-          // '+', coeff1 '-', ...]. `2 * offsets[coeff]` is therefore
-          // the start of coefficient `coeff`'s '+' data, immediately
-          // followed by its '-' data at `offsets[coeff] +
-          // offsets[coeff + 1]`.
-
-          // Pack coefficient ['+']
-          auto cells0 = md::submdspan(facets, md::full_extent, 0);
-          impl::pack_coefficient_entity(std::span(c), 2 * cstride,
-                                        *coefficients[coeff], cell_info, cells0,
-                                        2 * offsets[coeff]);
-
-          // Pack coefficient ['-']
-          auto cells1 = md::submdspan(facets, md::full_extent, 2);
-          impl::pack_coefficient_entity(std::span(c), 2 * cstride,
-                                        *coefficients[coeff], cell_info, cells1,
-                                        offsets[coeff] + offsets[coeff + 1]);
-        }
-        break;
-      }
-      case IntegralType::exterior_facet:
-      case IntegralType::vertex:
-      case IntegralType::ridge:
-      {
-        // Iterate over coefficients that are active in exterior_facet,
-        // vertex, and ridge integrals (all use the same (cell,
-        // local_entity_index) entity layout)
-        for (int coeff : form.active_coeffs(integral_type, idx))
-        {
-          // Get coefficient mesh
-          auto mesh = coefficients[coeff]->function_space()->mesh();
-          assert(mesh);
-
-          std::span<const std::int32_t> entities_b
-              = form.domain_coeff(integral_type, idx, coeff);
-          md::mdspan<const std::int32_t,
-                     md::extents<std::size_t, md::dynamic_extent, 2>>
-              entities(entities_b.data(), entities_b.size() / 2, 2);
-          std::span<const std::uint32_t> cell_info
-              = impl::get_cell_orientation_info(*coefficients[coeff]);
-          impl::pack_coefficient_entity(
-              std::span(c), cstride, *coefficients[coeff], cell_info,
-              md::submdspan(entities, md::full_extent, 0), offsets[coeff]);
-        }
-        break;
-      }
-      default:
-        throw std::invalid_argument(
-            "Could not pack coefficient. Integral type not supported.");
-      }
-    }
+    std::span<T> c(coeff_data.first);
+    const std::int32_t num_entities = form.domain(integral_type, idx, 0).size()
+                                      / entity_width(integral_type);
+    impl::pack_coefficients(form, integral_type, idx,
+                            std::views::iota(std::int32_t(0), num_entities), c);
   }
 }
 
@@ -447,7 +478,9 @@ void pack_coefficients(
         = impl::get_cell_orientation_info(coeffs[coeff].get());
     impl::pack_coefficient_entity(
         std::span(c), cstride, coeffs[coeff].get(), cell_info,
-        md::mdspan(coeff_cells.data(), coeff_cells.size()), offsets[coeff]);
+        md::mdspan(coeff_cells.data(), coeff_cells.size()),
+        std::views::iota(std::int32_t(0), std::int32_t(coeff_cells.size())),
+        offsets[coeff]);
   }
 }
 

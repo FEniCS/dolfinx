@@ -1033,7 +1033,8 @@ def apply_lifting(
             ``None``, the constant data will be packed by the function.
         coeffs: Packed coefficient data appearing in the forms ``a``. If
             ``None``, the coefficient data will be packed by the
-            function.
+            function, for only the entities that have a constrained
+            degree-of-freedom.
 
     Note:
         Ghost contributions are not accumulated (not sent to owner).
@@ -1129,18 +1130,17 @@ def _apply_lifting_petsc(
     ``j``, from :func:`_lifting_bc_markers` and
     :func:`_lifting_bc_values`.
     """
+    # Coefficients for each block row of a nest or blocked vector
+    coeffs_ = typing.cast(
+        Sequence[Sequence[dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]] | None],
+        [None] * len(a) if coeffs is None else coeffs,
+    )
     if b.getType() == PETSc.Vec.Type.NEST:
         x0 = [] if x0 is None else x0.getNestSubVecs()  # type: ignore[attr-defined]
         if constants is None:
             constants = [pack_constants(forms) for forms in a]  # type: ignore
-        if coeffs is None:
-            coeffs = [pack_coefficients(forms) for forms in a]  # type: ignore
-        assert coeffs is not None
         assert constants is not None
         constants_ = typing.cast(Sequence[Sequence[npt.NDArray | None]], constants)
-        coeffs_ = typing.cast(
-            Sequence[Sequence[dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]]], coeffs
-        )
         for b_sub, a_sub, const, coeff in zip(
             b.getNestSubVecs(),
             a,
@@ -1186,14 +1186,6 @@ def _apply_lifting_petsc(
                             else typing.cast(Sequence[npt.NDArray | None], constants[i])
                         )
                         assert const is not None
-                        coeff = (
-                            pack_coefficients(a_)
-                            if coeffs is None
-                            else typing.cast(
-                                Sequence[dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]],
-                                coeffs,
-                            )[i]
-                        )
                         const_ = [
                             np.empty(0, dtype=PETSc.ScalarType) if val is None else val
                             for val in const
@@ -1208,7 +1200,7 @@ def _apply_lifting_petsc(
                             xlocal,
                             float(alpha),
                             const_,
-                            coeff,  # type: ignore[arg-type]
+                            coeffs_[i],  # type: ignore[arg-type]
                         )
                         size = off1 - off0
                         b_l.array_w[off0:off1] = bx_[:size]

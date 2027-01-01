@@ -109,8 +109,7 @@ void zero_bc_dofs(auto& Ab, const auto& dofs0, auto bs0,
 /// @param[in] cells Cell indices. These are the indices into the
 /// geometry dofmap `geometry.dofmap`.
 /// @param[in] active Positions in `cells` to execute the kernel over.
-/// The same positions index the entities of `arg0` and `arg1`, and
-/// `coeffs`.
+/// The same positions index the entities of `arg0` and `arg1`.
 /// @param[in] arg0 Test function (row) data: dofmap, block size, cell
 /// indices, the dof transformation `P_0 A` applied in-place to the
 /// computed tensor `A`, and cell permutation information.
@@ -124,8 +123,8 @@ void zero_bc_dofs(auto& Ab, const auto& dofs0, auto bs0,
 /// @param kernel Kernel function to execute over each cell.
 /// @param constants Constant data.
 /// @param[in] coeffs Coefficient data in the kernel. It has shape
-/// `(cells.size(), num_cell_coeffs)`. `coeffs(i, j)` is the `j`th
-/// coefficient for cell `i`.
+/// `(active.size(), num_cell_coeffs)`. `coeffs(i, j)` is the `j`th
+/// coefficient for the `i`th cell in `active`.
 /// @param Ab Buffer for local element matrix. Size must be at least
 /// `(bs0 * num_dofs0) * (bs1 * num_dofs1)`, where `bs0 * num_dofs0` is
 /// the number of rows and `bs1 * num_dofs1` is the number of columns in
@@ -184,7 +183,7 @@ void assemble_cells_matrix(
   // Iterate over active cells
   assert(std::ranges::size(cells0) == std::ranges::size(cells));
   assert(std::ranges::size(cells1) == std::ranges::size(cells));
-  for (std::int32_t c : active)
+  for (std::size_t w_row = 0; std::int32_t c : active)
   {
     // Cell index in integration domain mesh (c), test function mesh
     // (c0) and trial function mesh (c1)
@@ -201,7 +200,7 @@ void assemble_cells_matrix(
 
     // Tabulate tensor
     std::ranges::fill(Ab, T(0));
-    kernel(Ab.data(), coeffs_data + c * cstride, constants.data(),
+    kernel(Ab.data(), coeffs_data + cstride * w_row++, constants.data(),
            cdofs_b.data(), nullptr, nullptr, nullptr);
 
     // Compute A = P_0 \tilde{A} P_1^T (dof transformation)
@@ -242,8 +241,7 @@ void assemble_cells_matrix(
 /// @param[in] entities Integration entities (in the integration domain
 /// mesh). These are pairs (cell, local entity index).
 /// @param[in] active Positions in `entities` to execute the kernel over.
-/// The same positions index the entities of `arg0` and `arg1`, and
-/// `coeffs`.
+/// The same positions index the entities of `arg0` and `arg1`.
 /// @param[in] arg0 Test function (row) data: dofmap, block size, entity
 /// indices, the dof transformation `P0.A` applied in-place to the
 /// computed tensor, and cell permutation information.
@@ -256,8 +254,8 @@ void assemble_cells_matrix(
 /// applied.
 /// @param[in] kernel Kernel function to execute over each cell.
 /// @param[in] constants Constant data.
-/// @param[in] coeffs Coefficient data array of shape `(cells.size(),
-/// cstride)`.
+/// @param[in] coeffs Coefficient data array of shape `(active.size(),
+/// cstride)`, with a row for each entity in `active`.
 /// @param[in] perms Entity permutation integer. Empty if entity
 /// permutations are not required.
 /// @param Ab Buffer for local element matrix. Size must be at least
@@ -320,7 +318,7 @@ void assemble_entities_matrix(
   const T* coeffs_data = coeffs.data_handle();
   const std::size_t cstride = coeffs.extent(1);
 
-  for (std::int32_t f : active)
+  for (std::size_t w_row = 0; std::int32_t f : active)
   {
     // Cell in the integration domain, local entity index relative to the
     // integration domain cell, and cells in the test and trial function
@@ -342,7 +340,7 @@ void assemble_entities_matrix(
 
     // Tabulate tensor
     std::ranges::fill(Ab, T(0));
-    kernel(Ab.data(), coeffs_data + f * cstride, constants.data(),
+    kernel(Ab.data(), coeffs_data + cstride * w_row++, constants.data(),
            cdofs_b.data(), &local_entity, &perm, nullptr);
     if (p0_set)
       P0(Ab, cell_info0, cell0, ndim1);
@@ -372,8 +370,7 @@ void assemble_entities_matrix(
 /// @param[in] geometry Mesh geometry dofmap and coordinates.
 /// @param[in] facets Facet indices (in the integration domain mesh).
 /// @param[in] active Positions in `facets` to execute the kernel over.
-/// The same positions index the entities of `arg0` and `arg1`, and
-/// `coeffs`.
+/// The same positions index the entities of `arg0` and `arg1`.
 /// @param[in] arg0 Test function (row) data: dofmap, block size, facet
 /// indices, the dof transformation `P0.A` applied in-place to the
 /// computed tensor, and cell permutation information. Cells that don't
@@ -390,8 +387,8 @@ void assemble_entities_matrix(
 /// applied.
 /// @param[in] kernel Kernel function to execute over each cell.
 /// @param[in] constants Constant data.
-/// @param[in] coeffs  The coefficient data array of shape (cells.size(),
-/// cstride).
+/// @param[in] coeffs Coefficient data array of shape `(active.size(), 2,
+/// cstride)`, with a row for each facet in `active`.
 /// @param[in] perms Facet permutation integer. Empty if facet
 /// permutations are not required.
 /// @param Ab Buffer for local element matrix. Size must be at least `4
@@ -509,7 +506,7 @@ void assemble_interior_facets_matrix(
   const bool p0_set = is_transform_set(P0);
   const bool p1t_set = is_transform_set(P1T);
 
-  for (std::int32_t f : active)
+  for (std::size_t w_row = 0; std::int32_t f : active)
   {
     // Cells in integration domain,  test function domain and trial
     // function domain
@@ -563,7 +560,7 @@ void assemble_interior_facets_matrix(
                           ? std::array<std::uint8_t, 2>{0, 0}
                           : std::array{perms(cells[0], local_facet[0]),
                                        perms(cells[1], local_facet[1])};
-    kernel(Ab.data(), coeffs_data + f * cstride, constants.data(),
+    kernel(Ab.data(), coeffs_data + cstride * w_row++, constants.data(),
            cdofs_b.data(), local_facet.data(), perm.data(), nullptr);
 
     // Local element layout is a 2x2 block matrix with structure
@@ -640,8 +637,9 @@ void assemble_interior_facets_matrix(
 /// @param[in] select Function returning the entities of an integral to
 /// assemble over, as an IndexList of positions in Form::domain. It is
 /// called with the integral type, the integral index, the kernel index
-/// (see Form::domain) and the number of entities. The default selects
-/// all entities.
+/// (see Form::domain) and the number of entities. `coefficients` must
+/// have a row for each of these entities, in the same order. The default
+/// selects all entities.
 template <dolfinx::scalar T, std::floating_point U,
           std::invocable<IntegralType, int, int, std::int32_t> F = AllEntities>
 void assemble_matrix(
@@ -736,22 +734,23 @@ void assemble_matrix(
       std::span cells0 = a.domain_arg(IntegralType::cell, 0, i, cell_type_idx);
       std::span cells1 = a.domain_arg(IntegralType::cell, 1, i, cell_type_idx);
       auto& [coeffs, cstride] = coefficients.at({IntegralType::cell, i});
-      assert(cells.size() * cstride == coeffs.size());
       const IndexList auto active
           = select(IntegralType::cell, i, cell_type_idx, cells.size());
+      const std::size_t num_active = std::ranges::size(active);
+      assert(num_active * cstride == coeffs.size());
       common::impl::dispatch_bs(
           bs0, bs1,
           [&mat_set, &geometry, &cells, &active, &dofs0, &cells0, &P0,
            &cell_info0, &dofs1, &cells1, &P1T, &cell_info1, &bc0, &bc1, &fn,
-           &coeffs, cstride, &constants, &Ab1, &cdofs_b1](auto bs0, auto bs1)
+           &coeffs, num_active, cstride, &constants, &Ab1,
+           &cdofs_b1](auto bs0, auto bs1)
           {
             impl::assemble_cells_matrix(
                 mat_set, geometry, cells, active,
                 FormArgument{DofMapPack{dofs0, bs0, cells0}, P0, cell_info0},
                 FormArgument{DofMapPack{dofs1, bs1, cells1}, P1T, cell_info1},
                 bc0, bc1, fn, constants,
-                md::mdspan(coeffs.data(), cells.size(), cstride), Ab1,
-                cdofs_b1);
+                md::mdspan(coeffs.data(), num_active, cstride), Ab1, cdofs_b1);
           });
     }
 
@@ -789,15 +788,16 @@ void assemble_matrix(
       std::span facets = a.domain(IntegralType::interior_facet, i, 0);
       std::span facets0 = a.domain_arg(IntegralType::interior_facet, 0, i, 0);
       std::span facets1 = a.domain_arg(IntegralType::interior_facet, 1, i, 0);
-      assert((facets.size() / 4) * 2 * cstride == coeffs.size());
       const IndexList auto active
           = select(IntegralType::interior_facet, i, 0, facets.size() / 4);
+      const std::size_t num_active = std::ranges::size(active);
+      assert(num_active * 2 * cstride == coeffs.size());
       common::impl::dispatch_bs(
           bs0, bs1,
           [&mat_set, &geometry, &facets, &active, &dofs0, &facets0, &P0,
            &cell_info0, &dofs1, &facets1, &P1T, &cell_info1, &bc0, &bc1, &fn,
-           &coeffs, cstride, &constants, &facet_perms, &Ab, &cdofs_b, &dmap_b,
-           &Ae_block_b](auto bs0, auto bs1)
+           &coeffs, num_active, cstride, &constants, &facet_perms, &Ab,
+           &cdofs_b, &dmap_b, &Ae_block_b](auto bs0, auto bs1)
           {
             impl::assemble_interior_facets_matrix(
                 mat_set, geometry,
@@ -811,9 +811,9 @@ void assemble_matrix(
                                                     facets1.size() / 4, 2, 2)},
                              P1T, cell_info1},
                 bc0, bc1, fn, constants,
-                mdspanx2x_t(coeffs.data(), facets.size() / 4, 2, cstride),
-                facet_perms, std::span(Ab), std::span(cdofs_b),
-                std::span(dmap_b), std::span(Ae_block_b));
+                mdspanx2x_t(coeffs.data(), num_active, 2, cstride), facet_perms,
+                std::span(Ab), std::span(cdofs_b), std::span(dmap_b),
+                std::span(Ae_block_b));
           });
     }
 
@@ -858,14 +858,15 @@ void assemble_matrix(
         mdspanx2_t entities0(e0.data(), e0.size() / 2, 2);
         std::span e1 = a.domain_arg(itg_type, 1, i, 0);
         mdspanx2_t entities1(e1.data(), e1.size() / 2, 2);
-        assert((entities.size() / 2) * cstride == coeffs.size());
         const IndexList auto active
             = select(itg_type, i, 0, entities.extent(0));
+        const std::size_t num_active = std::ranges::size(active);
+        assert(num_active * cstride == coeffs.size());
         common::impl::dispatch_bs(
             bs0, bs1,
             [&mat_set, &geometry, &entities, &active, &dofs0, &entities0, &P0,
              &cell_info0, &dofs1, &entities1, &P1T, &cell_info1, &bc0, &bc1,
-             &fn, &coeffs, cstride, &constants, &perms, &Ab1,
+             &fn, &coeffs, num_active, cstride, &constants, &perms, &Ab1,
              &cdofs_b1](auto bs0, auto bs1)
             {
               impl::assemble_entities_matrix(
@@ -875,8 +876,8 @@ void assemble_matrix(
                   FormArgument{DofMapPack{dofs1, bs1, entities1}, P1T,
                                cell_info1},
                   bc0, bc1, fn, constants,
-                  md::mdspan(coeffs.data(), entities.extent(0), cstride), perms,
-                  Ab1, cdofs_b1);
+                  md::mdspan(coeffs.data(), num_active, cstride), perms, Ab1,
+                  cdofs_b1);
             });
       }
     }

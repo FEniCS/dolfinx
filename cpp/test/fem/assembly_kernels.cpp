@@ -587,8 +587,7 @@ std::vector<std::int32_t> cell_dofs(std::int32_t cell)
 
 TEST_CASE("Assemble selected cells into a matrix", "[assembly_kernels]")
 {
-  // The three meshes number the cells differently, and coefficients are
-  // ordered by position in the lists
+  // The three meshes number the cells differently
   constexpr std::array<std::int32_t, 3> cells = {0, 1, 0};
   constexpr std::array<std::int32_t, 3> cells0 = {1, 0, 0};
   constexpr std::array<std::int32_t, 3> cells1 = {0, 0, 1};
@@ -605,12 +604,17 @@ TEST_CASE("Assemble selected cells into a matrix", "[assembly_kernels]")
   {
     std::array<T, num_dofs_cell * num_dofs_cell> Ab;
     std::array<T, 3 * num_dofs_cell> cdofs_b;
+    // A row of coefficients for each selected cell
+    std::vector<T> w;
+    for (std::int32_t e : active)
+      w.insert(w.end(), {coeffs[2 * e], coeffs[2 * e + 1]});
     Insertions out;
     fem::impl::assemble_cells_matrix(
         out.callback(), geometry_pack(), std::span(cells), active,
         form_arg(std::span(cells0), unset), form_arg(std::span(cells1), unset),
         {}, {}, kernel, {},
-        md::mdspan<const T, md::dextents<std::size_t, 2>>(coeffs.data(), 3, 2),
+        md::mdspan<const T, md::dextents<std::size_t, 2>>(w.data(),
+                                                          w.size() / 2, 2),
         std::span<T>(Ab), std::span<T>(cdofs_b));
     return out;
   };
@@ -631,7 +635,7 @@ TEST_CASE("Assemble selected entities into a matrix", "[assembly_kernels]")
 {
   entities_t entities(entity_pairs.data(), num_cells, 2);
   entities_t entities0(entity_pairs0.data(), num_cells, 2);
-  constexpr std::array<T, 2> coeffs = {10, 20};
+  constexpr std::array<T, 1> coeffs = {20};
   auto unset = unset_transform();
 
   auto kernel = [](T* Ae, const T* w, const T*, const T*, const int* entity,
@@ -644,7 +648,7 @@ TEST_CASE("Assemble selected entities into a matrix", "[assembly_kernels]")
   fem::impl::assemble_entities_matrix(
       out.callback(), geometry_pack(), entities, std::vector<std::int32_t>{1},
       form_arg(entities0, unset), form_arg(entities, unset), {}, {}, kernel, {},
-      md::mdspan<const T, md::dextents<std::size_t, 2>>(coeffs.data(), 2, 1),
+      md::mdspan<const T, md::dextents<std::size_t, 2>>(coeffs.data(), 1, 1),
       perms_t(entity_perms.data(), num_cells, 3), std::span<T>(Ab),
       std::span<T>(cdofs_b));
 
@@ -660,7 +664,7 @@ TEST_CASE("Assemble selected interior facets into a matrix",
   // function mesh the second facet has no first cell.
   constexpr std::array<std::int32_t, 8> facet_pairs = {0, 0, 1, 0, 0, 1, 1, 1};
   constexpr std::array<std::int32_t, 8> trial_pairs = {0, 0, 1, 0, -1, 1, 1, 1};
-  constexpr std::array<T, 4> coeffs = {1, 2, 3, 4};
+  constexpr std::array<T, 2> coeffs = {3, 4};
   facets_t facets(facet_pairs.data(), 2, 2, 2);
   facets_t trial_facets(trial_pairs.data(), 2, 2, 2);
   auto unset = unset_transform();
@@ -680,7 +684,7 @@ TEST_CASE("Assemble selected interior facets into a matrix",
   fem::impl::assemble_interior_facets_matrix(
       out.callback(), geometry_pack(), facets, std::vector<std::int32_t>{1},
       form_arg(facets, unset), form_arg(trial_facets, unset), {}, {}, kernel,
-      {}, fcoeffs_t(coeffs.data(), 2, 2, 1), perms_t(), std::span<T>(Ab),
+      {}, fcoeffs_t(coeffs.data(), 1, 2, 1), perms_t(), std::span<T>(Ab),
       std::span<T>(cdofs_b), std::span<std::int32_t>(dofs_b),
       std::span<T>(Ae_block_b));
 

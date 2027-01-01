@@ -11,11 +11,13 @@
 #include "DofMap.h"
 #include "Form.h"
 #include "assemble_matrix_impl.h"
+#include "pack.h"
 #include "traits.h"
 #include <algorithm>
 #include <array>
 #include <basix/mdspan.h>
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/dispatch.h>
@@ -23,6 +25,7 @@
 #include <dolfinx/mesh/Mesh.h>
 #include <dolfinx/mesh/Topology.h>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -31,6 +34,7 @@
 #include <stdexcept>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace dolfinx::fem
@@ -419,7 +423,8 @@ constrained_entities(IntegralType type, std::span<const std::int32_t> entities1,
 /// @param[in,out] b Vector to be modified.
 /// @param[in] a Bilinear form that generates A.
 /// @param[in] constants Constants that appear in `a`.
-/// @param[in] coefficients Coefficients that appear in `a`.
+/// @param[in] coefficients Coefficients that appear in `a`. If not
+/// provided, they are packed here, for the constrained entities only.
 /// @param[in] bc_values1 Boundary condition 'values'.
 /// @param[in] bc_markers1 Indices (columns of A, rows of x) to
 /// which bcs belong.
@@ -428,12 +433,13 @@ constrained_entities(IntegralType type, std::span<const std::int32_t> entities1,
 /// @param[in] alpha Scaling to apply.
 template <dolfinx::scalar T, std::floating_point U, typename V>
   requires AssemblyVector<V, T>
-void lift_bc(V&& b, const Form<T, U>& a, std::span<const T> constants,
-             const std::map<std::pair<IntegralType, int>,
-                            std::pair<std::span<const T>, int>>& coefficients,
-             std::span<const T> bc_values1,
-             std::span<const std::int8_t> bc_markers1, std::span<const T> x0,
-             T alpha)
+void lift_bc(
+    V&& b, const Form<T, U>& a, std::span<const T> constants,
+    std::optional<std::reference_wrapper<const std::map<
+        std::pair<IntegralType, int>, std::pair<std::span<const T>, int>>>>
+        coefficients,
+    std::span<const T> bc_values1, std::span<const std::int8_t> bc_markers1,
+    std::span<const T> x0, T alpha)
 {
   auto lifting_fn = [alpha, &b, &bc_values1, &bc_markers1,
                      &x0](auto rows, auto bs0, auto cols, auto bs1, auto Ae)
@@ -486,6 +492,38 @@ void lift_bc(V&& b, const Form<T, U>& a, std::span<const T> constants,
     }
   }
 
+  // Coefficients for the constrained entities only, copied from those
+  // supplied or packed here
+  std::map<std::pair<IntegralType, int>, std::pair<std::vector<T>, int>> coeffs;
+  const int cstride = a.coefficient_offsets().back();
+  for (IntegralType type : types)
+  {
+    const std::size_t row_size
+        = type == IntegralType::interior_facet ? 2 * cstride : cstride;
+    for (int i = 0; i < a.num_integrals(type, 0); ++i)
+    {
+      const std::vector<std::int32_t>& rows = active.at({type, i, 0});
+      std::vector<T> c(rows.size() * row_size);
+      if (coefficients)
+      {
+        std::span<const T> c0 = coefficients->get().at({type, i}).first;
+        for (std::size_t r = 0; r < rows.size(); ++r)
+        {
+          std::ranges::copy(c0.subspan(rows[r] * row_size, row_size),
+                            std::next(c.begin(), r * row_size));
+        }
+      }
+      else
+        pack_coefficients(a, type, i, rows, std::span(c));
+      coeffs[{type, i}] = {std::move(c), cstride};
+    }
+  }
+
+  std::map<std::pair<IntegralType, int>, std::pair<std::span<const T>, int>>
+      _coeffs;
+  for (auto& [key, c] : coeffs)
+    _coeffs[key] = {c.first, c.second};
+
   auto select = [&active](IntegralType type, int i, int k, std::int32_t)
   { return std::span<const std::int32_t>(active.at({type, i, k})); };
 
@@ -494,8 +532,7 @@ void lift_bc(V&& b, const Form<T, U>& a, std::span<const T> constants,
   std::span x = mesh->geometry().x();
   md::mdspan<const U, md::extents<std::size_t, md::dynamic_extent, 3>> _x(
       x.data(), x.size() / 3, 3);
-  impl::assemble_matrix(lifting_fn, a, _x, constants, coefficients, {}, {},
-                        select);
+  impl::assemble_matrix(lifting_fn, a, _x, constants, _coeffs, {}, {}, select);
 }
 
 /// @brief Assemble linear form into a vector.

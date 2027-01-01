@@ -752,7 +752,8 @@ def apply_lifting(
             ``None``, the constant data will be packed by the function.
         coeffs: Packed coefficient data appearing in the forms ``a``. If
             ``None``, the coefficient data will be packed by the
-            function.
+            function, for only the entities that have a constrained
+            degree-of-freedom.
 
     Note:
         Ghost contributions are not accumulated (not sent to owner).
@@ -807,8 +808,10 @@ def _apply_lifting_markers(
             pack_constants(form) if form is not None else np.array([], dtype=b.dtype) for form in a
         ]
 
+    # Without coefficients, the C++ function packs them for only the
+    # constrained entities
     if coeffs is None:
-        coeffs = [pack_coefficients(form) if form is not None else {} for form in a]
+        coeffs = []
 
     _a = [None if form is None else form._cpp_object for form in a]
     _cpp.fem.apply_lifting(b, _a, constants, coeffs, bc_markers1, bc_values1, x0, alpha)  # type: ignore[arg-type]
