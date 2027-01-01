@@ -25,6 +25,7 @@
 #include <dolfinx/mesh/Mesh.h>
 #include <dolfinx/mesh/Topology.h>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -491,26 +492,37 @@ void lift_bc(
     }
   }
 
-  // Pack coefficients that are not supplied. The storage has a row for
-  // each entity, but only rows for the constrained entities are used, so
-  // the others are left uninitialised.
-  std::vector<std::unique_ptr<T[]>> storage;
-  std::map<std::pair<IntegralType, int>, std::pair<std::span<const T>, int>>
-      packed;
-  if (!coefficients)
+  // Coefficients for the constrained entities only, copied from those
+  // supplied or packed here
+  std::map<std::pair<IntegralType, int>, std::pair<std::vector<T>, int>> coeffs;
+  const int cstride = a.coefficient_offsets().back();
+  for (IntegralType type : types)
   {
-    for (IntegralType type : types)
+    const std::size_t row_size
+        = type == IntegralType::interior_facet ? 2 * cstride : cstride;
+    for (int i = 0; i < a.num_integrals(type, 0); ++i)
     {
-      for (int i = 0; i < a.num_integrals(type, 0); ++i)
+      const std::vector<std::int32_t>& rows = active.at({type, i, 0});
+      std::vector<T> c(rows.size() * row_size);
+      if (coefficients)
       {
-        auto [size, cstride] = coefficient_storage_size(a, type, i);
-        storage.push_back(std::make_unique_for_overwrite<T[]>(size));
-        std::span<T> c(storage.back().get(), size);
-        pack_coefficients(a, type, i, active.at({type, i, 0}), c);
-        packed[{type, i}] = {c, cstride};
+        std::span<const T> c0 = coefficients->get().at({type, i}).first;
+        for (std::size_t r = 0; r < rows.size(); ++r)
+        {
+          std::ranges::copy(c0.subspan(rows[r] * row_size, row_size),
+                            std::next(c.begin(), r * row_size));
+        }
       }
+      else
+        pack_coefficients(a, type, i, rows, std::span(c));
+      coeffs[{type, i}] = {std::move(c), cstride};
     }
   }
+
+  std::map<std::pair<IntegralType, int>, std::pair<std::span<const T>, int>>
+      _coeffs;
+  for (auto& [key, c] : coeffs)
+    _coeffs[key] = {c.first, c.second};
 
   auto select = [&active](IntegralType type, int i, int k, std::int32_t)
   { return std::span<const std::int32_t>(active.at({type, i, k})); };
@@ -520,9 +532,7 @@ void lift_bc(
   std::span x = mesh->geometry().x();
   md::mdspan<const U, md::extents<std::size_t, md::dynamic_extent, 3>> _x(
       x.data(), x.size() / 3, 3);
-  impl::assemble_matrix(lifting_fn, a, _x, constants,
-                        coefficients ? coefficients->get() : packed, {}, {},
-                        select);
+  impl::assemble_matrix(lifting_fn, a, _x, constants, _coeffs, {}, {}, select);
 }
 
 /// @brief Assemble linear form into a vector.

@@ -349,14 +349,14 @@ TEST_CASE("Pack form coefficients for selected entities", "[form_coefficient]")
     const std::size_t row
         = c.size() / (M.domain(type, idx, 0).size() / fem::entity_width(type));
 
-    // Only the rows of the selected entities are modified
+    // There is a row for each selected entity
     const std::vector<std::int32_t> active = {0, 2};
-    std::vector<double> some(c.size(), -1);
+    std::vector<double> some(active.size() * row);
     fem::impl::pack_coefficients(M, type, idx, active, std::span(some));
-    for (std::size_t i = 0; i < c.size(); ++i)
+    for (std::size_t i = 0; i < active.size(); ++i)
     {
-      const bool selected = std::ranges::find(active, i / row) != active.end();
-      CHECK(some[i] == (selected ? c[i] : -1));
+      CHECK(std::ranges::equal(std::span(some).subspan(i * row, row),
+                               std::span(c).subspan(active[i] * row, row)));
     }
   }
 

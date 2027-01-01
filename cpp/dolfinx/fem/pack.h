@@ -108,7 +108,7 @@ void pack_impl(std::span<T> coeffs, std::int32_t cell, auto bs,
 /// @tparam T Scalar type of the coefficient.
 /// @tparam U Floating point type of the mesh geometry.
 /// @param[out] c Coefficient storage to pack into, shape
-/// `(cells.extent(0), cstride)`, flattened row-major.
+/// `(active.size(), cstride)`, flattened row-major.
 /// @param[in] cstride Row length of `c`, i.e. the total number of
 /// coefficient values packed per entity across *all* coefficients
 /// sharing `c` (not just `u`'s own `space_dim` values).
@@ -118,8 +118,8 @@ void pack_impl(std::span<T> coeffs, std::int32_t cell, auto bs,
 /// @param[in] cells Cell index for each entity. A negative entry marks
 /// an entity absent from `u`'s mesh (e.g. the far side of an
 /// interface), for which zeros are packed.
-/// @param[in] active Positions in `cells` to pack. Data for position
-/// `e` is packed into row `e` of `c`, and other rows are not modified.
+/// @param[in] active Positions in `cells` to pack. Data for the `i`th
+/// position is packed into row `i` of `c`.
 /// @param[in] offset Offset of `u`'s data within each row of `c`.
 template <dolfinx::scalar T, std::floating_point U>
 void pack_coefficient_entity(std::span<T> c, int cstride,
@@ -153,10 +153,9 @@ void pack_coefficient_entity(std::span<T> c, int cstride,
       [&cells, &active, &c, &cstride, &offset, &space_dim, &v, &cell_info,
        &dofmap, &transformation, transform_set](auto bs)
       {
-        for (std::int32_t e : active)
+        for (std::size_t row = 0; std::int32_t e : active)
         {
-          auto cell_coeff
-              = c.subspan(std::size_t(e) * cstride + offset, space_dim);
+          auto cell_coeff = c.subspan(cstride * row++ + offset, space_dim);
           if (std::int32_t cell = cells(e); cell >= 0)
           {
             pack_impl(cell_coeff, cell, bs, v, cell_info, dofmap,
@@ -166,43 +165,6 @@ void pack_coefficient_entity(std::span<T> c, int cstride,
             std::ranges::fill(cell_coeff, T(0));
         }
       });
-}
-
-/// @brief Size of the storage for the coefficients of an integral.
-/// @param[in] form The Form
-/// @param[in] integral_type Type of integral
-/// @param[in] idx Integral index (see Form::domain).
-/// @return Number of values for all entities, and the column stride
-template <dolfinx::scalar T, std::floating_point U>
-std::pair<std::size_t, int> coefficient_storage_size(const Form<T, U>& form,
-                                                     IntegralType integral_type,
-                                                     int idx)
-{
-  std::size_t num_entities = 0;
-  int cstride = 0;
-  if (const std::vector<std::shared_ptr<const Function<T, U>>>& coefficients
-      = form.coefficients();
-      !coefficients.empty())
-  {
-    const std::vector<int> offsets = form.coefficient_offsets();
-    cstride = offsets.back();
-
-    // `domain()` returns entities flattened as (cell,) for cell
-    // integrals, (cell, local_entity_index) pairs for exterior_facet/
-    // vertex/ridge integrals, and (cell, local_facet, cell,
-    // local_facet) quadruples for interior_facet integrals (one '+'
-    // and one '-' side). Dividing by 2 therefore gives the number of
-    // entities for exterior_facet/vertex/ridge integrals, but *twice*
-    // the number of facets for interior_facet integrals -- which is
-    // exactly the entity count required, since interior_facet
-    // coefficient data is packed at a doubled `cstride` (one side
-    // each), see ::pack_coefficients.
-    num_entities = form.domain(integral_type, idx, 0).size();
-    if (integral_type != IntegralType::cell)
-      num_entities /= 2;
-  }
-
-  return {num_entities * cstride, cstride};
 }
 
 /// @brief Pack the coefficients of a Form for some of the entities of an
@@ -215,10 +177,10 @@ std::pair<std::size_t, int> coefficient_storage_size(const Form<T, U>& form,
 /// @param[in] integral_type Integral type.
 /// @param[in] idx Integral index (see Form::domain).
 /// @param[in] active Positions in Form::domain of the entities to pack.
-/// @param[in,out] c Coefficient data for all entities of the integral,
-/// with the layout described in fem::pack_coefficients. Only the rows of
-/// the `active` entities are modified, and in these only the data of
-/// coefficients that are active in the integral.
+/// @param[in,out] c Coefficient data, with a row for each entity in
+/// `active`. The layout of a row is described in fem::pack_coefficients.
+/// Only the data of coefficients that are active in the integral is
+/// modified.
 template <dolfinx::scalar T, std::floating_point U>
 void pack_coefficients(const Form<T, U>& form, IntegralType integral_type,
                        int idx, const IndexList auto& active, std::span<T> c)
@@ -347,9 +309,31 @@ std::pair<std::vector<T>, int>
 allocate_coefficient_storage(const Form<T, U>& form, IntegralType integral_type,
                              int idx)
 {
-  auto [size, cstride]
-      = impl::coefficient_storage_size(form, integral_type, idx);
-  return {std::vector<T>(size), cstride};
+  std::size_t num_entities = 0;
+  int cstride = 0;
+  if (const std::vector<std::shared_ptr<const Function<T, U>>>& coefficients
+      = form.coefficients();
+      !coefficients.empty())
+  {
+    const std::vector<int> offsets = form.coefficient_offsets();
+    cstride = offsets.back();
+
+    // `domain()` returns entities flattened as (cell,) for cell
+    // integrals, (cell, local_entity_index) pairs for exterior_facet/
+    // vertex/ridge integrals, and (cell, local_facet, cell,
+    // local_facet) quadruples for interior_facet integrals (one '+'
+    // and one '-' side). Dividing by 2 therefore gives the number of
+    // entities for exterior_facet/vertex/ridge integrals, but *twice*
+    // the number of facets for interior_facet integrals -- which is
+    // exactly the entity count required, since interior_facet
+    // coefficient data is packed at a doubled `cstride` (one side
+    // each), see ::pack_coefficients.
+    num_entities = form.domain(integral_type, idx, 0).size();
+    if (integral_type != IntegralType::cell)
+      num_entities /= 2;
+  }
+
+  return {std::vector<T>(num_entities * cstride), cstride};
 }
 
 /// @brief Allocate memory for packed coefficients of a Form.
