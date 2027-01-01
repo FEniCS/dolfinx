@@ -215,11 +215,14 @@ jobs:
           '{ "cffi_extra_compile_args": ["/Od"] }' | Set-Content dolfinx_jit_options.json
           pip install pytest-xdist
           python -m pytest -n auto -m "not petsc4py and not adios2" unit/
+      # A deadlock would otherwise hold up the merge queue for hours. pytest
+      # prints the stack traces of a test that runs for 5 minutes.
       - name: Run tests (Python, MPI, np=3)
+        timeout-minutes: 15
         working-directory: dolfinx-src/python/test
         run: |
           '{ "cffi_extra_compile_args": ["/Od"] }' | Set-Content dolfinx_jit_options.json
-          mpiexec -n 3 python -m pytest -m "not petsc4py and not adios2" unit/
+          mpiexec -n 3 python -m pytest -o faulthandler_timeout=300 -m "not petsc4py and not adios2" unit/
 
       - name: Install demo dependencies (excluding numba)
         run: |
@@ -232,6 +235,7 @@ jobs:
         run: |
           python3 -m pytest -n auto -m serial -k "not demo_comm-pattern" --durations=10 test.py
       - name: Run Python demos, skip demo_comm-pattern (MPI, np=3)
+        timeout-minutes: 15
         working-directory: dolfinx-src/python/demo
         run: |
           python3 -m pytest -m mpi -k "not demo_comm-pattern" --num-proc=3 test.py
