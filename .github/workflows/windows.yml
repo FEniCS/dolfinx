@@ -77,6 +77,15 @@ jobs:
           # MSVC 14.52 crashes compiling mdspan in the interpolation demos.
           toolset: "14.44"
 
+      - name: Use the same MSVC toolset for vcpkg dependencies
+        run: |
+          $triplets = Join-Path $env:RUNNER_TEMP vcpkg-triplets
+          New-Item -ItemType Directory -Force -Path $triplets | Out-Null
+          $triplet = Join-Path $triplets x64-windows.cmake
+          Copy-Item "$env:VCPKG_INSTALLATION_ROOT/triplets/x64-windows.cmake" $triplet
+          "set(VCPKG_PLATFORM_TOOLSET_VERSION `"$env:VCToolsVersion`")" | Add-Content $triplet
+          "VCPKG_OVERLAY_TRIPLETS=$triplets" >> $env:GITHUB_ENV
+
       - name: Load environment variables
         run: |
           cat dolfinx-src/.github/workflows/fenicsx-refs.env >> $env:GITHUB_ENV
