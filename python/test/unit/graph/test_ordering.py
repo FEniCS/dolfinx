@@ -10,6 +10,13 @@ import pytest
 from dolfinx.graph import adjacencylist, reorder_rcm
 
 
+def create_graph(src, dst, num_nodes):
+    """Create a graph with links ``src[i] -> dst[i]``, keeping the order of each node's links."""
+    order = np.argsort(src, kind="stable")
+    offsets = np.searchsorted(src[order], np.arange(num_nodes + 1))
+    return adjacencylist(dst[order].astype(np.int32), offsets.astype(np.int32))
+
+
 def test_reorder_rcm_threads() -> None:
     """The reverse Cuthill-McKee reordering does not depend on the number of threads."""
     # 3D grid graph (many equal degrees), with every fifth node also
@@ -36,9 +43,7 @@ def test_reorder_rcm_threads() -> None:
 
     # Shuffle the links of each node
     order = rng.permutation(src.size)
-    order = order[np.argsort(src[order], kind="stable")]
-    offsets = np.searchsorted(src[order], np.arange(m + 5)).astype(np.int32)
-    g = adjacencylist(dst[order].astype(np.int32), offsets)
+    g = create_graph(src[order], dst[order], m + 4)
 
     r = reorder_rcm(g)
     for num_threads in (2, 3, 7, 64, 200):
@@ -61,12 +66,7 @@ def test_reorder_rcm_threads_components() -> None:
         # Path through the component's nodes
         src += list(range(o, o + n - 1)) + list(range(o + 1, o + n))
         dst += list(range(o + 1, o + n)) + list(range(o, o + n - 1))
-    src, dst = np.array(src), np.array(dst)
-    order = np.argsort(src, kind="stable")
-    g = adjacencylist(
-        dst[order].astype(np.int32),
-        np.searchsorted(src[order], np.arange(offsets[-1] + 1)).astype(np.int32),
-    )
+    g = create_graph(np.array(src), np.array(dst), offsets[-1])
     r = reorder_rcm(g)
     for num_threads in (3, 8):
         np.testing.assert_array_equal(reorder_rcm(g, num_threads), r)
@@ -94,27 +94,23 @@ def test_reorder_rcm_disconnected() -> None:
     component = np.empty(num_nodes, dtype=np.int32)
     component[p] = np.repeat(np.arange(sizes.size), sizes)
     e = p[np.concatenate([e + o for e, o in zip(edges, np.cumsum(sizes) - sizes, strict=True)])]
-    src, dst = np.append(e[:, 0], e[:, 1]), np.append(e[:, 1], e[:, 0])
-    order = np.argsort(src, kind="stable")
-    links = dst[order].astype(np.int32)
-    offsets = np.searchsorted(src[order], np.arange(num_nodes + 1)).astype(np.int32)
-    degree = np.diff(offsets)
+    g = create_graph(np.append(e[:, 0], e[:, 1]), np.append(e[:, 1], e[:, 0]), num_nodes)
+    degree = np.diff(g.offsets)
 
     # Reorder each component on its own. Components are numbered in order
     # of their first node of minimal degree.
     parts = []
     by_component = np.argsort(component, kind="stable")
     for nodes in np.split(by_component, np.cumsum(sizes)[:-1]):
-        c_links = np.concatenate([links[offsets[i] : offsets[i + 1]] for i in nodes])
+        c_links = np.concatenate([g.links(i) for i in nodes])
         c_offsets = np.append(0, np.cumsum(degree[nodes])).astype(np.int32)
-        g = adjacencylist(np.searchsorted(nodes, c_links).astype(np.int32), c_offsets)
+        c = adjacencylist(np.searchsorted(nodes, c_links).astype(np.int32), c_offsets)
         start = nodes[np.argmin(degree[nodes])]
-        parts.append((degree[start], start, nodes[np.argsort(reorder_rcm(g))]))
+        parts.append((degree[start], start, nodes[np.argsort(reorder_rcm(c))]))
     parts.sort(key=lambda part: part[:2])
     r_ref = np.empty(num_nodes, dtype=np.int32)
     r_ref[np.concatenate([nodes for _, _, nodes in parts])] = np.arange(num_nodes)
 
-    g = adjacencylist(links, offsets)
     for num_threads in (1, 3, 8):
         np.testing.assert_array_equal(reorder_rcm(g, num_threads), r_ref)
 
