@@ -537,7 +537,7 @@ void apply_lifting(
     {
       auto coefficients = allocate_coefficient_storage(_a->get());
       pack_coefficients(_a->get(), coefficients);
-      coeffs.push_back(coefficients);
+      coeffs.push_back(std::move(coefficients));
       constants.push_back(pack_constants(_a->get()));
     }
     else

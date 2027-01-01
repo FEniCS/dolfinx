@@ -214,6 +214,73 @@ class TestPETScSolverWrappers:
         tol = 500 * np.finfo(dolfinx.default_scalar_type).eps
         assert global_uh_L2 < tol and global_ph_L2 < tol
 
+    @pytest.mark.parametrize("kind", [None, "mpi", "nest"])
+    def test_changed_coefficients(self, kind):
+        """Test that each solve uses the current coefficients and constants.
+
+        The exact solution does not depend on the coefficients, but is
+        found only if the matrix, the lifting and the right-hand side
+        all use the same values of them.
+        """
+        from petsc4py import PETSc
+
+        import dolfinx.fem.petsc
+
+        if not PETSc.Sys().hasExternalPackage("mumps"):
+            pytest.skip("MUMPS is required to factor this system")
+
+        msh = dolfinx.mesh.create_unit_square(MPI.COMM_WORLD, 6, 6, dtype=PETSc.RealType)
+        V = dolfinx.fem.functionspace(msh, ("Lagrange", 1))
+        Q = dolfinx.fem.functionspace(msh, ("Lagrange", 2))
+        # A different coefficient in each block, to detect mixed up blocks
+        k, m, r = (dolfinx.fem.Function(V) for _ in range(3))
+        c = dolfinx.fem.Constant(msh, PETSc.ScalarType(0))
+
+        # Exact solutions, also used as the boundary values
+        u_ex, p_ex = dolfinx.fem.Function(V), dolfinx.fem.Function(Q)
+        u_ex.interpolate(lambda x: 1 + x[0] + 3 * x[1])
+        p_ex.interpolate(lambda x: 2 - x[0] + x[1])
+
+        def bc(w):
+            dofs = dolfinx.fem.locate_dofs_geometrical(w.function_space, lambda x: x[0] < 1e-3)
+            return dolfinx.fem.dirichletbc(w, dofs)
+
+        u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+        p, q = ufl.TrialFunction(Q), ufl.TestFunction(Q)
+        a00 = (k + c) * ufl.inner(u, v) * ufl.dx
+        a01 = m * ufl.inner(p, v) * ufl.dx
+        a11 = r * ufl.inner(p, q) * ufl.dx
+        if kind is None:
+            a, L, exact = a00, ufl.action(a00, u_ex), [u_ex]
+        else:
+            a = [[a00, a01], [None, a11]]
+            L = [ufl.action(a00, u_ex) + ufl.action(a01, p_ex), ufl.action(a11, p_ex)]
+            exact = [u_ex, p_ex]
+
+        problem = dolfinx.fem.petsc.LinearProblem(
+            a,
+            L,
+            bcs=[bc(w) for w in exact],
+            kind=kind,
+            petsc_options_prefix=f"test_changed_coefficients_{kind}_",
+            petsc_options={
+                "ksp_type": "preonly",
+                "pc_type": "lu",
+                "pc_factor_mat_solver_type": "mumps",
+                "ksp_error_if_not_converged": True,
+            },
+        )
+
+        tol = 500 * np.finfo(dolfinx.default_scalar_type).eps
+        for i in (1, 2):
+            k.interpolate(lambda x: i + x[0])
+            m.interpolate(lambda x: 3 - i * x[1])
+            r.interpolate(lambda x: 1 + i * x[0] + x[1])
+            c.value = i
+            wh = problem.solve()
+            for w, w_ex in zip([wh] if kind is None else wh, exact, strict=True):
+                assert close(msh.comm, w.x.array, w_ex.x.array, tol)
+
     @pytest.mark.parametrize(
         "mode", [dolfinx.mesh.GhostMode.none, dolfinx.mesh.GhostMode.shared_facet]
     )
