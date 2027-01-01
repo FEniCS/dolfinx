@@ -67,16 +67,16 @@ auto geometry_pack()
           x_coords.data(), x_coords.size() / 3, 3)};
 }
 
-/// Form argument on the test dofmap, without permutation data. The
-/// transform is held by reference.
+/// Form argument on the test dofmap. The transform is held by
+/// reference.
 template <int bs = 1>
-auto form_arg(auto entities, const auto& transform)
+auto form_arg(auto entities, const auto& transform,
+              std::span<const std::uint32_t> info = {})
 {
   return fem::FormArgument{fem::DofMapPack{dofmap3_t(dofs.data(), num_cells),
                                            std::integral_constant<int, bs>{},
                                            entities},
-                           transform,
-                           {}};
+                           transform, info};
 }
 
 /// Element vector entry for local dof `i`, component `k`, on a cell with
@@ -143,11 +143,7 @@ assemble(const fem::IndexList auto& cells, const fem::IndexList auto& cells0,
   std::array<T, bs * num_dofs_cell> be_b;
   std::array<T, 3 * num_dofs_cell> cdofs_b;
   fem::impl::assemble_cells_vector(
-      b, geometry_pack(), cells,
-      fem::FormArgument{fem::DofMapPack{dofmap3_t(dofs.data(), num_cells),
-                                        std::integral_constant<int, bs>{},
-                                        cells0},
-                        transform, info},
+      b, geometry_pack(), cells, form_arg<bs>(cells0, transform, info),
       vector_kernel<bs>, {}, {}, std::span<T>(be_b), std::span<T>(cdofs_b));
   return b;
 }
@@ -399,12 +395,7 @@ TEST_CASE("Assemble entities into a vector", "[assembly_kernels]")
   std::array<T, 3 * num_dofs_cell> cdofs_b;
   auto unset = unset_transform();
   fem::impl::assemble_entities_vector(
-      b, geometry_pack(), entities,
-      fem::FormArgument{fem::DofMapPack{dofmap3_t(dofs.data(), num_cells),
-                                        std::integral_constant<int, bs>{},
-                                        entities0},
-                        unset,
-                        {}},
+      b, geometry_pack(), entities, form_arg<bs>(entities0, unset),
       entity_kernel<bs>, {}, {}, perms, std::span<T>(be_b),
       std::span<T>(cdofs_b));
 
@@ -497,12 +488,7 @@ TEST_CASE("Assemble interior facets into a vector", "[assembly_kernels]")
     std::vector<T> b(bs * num_dofs, 0);
     facets_t facets0(facets0_data.data(), 1, 2, 2);
     fem::impl::assemble_interior_facets_vector(
-        b, geometry_pack(), facets,
-        fem::FormArgument{fem::DofMapPack{dofmap3_t(dofs.data(), num_cells),
-                                          std::integral_constant<int, bs>{},
-                                          facets0},
-                          unset,
-                          {}},
+        b, geometry_pack(), facets, form_arg<bs>(facets0, unset),
         facet_kernel<bs>, {}, fcoeffs_t(nullptr, 1, 2, 0), perms_t(),
         std::span<T>(be_b), std::span<T>(cdofs_b));
     return b;
@@ -712,36 +698,38 @@ TEST_CASE("Find entities with a constrained column", "[assembly_kernels]")
   fem::impl::mdspan2_t dofmap(dofs.data(), num_cells, num_dofs_cell);
 
   // Block dof 0 is on cell 0 only, 3 on cell 1 only and 2 on both
-  auto find
-      = [&dofmap](std::span<const std::int32_t> entities1, int width, int dof)
+  auto find = [&dofmap](std::span<const std::int32_t> entities1,
+                        fem::IntegralType type, int dof)
   {
     std::vector<std::int8_t> bc1(bs * num_dofs, 0);
     bc1[bs * dof + 1] = 1;
-    return fem::impl::constrained_entities(entities1, width, dofmap, bs, bc1);
+    return fem::impl::constrained_entities(type, entities1, dofmap, bs, bc1);
   };
+
+  using enum fem::IntegralType;
 
   // Cells. A negative cell is not in the trial function mesh.
   constexpr std::array<std::int32_t, 4> cells = {1, 0, -1, 1};
-  CHECK(find(cells, 1, 0) == positions_t{1});
-  CHECK(find(cells, 1, 3) == positions_t{0, 3});
-  CHECK(find(cells, 1, 2) == positions_t{0, 1, 3});
-  CHECK(find({}, 1, 0).empty());
+  CHECK(find(cells, cell, 0) == positions_t{1});
+  CHECK(find(cells, cell, 3) == positions_t{0, 3});
+  CHECK(find(cells, cell, 2) == positions_t{0, 1, 3});
+  CHECK(find({}, cell, 0).empty());
   CHECK(fem::impl::constrained_entities(
-            cells, 1, dofmap, bs, std::vector<std::int8_t>(bs * num_dofs, 0))
+            cell, cells, dofmap, bs, std::vector<std::int8_t>(bs * num_dofs, 0))
             .empty());
 
   // (cell, local index) pairs. The local index is not a cell.
   constexpr std::array<std::int32_t, 6> entities = {1, 0, 0, 1, -1, 0};
-  CHECK(find(entities, 2, 0) == positions_t{1});
-  CHECK(find(entities, 2, 3) == positions_t{0});
+  CHECK(find(entities, exterior_facet, 0) == positions_t{1});
+  CHECK(find(entities, exterior_facet, 3) == positions_t{0});
 
   // Interior facets. The second has no first cell and the third no
   // second cell.
   constexpr std::array<std::int32_t, 12> facets
       = {0, 0, 1, 0, -1, 1, 1, 1, 0, 2, -1, 2};
-  CHECK(find(facets, 4, 0) == positions_t{0, 2});
-  CHECK(find(facets, 4, 3) == positions_t{0, 1});
-  CHECK(find(facets, 4, 2) == positions_t{0, 1, 2});
+  CHECK(find(facets, interior_facet, 0) == positions_t{0, 2});
+  CHECK(find(facets, interior_facet, 3) == positions_t{0, 1});
+  CHECK(find(facets, interior_facet, 2) == positions_t{0, 1, 2});
 }
 
 TEST_CASE("Find cells with a constrained column (block dofs per cell)",
@@ -761,7 +749,8 @@ TEST_CASE("Find cells with a constrained column (block dofs per cell)",
       {
         std::vector<std::int8_t> bc1(bs * dmap.size(), 0);
         bc1[dof] = 1;
-        CHECK(fem::impl::constrained_entities(cells, 1, dofmap, bs, bc1)
+        CHECK(fem::impl::constrained_entities(fem::IntegralType::cell, cells,
+                                              dofmap, bs, bc1)
               == std::vector{std::int32_t(dof / (bs * n))});
       }
     }

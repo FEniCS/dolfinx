@@ -28,8 +28,10 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <stdexcept>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -400,18 +402,16 @@ void assemble_interior_facets_vector(
 /// @brief Find the entities of an integral that have a constrained trial
 /// function (column) dof, i.e. those that can contribute to lifting.
 ///
+/// @param[in] type Integral type.
 /// @param[in] entities1 Integration entities in the trial function mesh
 /// (see Form::domain_arg).
-/// @param[in] width Number of values in `entities1` for each entity: 1
-/// for a cell, 2 for a (cell, local index) pair and 4 for the two pairs
-/// of an interior facet.
 /// @param[in] dofmap1 Trial function dofmap.
 /// @param[in] bs1 Block size of `dofmap1`.
 /// @param[in] bc1 Markers for constrained trial function dofs
 /// (unrolled).
 /// @return Positions in the list of entities, in ascending order.
 std::vector<std::int32_t>
-constrained_entities(std::span<const std::int32_t> entities1, int width,
+constrained_entities(IntegralType type, std::span<const std::int32_t> entities1,
                      mdspan2_t dofmap1, int bs1,
                      std::span<const std::int8_t> bc1);
 
@@ -466,63 +466,70 @@ void lift_bc(V&& b, const Form<T, U>& a, std::span<const T> constants,
     }
   };
 
-  // Storage for coefficients that are not supplied. It has a row for each
-  // entity, but only rows for constrained entities are used, so the
-  // others are left uninitialised.
-  using key_t = std::pair<IntegralType, int>;
-  std::map<key_t, std::unique_ptr<T[]>> storage;
-  std::map<key_t, std::pair<std::span<const T>, int>> packed;
-  if (coefficients.empty())
+  std::shared_ptr<const mesh::Mesh<U>> mesh = a.mesh();
+  assert(mesh);
+
+  // Only entities with a constrained trial function dof contribute
+  std::map<std::tuple<IntegralType, int, int>, std::vector<std::int32_t>>
+      active;
+  const std::set<IntegralType> types = a.integral_types();
+  const int num_cell_types = mesh->topology()->cell_types().size();
+  for (int k = 0; k < num_cell_types; ++k)
   {
-    for (IntegralType type : a.integral_types())
+    std::shared_ptr<const DofMap> dofmap1
+        = a.function_spaces().at(1)->dofmaps().at(k);
+    assert(dofmap1);
+    for (IntegralType type : types)
     {
-      for (int i = 0; i < a.num_integrals(type, 0); ++i)
+      for (int i = 0; i < a.num_integrals(type, k); ++i)
       {
-        auto [size, cstride] = coefficient_storage_size(a, type, i);
-        std::unique_ptr<T[]>& c = storage[{type, i}];
-        c = std::make_unique_for_overwrite<T[]>(size);
-        packed[{type, i}] = {std::span<const T>(c.get(), size), cstride};
+        active[{type, i, k}]
+            = constrained_entities(type, a.domain_arg(type, 1, i, k),
+                                   dofmap1->map(), dofmap1->bs(), bc_markers1);
       }
     }
   }
 
-  // Only entities with a constrained trial function dof contribute
-  auto select
-      = [&a, &bc_markers1, &storage, &packed](
-            IntegralType type, int i, std::span<const std::int32_t> entities1,
-            const DofMap& dofmap1)
+  // Pack coefficients that are not supplied. The storage has a row for
+  // each entity, but only rows for the constrained entities are used, so
+  // the others are left uninitialised.
+  std::vector<std::unique_ptr<T[]>> storage;
+  std::map<std::pair<IntegralType, int>, std::pair<std::span<const T>, int>>
+      packed;
+  if (coefficients.empty())
   {
-    std::vector<std::int32_t> active
-        = constrained_entities(entities1, entity_width(type), dofmap1.map(),
-                               dofmap1.bs(), bc_markers1);
-    if (auto it = storage.find({type, i}); it != storage.end())
+    for (IntegralType type : types)
     {
-      auto [data, cstride] = packed.at({type, i});
-      std::span<T> c(it->second.get(), data.size());
+      for (int i = 0; i < a.num_integrals(type, 0); ++i)
+      {
+        auto [size, cstride] = coefficient_storage_size(a, type, i);
+        storage.push_back(std::make_unique_for_overwrite<T[]>(size));
+        std::span<T> c(storage.back().get(), size);
 
-      // Zero first, as packing skips a cell that is not in the mesh of a
-      // coefficient
-      const std::size_t row
-          = type == IntegralType::interior_facet ? 2 * cstride : cstride;
-      for (std::int32_t e : active)
-        std::ranges::fill(c.subspan(e * row, row), T(0));
-      pack_coefficients(a, type, i, active, c, cstride);
+        // Zero first, as packing skips a cell that is not in the mesh of
+        // a coefficient
+        const std::vector<std::int32_t>& rows = active.at({type, i, 0});
+        const std::size_t row
+            = type == IntegralType::interior_facet ? 2 * cstride : cstride;
+        for (std::int32_t e : rows)
+          std::ranges::fill(c.subspan(e * row, row), T(0));
+        pack_coefficients(a, type, i, rows, c, cstride);
+        packed[{type, i}] = {c, cstride};
+      }
     }
+  }
 
-    return active;
-  };
+  auto select = [&active](IntegralType type, int i, int k, std::int32_t)
+  { return std::span<const std::int32_t>(active.at({type, i, k})); };
 
   // Use the matrix assembler to work on the vector b. No markers are
   // passed because the constrained columns must not be zeroed.
-  std::shared_ptr<const mesh::Mesh<U>> mesh = a.mesh();
-  assert(mesh);
   std::span x = mesh->geometry().x();
   md::mdspan<const U, md::extents<std::size_t, md::dynamic_extent, 3>> _x(
       x.data(), x.size() / 3, 3);
   impl::assemble_matrix(lifting_fn, a, _x, constants,
-                        coefficients.empty() ? std::as_const(packed)
-                                             : coefficients,
-                        {}, {}, select);
+                        coefficients.empty() ? packed : coefficients, {}, {},
+                        select);
 }
 
 /// @brief Assemble linear form into a vector.

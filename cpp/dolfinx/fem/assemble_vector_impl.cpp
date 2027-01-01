@@ -5,6 +5,7 @@
 // SPDX-License-Identifier:    LGPL-3.0-or-later
 
 #include "assemble_vector_impl.h"
+#include "Form.h"
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -16,15 +17,16 @@
 using namespace dolfinx;
 
 //-----------------------------------------------------------------------------
-std::vector<std::int32_t>
-fem::impl::constrained_entities(std::span<const std::int32_t> entities1,
-                                int width, mdspan2_t dofmap1, int bs1,
-                                std::span<const std::int8_t> bc1)
+std::vector<std::int32_t> fem::impl::constrained_entities(
+    IntegralType type, std::span<const std::int32_t> entities1,
+    mdspan2_t dofmap1, int bs1, std::span<const std::int8_t> bc1)
 {
+  const int width = entity_width(type);
+  const bool two_cells = type == IntegralType::interior_facet;
   const std::int32_t num_entities = entities1.size() / width;
   std::vector<std::int32_t> active;
-  auto find = [&active, &entities1, &dofmap1, &bc1, num_entities,
-               width](auto bs, auto num_dofs)
+  auto find = [&active, &entities1, &dofmap1, &bc1, num_entities, width,
+               two_cells](auto bs, auto num_dofs)
   {
     auto has_bc = [&dofmap1, &bc1, bs, num_dofs](std::int32_t cell)
     {
@@ -54,7 +56,7 @@ fem::impl::constrained_entities(std::span<const std::int32_t> entities1,
       // mesh
       const std::int32_t* cells = entities1.data() + std::size_t(i) * width;
       if ((cells[0] >= 0 and has_bc(cells[0]))
-          or (width == 4 and cells[2] >= 0 and has_bc(cells[2])))
+          or (two_cells and cells[2] >= 0 and has_bc(cells[2])))
       {
         active.push_back(i);
       }
