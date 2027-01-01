@@ -511,8 +511,9 @@ const basix::FiniteElement<T>& FiniteElement<T>::basix_element() const
     return *_element;
   else
   {
-    throw std::invalid_argument("No Basix element available. "
-                                "Maybe this is a mixed element?");
+    throw std::invalid_argument(
+        "No Basix element available. Mixed and quadrature elements have "
+        "none.");
   }
 }
 //-----------------------------------------------------------------------------

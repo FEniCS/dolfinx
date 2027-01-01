@@ -23,6 +23,7 @@ from dolfinx.cpp.fem import create_interpolation_data as _create_interpolation_d
 from dolfinx.cpp.fem import create_sparsity_pattern as _create_sparsity_pattern
 from dolfinx.cpp.fem import discrete_curl as _discrete_curl
 from dolfinx.cpp.fem import discrete_gradient as _discrete_gradient
+from dolfinx.cpp.fem import evaluate_basis_functions as _evaluate_basis_functions
 from dolfinx.cpp.fem import interpolation_matrix as _interpolation_matrix
 from dolfinx.fem.element import CoordinateElement
 from dolfinx.fem.function import FunctionSpace
@@ -135,6 +136,68 @@ def create_interpolation_data(
             raise TypeError(
                 "create_interpolation_data requires V_to and V_from to have the same dtype."
             )
+
+
+def evaluate_basis_functions(
+    V: FunctionSpace,
+    x: npt.ArrayLike,
+    cells: npt.ArrayLike,
+    tol: float = 1e-6,
+    maxit: int = 15,
+) -> npt.NDArray[np.floating]:
+    """Evaluate basis functions at physical points in the supplied cells.
+
+    Basis values are pushed forward to the physical cell. Entry
+    ``[p, j, :]`` of the returned array holds the value at point ``p`` of
+    the basis function for dof ``V.dofmap.cell_dofs(cells[p])[j]``. For a
+    blocked space, the function evaluates the basis of one block.
+
+    Note:
+        ``V`` must not be a mixed or quadrature space. For a mixed space,
+        evaluate each subspace.
+
+    Args:
+        V: Function space on a mesh with a single cell type.
+        x: Physical coordinates with shape ``(num_points, 3)``, or
+            ``(3,)`` for one point. Evaluation uses the first
+            ``V.mesh.geometry.dim`` entries of each point.
+        cells: Local cell indices, one per point. Owned and ghost cell
+            indices are accepted. A single index is valid for one point.
+            A negative index gives zero basis values for that point.
+        tol: Threshold for the norm of the Newton update in reference
+            coordinates, used for non-affine pull-backs.
+        maxit: Maximum Newton iterations per point for non-affine
+            pull-backs.
+
+    Returns:
+        An array in the mesh geometry dtype with shape ``(num_points,
+        num_basis_functions, value_size)``. The last two axes index the
+        basis functions and physical value components of one block.
+
+    Raises:
+        ValueError: If ``x`` or ``cells`` has the wrong shape, if they
+            hold different numbers of points, or if ``V`` is a mixed or
+            quadrature space.
+        IndexError: If a cell index is out of range for the mesh.
+        RuntimeError: If a non-affine pull-back fails to converge.
+    """
+    _x = np.asarray(x, dtype=V.mesh.geometry.x.dtype)
+    if _x.ndim >= 3:
+        raise ValueError("x must be a 1D or 2D array of points.")
+    _x = (
+        _x.reshape(-1, 3)
+        if _x.size == 0
+        else np.reshape(_x, (_x.shape[0] if _x.ndim == 2 else 1, -1))
+    )
+    if _x.shape[1] != 3:
+        raise ValueError("Coordinate(s) for basis evaluation must have length 3.")
+    _cells = np.asarray(cells, dtype=np.int32)
+    if _cells.ndim >= 2:
+        raise ValueError("cells must be a 1D array of cell indices.")
+    _cells = np.reshape(_cells, _cells.shape[0] if _cells.ndim == 1 else 1)
+    if V.element.needs_dof_transformations:
+        V.mesh.topology.create_cell_permutations()
+    return _evaluate_basis_functions(V._cpp_object, _x, _cells, tol, maxit)
 
 
 def discrete_curl(V0: FunctionSpace, V1: FunctionSpace) -> _MatrixCSR:
