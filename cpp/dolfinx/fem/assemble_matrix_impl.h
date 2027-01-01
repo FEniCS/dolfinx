@@ -11,7 +11,10 @@
 #include "FunctionSpace.h"
 #include "traits.h"
 #include <algorithm>
+#include <array>
+#include <cassert>
 #include <concepts>
+#include <cstdint>
 #include <dolfinx/common/dispatch.h>
 #include <dolfinx/la/utils.h>
 #include <dolfinx/mesh/Geometry.h>
@@ -19,20 +22,75 @@
 #include <dolfinx/mesh/Topology.h>
 #include <functional>
 #include <iterator>
+#include <map>
+#include <memory>
+#include <ranges>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace dolfinx::fem::impl
 {
-bool has_bc(auto& dofs, auto& bc, auto bs)
+/// @brief Select all entities of an integral for assembly. Default
+/// selection for fem::impl::assemble_matrix.
+struct AllEntities
 {
-  for (auto dof : dofs)
-    for (int k = 0; k < bs; ++k)
-      if (bc[bs * dof + k])
-        return true;
-  return false;
+  /// @brief Positions of all entities.
+  /// @param[in] num_entities Number of entities of the integral.
+  /// @return The range `[0, num_entities)`.
+  auto operator()(IntegralType, int, int, std::int32_t num_entities) const
+  {
+    return std::views::iota(std::int32_t(0), num_entities);
+  }
 };
+
+/// @brief Zero the rows and columns of an element matrix that have a
+/// Dirichlet boundary condition.
+///
+/// @param[in,out] Ab Element matrix, row-major with shape `(bs0 *
+/// dofs0.size(), bs1 * dofs1.size())`.
+/// @param[in] dofs0 Row block dofs.
+/// @param[in] bs0 Row block size.
+/// @param[in] bc0 Row markers (unrolled). If empty, no rows are zeroed.
+/// @param[in] dofs1 Column block dofs.
+/// @param[in] bs1 Column block size.
+/// @param[in] bc1 Column markers (unrolled). If empty, no columns are
+/// zeroed.
+void zero_bc_dofs(auto& Ab, const auto& dofs0, auto bs0,
+                  std::span<const std::int8_t> bc0, const auto& dofs1, auto bs1,
+                  std::span<const std::int8_t> bc1)
+{
+  const std::size_t ndim0 = bs0 * dofs0.size();
+  const std::size_t ndim1 = bs1 * dofs1.size();
+  if (!bc0.empty())
+  {
+    for (std::size_t i = 0; i < dofs0.size(); ++i)
+    {
+      for (int k = 0; k < bs0; ++k)
+      {
+        if (bc0[bs0 * dofs0[i] + k])
+          std::fill_n(std::next(Ab.begin(), ndim1 * (bs0 * i + k)), ndim1, 0);
+      }
+    }
+  }
+
+  if (!bc1.empty())
+  {
+    for (std::size_t j = 0; j < dofs1.size(); ++j)
+    {
+      for (int k = 0; k < bs1; ++k)
+      {
+        if (bc1[bs1 * dofs1[j] + k])
+        {
+          for (std::size_t row = 0; row < ndim0; ++row)
+            Ab[row * ndim1 + bs1 * j + k] = 0;
+        }
+      }
+    }
+  }
+}
 
 /// @brief Execute kernel over cells and accumulate result in a matrix.
 ///
@@ -41,14 +99,6 @@ bool has_bc(auto& dofs, auto& bc, auto bs)
 /// a per-call allocation would not be amortized. Buffers must be
 /// sized by the caller and passed in via `Ab`/`cdofs_b`.
 ///
-/// @tparam LiftingMode Selects between matrix assembly and Dirichlet
-/// lifting semantics for this kernel-execution loop (see
-/// fem::impl::lift_bc). When `false` (default): standard assembly --
-/// the element tensor's `bc0`-marked rows and `bc1`-marked columns are
-/// zeroed in-place before being passed to `mat_set`. When `true`: cells
-/// with no `bc1`-marked column dofs are skipped, since they cannot
-/// contribute a lifting term, and the unmodified element tensor
-/// (including BC-marked columns) is passed to `mat_set`.
 /// @tparam AB Element matrix buffer type.
 /// @tparam XD Geometry dofmap type.
 /// @tparam T Matrix/form scalar type.
@@ -56,8 +106,11 @@ bool has_bc(auto& dofs, auto& bc, auto bs)
 /// @param mat_set Function that accumulates computed entries into a
 /// matrix (see la::MatSet).
 /// @param[in] geometry Mesh geometry dofmap and coordinates.
-/// @param[in] cells Cell indices to execute the kernel over. These are
-/// the indices into the geometry dofmap `geometry.dofmap`.
+/// @param[in] cells Cell indices. These are the indices into the
+/// geometry dofmap `geometry.dofmap`.
+/// @param[in] active Positions in `cells` to execute the kernel over.
+/// The same positions index the entities of `arg0` and `arg1`, and
+/// `coeffs`.
 /// @param[in] arg0 Test function (row) data: dofmap, block size, cell
 /// indices, the dof transformation `P_0 A` applied in-place to the
 /// computed tensor `A`, and cell permutation information.
@@ -79,19 +132,20 @@ bool has_bc(auto& dofs, auto& bc, auto bs)
 /// local element matrix.
 /// @param cdofs_b Buffer for local element geometry. Size must be
 /// exactly `3 * geometry.dofmap.extent(1))`.
-template <bool LiftingMode, typename AB, MDSpan2Int32 XD, std::floating_point U,
+template <typename AB, MDSpan2Int32 XD, std::floating_point U,
           dolfinx::scalar T = typename std::remove_cvref_t<AB>::value_type>
   requires ScratchBuffer<AB, T>
 void assemble_cells_matrix(
     la::MatSet<T> auto mat_set, GeometryPack<XD, U> geometry,
-    const IndexList auto& cells, const FormArgumentCells<T> auto& arg0,
+    const IndexList auto& cells, const IndexList auto& active,
+    const FormArgumentCells<T> auto& arg0,
     const FormArgumentCells<T> auto& arg1, std::span<const std::int8_t> bc0,
     std::span<const std::int8_t> bc1, const FEkernel<T, U> auto& kernel,
     std::span<const T> constants,
     md::mdspan<const T, md::dextents<std::size_t, 2>> coeffs, AB Ab,
     ScratchBuffer<U> auto cdofs_b)
 {
-  if (std::ranges::empty(cells))
+  if (std::ranges::empty(active))
     return;
 
   // By value: the sizes below fold only if not read through a
@@ -128,10 +182,9 @@ void assemble_cells_matrix(
   const std::size_t cstride = coeffs.extent(1);
 
   // Iterate over active cells
-  const std::size_t num_cells = std::ranges::size(cells);
-  assert(std::ranges::size(cells0) == num_cells);
-  assert(std::ranges::size(cells1) == num_cells);
-  for (std::size_t c = 0; c < num_cells; ++c)
+  assert(std::ranges::size(cells0) == std::ranges::size(cells));
+  assert(std::ranges::size(cells1) == std::ranges::size(cells));
+  for (std::int32_t c : active)
   {
     // Cell index in integration domain mesh (c), test function mesh
     // (c0) and trial function mesh (c1)
@@ -143,13 +196,6 @@ void assemble_cells_matrix(
         dmap0.data_handle() + cell0 * num_dofs0, num_dofs0);
     std::span<const std::int32_t, nd1> dofs1(
         dmap1.data_handle() + cell1 * num_dofs1, num_dofs1);
-
-    // In "LiftingMode" only execute kernel if there are BCs on column space
-    if constexpr (LiftingMode)
-    {
-      if (!has_bc(dofs1, bc1, bs1))
-        continue;
-    }
 
     gather_cell_coordinates(geometry, cell, cdofs_b.data());
 
@@ -164,44 +210,7 @@ void assemble_cells_matrix(
     if (p1t_set)
       P1T(Ab, cell_info1, cell1, ndim0); // A =  B P1_T
 
-    // In lifting mode only BC dofs are assembled, while in standard mode these
-    // row/column dofs are zeroed.
-    if constexpr (!LiftingMode)
-    {
-      // Zero rows and columns for BCs
-      if (!bc0.empty())
-      {
-        for (std::size_t i = 0; i < num_dofs0; ++i)
-        {
-          for (int k = 0; k < bs0; ++k)
-          {
-            if (bc0[bs0 * dofs0[i] + k])
-            {
-              // Zero row bs0 * i + k
-              const int row = bs0 * i + k;
-              std::fill_n(std::next(Ab.begin(), ndim1 * row), ndim1, T(0));
-            }
-          }
-        }
-      }
-
-      if (!bc1.empty())
-      {
-        for (std::size_t j = 0; j < num_dofs1; ++j)
-        {
-          for (int k = 0; k < bs1; ++k)
-          {
-            if (bc1[bs1 * dofs1[j] + k])
-            {
-              // Zero column bs1 * j + k
-              int col = bs1 * j + k;
-              for (std::size_t row = 0; row < ndim0; ++row)
-                Ab[row * ndim1 + col] = 0;
-            }
-          }
-        }
-      }
-    }
+    zero_bc_dofs(Ab, dofs0, bs0, bc0, dofs1, bs1, bc1);
 
     mat_set(dofs0, bs0, dofs1, bs1, Ab);
   }
@@ -223,14 +232,6 @@ void assemble_cells_matrix(
 /// so a per-call allocation would not be amortized. Buffers must be
 /// sized by the caller and passed in via `Ab`/`cdofs_b`.
 ///
-/// @tparam LiftingMode Selects between matrix assembly and Dirichlet
-/// lifting semantics for this kernel-execution loop (see
-/// fem::impl::lift_bc). When `false` (default): standard assembly --
-/// the element tensor's `bc0`-marked rows and `bc1`-marked columns are
-/// zeroed in-place before being passed to `mat_set`. When `true`: cells
-/// with no `bc1`-marked column dofs are skipped, since they cannot
-/// contribute a lifting term, and the unmodified element tensor
-/// (including BC-marked columns) is passed to `mat_set`.
 /// @tparam AB Element matrix buffer type.
 /// @tparam XD Geometry dofmap type.
 /// @tparam T Matrix/form scalar type.
@@ -238,8 +239,11 @@ void assemble_cells_matrix(
 /// @param[in] mat_set Function that accumulates computed entries into a
 /// matrix (see la::MatSet).
 /// @param[in] geometry Mesh geometry dofmap and coordinates.
-/// @param[in] entities Integration entities (in the integration domain mesh) to
-/// execute the kernel over. These are pairs (cell, local entity index)
+/// @param[in] entities Integration entities (in the integration domain
+/// mesh). These are pairs (cell, local entity index).
+/// @param[in] active Positions in `entities` to execute the kernel over.
+/// The same positions index the entities of `arg0` and `arg1`, and
+/// `coeffs`.
 /// @param[in] arg0 Test function (row) data: dofmap, block size, entity
 /// indices, the dof transformation `P0.A` applied in-place to the
 /// computed tensor, and cell permutation information.
@@ -262,7 +266,7 @@ void assemble_cells_matrix(
 /// local element matrix.
 /// @param cdofs_b Buffer for local element geometry. Size must be
 /// exactly `3 * geometry.dofmap.extent(1))`.
-template <bool LiftingMode, typename AB, MDSpan2Int32 XD, std::floating_point U,
+template <typename AB, MDSpan2Int32 XD, std::floating_point U,
           dolfinx::scalar T = typename std::remove_cvref_t<AB>::value_type>
   requires ScratchBuffer<AB, T>
 void assemble_entities_matrix(
@@ -270,7 +274,7 @@ void assemble_entities_matrix(
     md::mdspan<const std::int32_t,
                md::extents<std::size_t, md::dynamic_extent, 2>>
         entities,
-    const FormArgumentEntities<T> auto& arg0,
+    const IndexList auto& active, const FormArgumentEntities<T> auto& arg0,
     const FormArgumentEntities<T> auto& arg1, std::span<const std::int8_t> bc0,
     std::span<const std::int8_t> bc1, const FEkernel<T, U> auto& kernel,
     std::span<const T> constants,
@@ -278,7 +282,7 @@ void assemble_entities_matrix(
     md::mdspan<const std::uint8_t, md::dextents<std::size_t, 2>> perms, AB Ab,
     ScratchBuffer<U> auto cdofs_b)
 {
-  if (entities.empty())
+  if (std::ranges::empty(active))
     return;
 
   // By value: the sizes below fold only if not read through a
@@ -316,7 +320,7 @@ void assemble_entities_matrix(
   const T* coeffs_data = coeffs.data_handle();
   const std::size_t cstride = coeffs.extent(1);
 
-  for (std::size_t f = 0; f < entities.extent(0); ++f)
+  for (std::int32_t f : active)
   {
     // Cell in the integration domain, local entity index relative to the
     // integration domain cell, and cells in the test and trial function
@@ -330,13 +334,6 @@ void assemble_entities_matrix(
         dmap0.data_handle() + cell0 * num_dofs0, num_dofs0);
     std::span<const std::int32_t, nd1> dofs1(
         dmap1.data_handle() + cell1 * num_dofs1, num_dofs1);
-
-    // Check for BCs on column space
-    if constexpr (LiftingMode)
-    {
-      if (!has_bc(dofs1, bc1, bs1))
-        continue;
-    }
 
     gather_cell_coordinates(geometry, cell, cdofs_b.data());
 
@@ -352,43 +349,7 @@ void assemble_entities_matrix(
     if (p1t_set)
       P1T(Ab, cell_info1, cell1, ndim0);
 
-    // Don't clear rows/cols in LiftingMode
-    if constexpr (!LiftingMode)
-    {
-      // Zero rows and columns for BCs
-      if (!bc0.empty())
-      {
-        for (std::size_t i = 0; i < num_dofs0; ++i)
-        {
-          for (int k = 0; k < bs0; ++k)
-          {
-            if (bc0[bs0 * dofs0[i] + k])
-            {
-              // Zero row bs0 * i + k
-              const int row = bs0 * i + k;
-              std::fill_n(std::next(Ab.begin(), ndim1 * row), ndim1, T(0));
-            }
-          }
-        }
-      }
-
-      if (!bc1.empty())
-      {
-        for (std::size_t j = 0; j < num_dofs1; ++j)
-        {
-          for (int k = 0; k < bs1; ++k)
-          {
-            if (bc1[bs1 * dofs1[j] + k])
-            {
-              // Zero column bs1 * j + k
-              int col = bs1 * j + k;
-              for (std::size_t row = 0; row < ndim0; ++row)
-                Ab[row * ndim1 + col] = 0;
-            }
-          }
-        }
-      }
-    }
+    zero_bc_dofs(Ab, dofs0, bs0, bc0, dofs1, bs1, bc1);
 
     mat_set(dofs0, bs0, dofs1, bs1, Ab);
   }
@@ -402,14 +363,6 @@ void assemble_entities_matrix(
 /// so a per-call allocation would not be amortized. Buffers must be
 /// sized by the caller and passed in via `Ab`/`cdofs_b`/`dofs_b`.
 ///
-/// @tparam LiftingMode Selects between matrix assembly and Dirichlet
-/// lifting semantics for this kernel-execution loop (see
-/// fem::impl::lift_bc). When `false` (default): standard assembly --
-/// the element tensor's `bc0`-marked rows and `bc1`-marked columns are
-/// zeroed in-place before being passed to `mat_set`. When `true`: cells
-/// with no `bc1`-marked column dofs are skipped, since they cannot
-/// contribute a lifting term, and the unmodified element tensor
-/// (including BC-marked columns) is passed to `mat_set`.
 /// @tparam AB Element matrix buffer type.
 /// @tparam XD Geometry dofmap type.
 /// @tparam T Matrix/form scalar type.
@@ -417,8 +370,10 @@ void assemble_entities_matrix(
 /// @param mat_set Function that accumulates computed entries into a
 /// matrix (see la::MatSet).
 /// @param[in] geometry Mesh geometry dofmap and coordinates.
-/// @param[in] facets Facet indices (in the integration domain mesh) to
-/// execute the kernel over.
+/// @param[in] facets Facet indices (in the integration domain mesh).
+/// @param[in] active Positions in `facets` to execute the kernel over.
+/// The same positions index the entities of `arg0` and `arg1`, and
+/// `coeffs`.
 /// @param[in] arg0 Test function (row) data: dofmap, block size, facet
 /// indices, the dof transformation `P0.A` applied in-place to the
 /// computed tensor, and cell permutation information. Cells that don't
@@ -450,7 +405,7 @@ void assemble_entities_matrix(
 /// @param Ae_block_b Buffer used to gather a single (test, trial) block
 /// of the local element matrix. Size must be at least `(bs0 *
 /// arg0.dofmap.map.extent(1)) * (bs1 * arg1.dofmap.map.extent(1))`.
-template <bool LiftingMode, typename AB, MDSpan2Int32 XD, std::floating_point U,
+template <typename AB, MDSpan2Int32 XD, std::floating_point U,
           dolfinx::scalar T = typename std::remove_cvref_t<AB>::value_type>
   requires ScratchBuffer<AB, T>
 void assemble_interior_facets_matrix(
@@ -458,7 +413,7 @@ void assemble_interior_facets_matrix(
     md::mdspan<const std::int32_t,
                md::extents<std::size_t, md::dynamic_extent, 2, 2>>
         facets,
-    const FormArgumentFacets<T> auto& arg0,
+    const IndexList auto& active, const FormArgumentFacets<T> auto& arg0,
     const FormArgumentFacets<T> auto& arg1, std::span<const std::int8_t> bc0,
     std::span<const std::int8_t> bc1, const FEkernel<T, U> auto& kernel,
     std::span<const T> constants,
@@ -469,7 +424,7 @@ void assemble_interior_facets_matrix(
     ScratchBuffer<U> auto cdofs_b, ScratchBuffer<std::int32_t> auto dofs_b,
     ScratchBuffer<T> auto Ae_block_b)
 {
-  if (facets.empty())
+  if (std::ranges::empty(active))
     return;
 
   // By value: the sizes below fold only if not read through a
@@ -554,7 +509,7 @@ void assemble_interior_facets_matrix(
   const bool p0_set = is_transform_set(P0);
   const bool p1t_set = is_transform_set(P1T);
 
-  for (std::size_t f = 0; f < facets.extent(0); ++f)
+  for (std::int32_t f : active)
   {
     // Cells in integration domain,  test function domain and trial
     // function domain
@@ -599,16 +554,6 @@ void assemble_interior_facets_matrix(
                           dmap1_size)
               : std::span<const std::int32_t>();
 
-    // Check for BCs on column space. The per-cell dofmaps are tested
-    // rather than the joint one: a side absent from the trial function
-    // domain leaves its half of the joint buffer holding the previous
-    // facet's dofs, which would spuriously run the kernel.
-    if constexpr (LiftingMode)
-    {
-      if (!has_bc(dmap1_cell0, bc1, bs1) and !has_bc(dmap1_cell1, bc1, bs1))
-        continue;
-    }
-
     std::ranges::copy(dmap1_cell0, dmapjoint1.begin());
     std::ranges::copy(dmap1_cell1, std::next(dmapjoint1.begin(), dmap1_size));
 
@@ -652,42 +597,7 @@ void assemble_interior_facets_matrix(
       }
     }
 
-    // Clear rows/cols if not in LiftingMode
-    if constexpr (!LiftingMode)
-    {
-      // Zero rows and columns for BCs
-      if (!bc0.empty())
-      {
-        for (std::size_t i = 0; i < dmapjoint0.size(); ++i)
-        {
-          for (int k = 0; k < bs0; ++k)
-          {
-            if (bc0[bs0 * dmapjoint0[i] + k])
-            {
-              // Zero row bs0 * i + k
-              std::fill_n(std::next(Ab.begin(), num_cols * (bs0 * i + k)),
-                          num_cols, T(0));
-            }
-          }
-        }
-      }
-
-      if (!bc1.empty())
-      {
-        for (std::size_t j = 0; j < dmapjoint1.size(); ++j)
-        {
-          for (int k = 0; k < bs1; ++k)
-          {
-            if (bc1[bs1 * dmapjoint1[j] + k])
-            {
-              // Zero column bs1 * j + k
-              for (std::size_t m = 0; m < num_rows; ++m)
-                Ab[m * num_cols + bs1 * j + k] = 0;
-            }
-          }
-        }
-      }
-    }
+    zero_bc_dofs(Ab, dmapjoint0, bs0, bc0, dmapjoint1, bs1, bc1);
 
     // The common case is that a cell exists on both sides of the
     // facet for both the test and trial function domains, in which
@@ -714,18 +624,9 @@ void assemble_interior_facets_matrix(
 /// Markers (bc0 and bc1) can be empty if no Dirichlet conditions are
 /// applied.
 ///
-/// @tparam LiftingMode Selects between matrix assembly and Dirichlet
-/// lifting semantics (see fem::impl::lift_bc, which instantiates this
-/// function with `LiftingMode=true` to compute lifting contributions to
-/// a right-hand side vector rather than to assemble a matrix). When
-/// `false` (default): standard assembly -- the element tensor's
-/// `bc0`-marked rows and `bc1`-marked columns are zeroed in-place
-/// before being passed to `mat_set`. When `true`: cells with no
-/// `bc1`-marked column dofs are skipped, since they cannot contribute a
-/// lifting term, and the unmodified element tensor (including
-/// BC-marked columns) is passed to `mat_set`.
 /// @tparam T Scalar type.
 /// @tparam U Geometry type.
+/// @tparam F Type of `select`.
 /// @param[in] mat_set Function that accumulates computed entries into a
 /// matrix (see la::MatSet).
 /// @param[in] a Bilinear form to assemble.
@@ -736,14 +637,21 @@ void assemble_interior_facets_matrix(
 /// applied.
 /// @param bc1 Marker for columns with Dirichlet boundary conditions
 /// applied.
-template <bool LiftingMode, dolfinx::scalar T, std::floating_point U>
+/// @param[in] select Function returning the entities of an integral to
+/// assemble over, as an IndexList of positions in Form::domain. It is
+/// called with the integral type, the integral index, the kernel index
+/// (see Form::domain) and the number of entities. The default selects
+/// all entities.
+template <dolfinx::scalar T, std::floating_point U,
+          std::invocable<IntegralType, int, int, std::int32_t> F = AllEntities>
 void assemble_matrix(
     la::MatSet<T> auto mat_set, const Form<T, U>& a,
     md::mdspan<const U, md::extents<std::size_t, md::dynamic_extent, 3>> x,
     std::span<const T> constants,
     const std::map<std::pair<IntegralType, int>,
                    std::pair<std::span<const T>, int>>& coefficients,
-    std::span<const std::int8_t> bc0, std::span<const std::int8_t> bc1)
+    std::span<const std::int8_t> bc0, std::span<const std::int8_t> bc1,
+    const F& select = {})
 {
   // Integration domain mesh
   std::shared_ptr<const mesh::Mesh<U>> mesh = a.mesh();
@@ -829,14 +737,16 @@ void assemble_matrix(
       std::span cells1 = a.domain_arg(IntegralType::cell, 1, i, cell_type_idx);
       auto& [coeffs, cstride] = coefficients.at({IntegralType::cell, i});
       assert(cells.size() * cstride == coeffs.size());
+      const IndexList auto active
+          = select(IntegralType::cell, i, cell_type_idx, cells.size());
       common::impl::dispatch_bs(
           bs0, bs1,
-          [&mat_set, &geometry, &cells, &dofs0, &cells0, &P0, &cell_info0,
-           &dofs1, &cells1, &P1T, &cell_info1, &bc0, &bc1, &fn, &coeffs,
-           cstride, &constants, &Ab1, &cdofs_b1](auto bs0, auto bs1)
+          [&mat_set, &geometry, &cells, &active, &dofs0, &cells0, &P0,
+           &cell_info0, &dofs1, &cells1, &P1T, &cell_info1, &bc0, &bc1, &fn,
+           &coeffs, cstride, &constants, &Ab1, &cdofs_b1](auto bs0, auto bs1)
           {
-            impl::assemble_cells_matrix<LiftingMode>(
-                mat_set, geometry, cells,
+            impl::assemble_cells_matrix(
+                mat_set, geometry, cells, active,
                 FormArgument{DofMapPack{dofs0, bs0, cells0}, P0, cell_info0},
                 FormArgument{DofMapPack{dofs1, bs1, cells1}, P1T, cell_info1},
                 bc0, bc1, fn, constants,
@@ -880,16 +790,18 @@ void assemble_matrix(
       std::span facets0 = a.domain_arg(IntegralType::interior_facet, 0, i, 0);
       std::span facets1 = a.domain_arg(IntegralType::interior_facet, 1, i, 0);
       assert((facets.size() / 4) * 2 * cstride == coeffs.size());
+      const IndexList auto active
+          = select(IntegralType::interior_facet, i, 0, facets.size() / 4);
       common::impl::dispatch_bs(
           bs0, bs1,
-          [&mat_set, &geometry, &facets, &dofs0, &facets0, &P0, &cell_info0,
-           &dofs1, &facets1, &P1T, &cell_info1, &bc0, &bc1, &fn, &coeffs,
-           cstride, &constants, &facet_perms, &Ab, &cdofs_b, &dmap_b,
+          [&mat_set, &geometry, &facets, &active, &dofs0, &facets0, &P0,
+           &cell_info0, &dofs1, &facets1, &P1T, &cell_info1, &bc0, &bc1, &fn,
+           &coeffs, cstride, &constants, &facet_perms, &Ab, &cdofs_b, &dmap_b,
            &Ae_block_b](auto bs0, auto bs1)
           {
-            impl::assemble_interior_facets_matrix<LiftingMode>(
+            impl::assemble_interior_facets_matrix(
                 mat_set, geometry,
-                mdspanx22_t(facets.data(), facets.size() / 4, 2, 2),
+                mdspanx22_t(facets.data(), facets.size() / 4, 2, 2), active,
                 FormArgument{DofMapPack{dofs0, bs0,
                                         mdspanx22_t(facets0.data(),
                                                     facets0.size() / 4, 2, 2)},
@@ -947,15 +859,17 @@ void assemble_matrix(
         std::span e1 = a.domain_arg(itg_type, 1, i, 0);
         mdspanx2_t entities1(e1.data(), e1.size() / 2, 2);
         assert((entities.size() / 2) * cstride == coeffs.size());
+        const IndexList auto active
+            = select(itg_type, i, 0, entities.extent(0));
         common::impl::dispatch_bs(
             bs0, bs1,
-            [&mat_set, &geometry, &entities, &dofs0, &entities0, &P0,
+            [&mat_set, &geometry, &entities, &active, &dofs0, &entities0, &P0,
              &cell_info0, &dofs1, &entities1, &P1T, &cell_info1, &bc0, &bc1,
              &fn, &coeffs, cstride, &constants, &perms, &Ab1,
              &cdofs_b1](auto bs0, auto bs1)
             {
-              impl::assemble_entities_matrix<LiftingMode>(
-                  mat_set, geometry, entities,
+              impl::assemble_entities_matrix(
+                  mat_set, geometry, entities, active,
                   FormArgument{DofMapPack{dofs0, bs0, entities0}, P0,
                                cell_info0},
                   FormArgument{DofMapPack{dofs1, bs1, entities1}, P1T,

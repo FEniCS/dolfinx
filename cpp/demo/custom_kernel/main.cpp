@@ -371,9 +371,12 @@ double assemble_matrix1(const mesh::Geometry<T>& g, const fem::DofMap& dofmap,
       fem::DofMapPack{dmap, std::integral_constant<int, 1>{}, cells},
       ident,
       {}};
-  fem::impl::assemble_cells_matrix<false>(
-      A.mat_add_values(), fem::GeometryPack{x_dofmap, x}, cells, arg, arg, {},
-      {}, kernel, {}, {}, Ab, cdofs_b);
+  // Positions in `cells` to assemble over, here all of them
+  auto active = std::views::iota(std::int32_t(0),
+                                 std::int32_t(std::ranges::size(cells)));
+  fem::impl::assemble_cells_matrix(
+      A.mat_add_values(), fem::GeometryPack{x_dofmap, x}, cells, active, arg,
+      arg, {}, {}, kernel, {}, {}, Ab, cdofs_b);
   A.scatter_rev();
   return A.squared_norm();
 }
