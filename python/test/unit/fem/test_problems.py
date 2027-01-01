@@ -109,22 +109,21 @@ def test_superlu_problem_changed_coefficients(dtype) -> None:
 
     mesh = create_unit_square(MPI.COMM_WORLD, 6, 6, dtype=dtype().real.dtype)
     V = functionspace(mesh, ("Lagrange", 1))
-    k, m = Function(V, dtype=dtype), Function(V, dtype=dtype)
+    k = Function(V, dtype=dtype)
     c = Constant(mesh, dtype(0))
 
     # Exact solution, also used as the boundary value
     u_ex = Function(V, dtype=dtype)
     u_ex.interpolate(lambda x: 1 + x[0] + 3 * x[1])
-    bc = dirichletbc(u_ex, locate_dofs_geometrical(V, lambda x: np.isclose(x[0], 0)))
+    bc = dirichletbc(u_ex, locate_dofs_geometrical(V, lambda x: x[0] < 1e-3))
 
     u, v = TrialFunction(V), TestFunction(V)
-    a = (k + c * m) * inner(u, v) * dx
+    a = (k + c) * inner(u, v) * dx
     problem = LinearProblem(a, action(a, u_ex), bcs=[bc], dtype=dtype)
 
     tol = 500 * np.finfo(dtype).eps
     for i in (1, 2):
         k.interpolate(lambda x: i + x[0])
-        m.interpolate(lambda x: 3 - i * x[1])
         c.value = i
         uh = problem.solve()
         close = np.allclose(uh.x.array, u_ex.x.array, atol=tol, rtol=tol)

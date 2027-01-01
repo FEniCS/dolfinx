@@ -242,21 +242,17 @@ class TestPETScSolverWrappers:
         p_ex.interpolate(lambda x: 2 - x[0] + x[1])
 
         def bc(w):
-            dofs = dolfinx.fem.locate_dofs_geometrical(
-                w.function_space, lambda x: np.isclose(x[0], 0)
-            )
+            dofs = dolfinx.fem.locate_dofs_geometrical(w.function_space, lambda x: x[0] < 1e-3)
             return dolfinx.fem.dirichletbc(w, dofs)
 
         u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
         p, q = ufl.TrialFunction(Q), ufl.TestFunction(Q)
+        a00 = (k + c) * ufl.inner(u, v) * ufl.dx
+        a01 = m * ufl.inner(p, v) * ufl.dx
+        a11 = r * ufl.inner(p, q) * ufl.dx
         if kind is None:
-            a = (k + c * m) * ufl.inner(u, v) * ufl.dx
-            L = ufl.action(a, u_ex)
-            exact = [u_ex]
+            a, L, exact = a00, ufl.action(a00, u_ex), [u_ex]
         else:
-            a00 = k * ufl.inner(u, v) * ufl.dx
-            a01 = c * m * ufl.inner(p, v) * ufl.dx
-            a11 = r * ufl.inner(p, q) * ufl.dx
             a = [[a00, a01], [None, a11]]
             L = [ufl.action(a00, u_ex) + ufl.action(a01, p_ex), ufl.action(a11, p_ex)]
             exact = [u_ex, p_ex]
