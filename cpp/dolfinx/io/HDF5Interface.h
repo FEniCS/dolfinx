@@ -6,8 +6,6 @@
 
 #pragma once
 
-#ifdef HAS_HDF5
-
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -456,5 +454,3 @@ std::vector<T> read_dataset(hid_t file_handle, std::string_view dataset_path,
   return read_dataset<T>(dset_id, range, allow_cast);
 }
 } // namespace dolfinx::io::hdf5
-
-#endif

@@ -59,9 +59,10 @@ import numpy as np
 import basix
 import ufl
 from basix.ufl import blocked_element, element, enriched_element, mixed_element
-from dolfinx import default_real_type, fem, has_hdf5, mesh
+from dolfinx import default_real_type, fem, mesh
 from dolfinx.fem.petsc import LinearProblem
 from dolfinx.io import gmsh as gmshio
+from dolfinx.io import vtkhdf
 
 comm = MPI.COMM_WORLD
 # -
@@ -713,9 +714,9 @@ def solve_shell(
 
 # ## Output
 #
-# With HDF5 support, export the real part of the Naghdi displacement
-# computed with PSRI. Interpolate the geometry and displacement onto
-# equispaced cubic nodes and write VTKHDF point data. Open
+# Export the real part of the Naghdi displacement computed with PSRI.
+# Interpolate the geometry and displacement onto equispaced cubic nodes
+# and write VTKHDF point data. Open
 # `out_shell/shell_gmsh.vtkhdf` for the panel or
 # `out_shell/shell_gmsh_pinched.vtkhdf` for the cylinder
 # in ParaView and apply **Warp By Vector** to `u`. With PyVista installed,
@@ -726,11 +727,6 @@ def solve_shell(
 # +
 def write_output(displacement: fem.Function, R: float, length: float, *, pinched: bool) -> None:
     """Write the displacement and plot the deformed shell."""
-    if not has_hdf5:
-        return
-
-    from dolfinx.io import vtkhdf
-
     surface = displacement.function_space.mesh
     out_folder = Path("out_shell")
     stem = "shell_gmsh_pinched" if pinched else "shell_gmsh"

@@ -4,8 +4,6 @@
 //
 // SPDX-License-Identifier:    LGPL-3.0-or-later
 
-#ifdef HAS_HDF5
-
 #include "xdmf_function.h"
 #include "xdmf_mesh.h"
 #include "xdmf_utils.h"
@@ -236,5 +234,3 @@ xdmf_function::add_function(MPI_Comm,
 
 /// @endcond
 //-----------------------------------------------------------------------------
-
-#endif

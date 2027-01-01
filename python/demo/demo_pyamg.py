@@ -32,7 +32,7 @@ import numpy as np
 import numpy.typing as npt
 
 import ufl
-from dolfinx import fem, has_hdf5, io
+from dolfinx import fem, io
 from dolfinx.fem import (
     apply_lifting,
     assemble_matrix,
@@ -120,10 +120,9 @@ def poisson_problem(dtype: type[np.floating] | type[np.complexfloating], solver_
     for i, q in enumerate(res):
         print(f"Convergence history: iteration {i}, residual= {q}")
 
-    if has_hdf5:
-        with io.XDMFFile(mesh.comm, f"out_pyamg/poisson_{dtype!s}.xdmf", "w") as file:
-            file.write_mesh(mesh)
-            file.write_function(uh)
+    with io.XDMFFile(mesh.comm, f"out_pyamg/poisson_{dtype!s}.xdmf", "w") as file:
+        file.write_mesh(mesh)
+        file.write_function(uh)
 
 
 # -
@@ -231,10 +230,9 @@ def elasticity_problem(dtype) -> None:
     for i, q in enumerate(res_e):
         print(f"Convergence history: iteration {i}, residual= {q}")
 
-    if has_hdf5:
-        with io.XDMFFile(mesh.comm, f"out_pyamg/elasticity_{dtype.__name__}.xdmf", "w") as file:
-            file.write_mesh(mesh)
-            file.write_function(uh)
+    with io.XDMFFile(mesh.comm, f"out_pyamg/elasticity_{dtype.__name__}.xdmf", "w") as file:
+        file.write_mesh(mesh)
+        file.write_function(uh)
 
 
 # -

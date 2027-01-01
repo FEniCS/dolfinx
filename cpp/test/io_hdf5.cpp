@@ -4,8 +4,6 @@
 //
 // SPDX-License-Identifier:    LGPL-3.0-or-later
 
-#ifdef HAS_HDF5
-
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <cstdint>
@@ -248,5 +246,3 @@ TEST_CASE("HDF5 scope guard releases its identifier", "[hdf5]")
   io::hdf5::close_file(released);
   CHECK(open_ids() == before);
 }
-
-#endif

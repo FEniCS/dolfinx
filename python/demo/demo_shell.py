@@ -127,8 +127,9 @@ import numpy as np
 import basix
 import ufl
 from basix.ufl import blocked_element, element, enriched_element, mixed_element
-from dolfinx import default_real_type, fem, has_hdf5, mesh
+from dolfinx import default_real_type, fem, mesh
 from dolfinx.fem.petsc import LinearProblem
+from dolfinx.io import vtkhdf
 
 comm = MPI.COMM_WORLD
 R, length = 300.0, 600.0
@@ -504,58 +505,53 @@ for name, displacement in (
 # writes all three coordinate components.
 #
 # Open `out_shell/shell.vtkhdf` in ParaView and apply
-# **Warp By Vector** to the point-data array `u`. VTKHDF requires HDF5.
+# **Warp By Vector** to the point-data array `u`.
 
 # +
 out_folder = Path("out_shell")
 output_file = out_folder / "shell.vtkhdf"
-if has_hdf5:
-    from dolfinx.io import vtkhdf
+variant = basix.LagrangeVariant.equispaced
+cmap = fem.coordinate_element(
+    msh.topology.cell_type, 3, variant=int(variant), dtype=default_real_type
+)
+msh_out = fem.interpolate_geometry(msh, cmap)
+output_element = element(
+    "Lagrange",
+    msh.basix_cell(),
+    3,
+    lagrange_variant=variant,
+    shape=(3,),
+    dtype=default_real_type,
+)
+V_out = fem.functionspace(msh, output_element)
+displacement = fem.Function(V_out, dtype=PETSc.ScalarType)
+displacement.interpolate(solution.sub(0))
 
-    variant = basix.LagrangeVariant.equispaced
-    cmap = fem.coordinate_element(
-        msh.topology.cell_type, 3, variant=int(variant), dtype=default_real_type
-    )
-    msh_out = fem.interpolate_geometry(msh, cmap)
-    output_element = element(
-        "Lagrange",
-        msh.basix_cell(),
-        3,
-        lagrange_variant=variant,
-        shape=(3,),
-        dtype=default_real_type,
-    )
-    V_out = fem.functionspace(msh, output_element)
-    displacement = fem.Function(V_out, dtype=PETSc.ScalarType)
-    displacement.interpolate(solution.sub(0))
+s = msh_out.geometry.x[:, 0].copy()
+msh_out.geometry.x[:, 0] = R * np.sin(s / R)
+msh_out.geometry.x[:, 2] = R * np.cos(s / R)
 
-    s = msh_out.geometry.x[:, 0].copy()
-    msh_out.geometry.x[:, 0] = R * np.sin(s / R)
-    msh_out.geometry.x[:, 2] = R * np.cos(s / R)
+# Match geometry nodes to displacement dofs cell by cell.
+values = np.empty_like(msh_out.geometry.x)
+values[msh_out.geometry.dofmaps[0]] = displacement.x.array.reshape(-1, 3)[V_out.dofmap.list].real
+num_nodes = msh_out.geometry.index_map().size_local
 
-    # Match geometry nodes to displacement dofs cell by cell.
-    values = np.empty_like(msh_out.geometry.x)
-    values[msh_out.geometry.dofmaps[0]] = displacement.x.array.reshape(-1, 3)[
-        V_out.dofmap.list
-    ].real
-    num_nodes = msh_out.geometry.index_map().size_local
-
-    out_folder.mkdir(exist_ok=True)
-    vtkhdf.write_mesh(output_file, msh_out)
-    vtkhdf.write_point_data(output_file, msh_out, values[:num_nodes].ravel(), 0.0)
+out_folder.mkdir(exist_ok=True)
+vtkhdf.write_mesh(output_file, msh_out)
+vtkhdf.write_point_data(output_file, msh_out, values[:num_nodes].ravel(), 0.0)
 # -
 
 # ## PyVista visualization
 #
-# With HDF5 support and PyVista installed, read the VTKHDF file on
-# rank zero and show displacement magnitude on the deformed surface.
-# The grey mesh shows the reference geometry. Scale the largest
-# displacement to 15% of the cylinder radius.
+# With PyVista installed, read the VTKHDF file on rank zero and show
+# displacement magnitude on the deformed surface. The grey mesh shows
+# the reference geometry. Scale the largest displacement to 15% of the
+# cylinder radius.
 # Set `PYVISTA_OFF_SCREEN=true` to plot without opening a window.
 # The screenshot is saved to `out_shell/shell.png`.
 
 # +
-if has_hdf5 and comm.rank == 0:
+if comm.rank == 0:
     try:
         import pyvista
     except ModuleNotFoundError:

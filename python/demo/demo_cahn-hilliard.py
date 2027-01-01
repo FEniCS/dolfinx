@@ -131,9 +131,10 @@ import numpy as np
 
 import ufl
 from basix.ufl import element, mixed_element
-from dolfinx import default_real_type, has_hdf5, io, log, plot
+from dolfinx import default_real_type, log, plot
 from dolfinx.fem import Function, functionspace
 from dolfinx.fem.petsc import NonlinearProblem
+from dolfinx.io import XDMFFile
 from dolfinx.mesh import CellType, create_unit_square
 
 try:
@@ -287,14 +288,12 @@ problem = NonlinearProblem(
 )
 # -
 
-# We prepare output files and pyvista for time-dependent visualization.
-# The XDMF output requires DOLFINx to be built with HDF5:
+# We prepare output files and pyvista for time-dependent visualization:
 
 out_folder = Path("demo_ch")
 out_folder.mkdir(parents=True, exist_ok=True)
-file = io.XDMFFile(MPI.COMM_WORLD, out_folder / "output.xdmf", "w") if has_hdf5 else None
-if file is not None:
-    file.write_mesh(msh)
+file = XDMFFile(MPI.COMM_WORLD, out_folder / "output.xdmf", "w")  # Output file
+file.write_mesh(msh)
 
 # Get the sub-space for c and the corresponding dofs in the mixed space
 # vector. This is used for visualization on the collapsed subspace with
@@ -342,11 +341,11 @@ while t < T:
     num_iterations = problem.solver.getIterationNumber()
     print(f"Step {step}: {converged_reason=} {num_iterations=}")
     u0.x.array[:] = u.x.array
-    if file is not None:
-        file.write_function(c, t)
-        # Flushing the output ensures that the full output is written to
-        # the disk.
-        file.flush()
+    file.write_function(c, t)
+
+    # Flushing the output ensures that the full output is written to the
+    # disk.
+    file.flush()
     step += 1
 
     # Update the plot window
@@ -355,8 +354,7 @@ while t < T:
         grid.point_data["c"] = u.x.array[dofs].real
         p.app.processEvents()
 
-if file is not None:
-    file.close()
+file.close()
 # -
 
 # Update plot

@@ -112,7 +112,7 @@ import scipy.special
 
 import basix.ufl
 import ufl
-from dolfinx import default_real_type, default_scalar_type, fem, has_hdf5, io, la, plot
+from dolfinx import default_real_type, default_scalar_type, fem, io, la, plot
 from dolfinx.fem.petsc import LinearProblem
 
 try:
@@ -522,33 +522,31 @@ PETSc.Sys.Print(f"Amplitude gain at the focus: {np.sqrt(abs(intensity) / abs(wei
 # The field is first interpolated into the Lagrange space of the mesh's
 # coordinate element, whose degrees-of-freedom are the mesh nodes, and
 # its values are put in node order through the two dofmaps. Each process
-# writes the nodes it owns. This output requires DOLFINx to be built
-# with HDF5.
+# writes the nodes it owns.
 
 # +
 results = Path("out_helmholtz")
 results.mkdir(exist_ok=True)
 
-if has_hdf5:
-    cmap = msh.geometry.cmaps[0]
-    element = basix.ufl.element(
-        "Lagrange",
-        msh.basix_cell(),
-        cmap.degree,
-        lagrange_variant=basix.LagrangeVariant(cmap.variant),
-        dtype=default_real_type,
-    )
-    u_nodes = fem.Function(fem.functionspace(msh, element), dtype=dtype)
-    u_nodes.interpolate(u)
+cmap = msh.geometry.cmaps[0]
+element = basix.ufl.element(
+    "Lagrange",
+    msh.basix_cell(),
+    cmap.degree,
+    lagrange_variant=basix.LagrangeVariant(cmap.variant),
+    dtype=default_real_type,
+)
+u_nodes = fem.Function(fem.functionspace(msh, element), dtype=dtype)
+u_nodes.interpolate(u)
 
-    u_cells = u_nodes.x.array[u_nodes.function_space.dofmap.list]
-    values = np.zeros((msh.geometry.x.shape[0], 2), dtype=default_real_type)
-    values[msh.geometry.dofmaps[0]] = np.stack((u_cells.real, u_cells.imag), axis=-1)
+u_cells = u_nodes.x.array[u_nodes.function_space.dofmap.list]
+values = np.zeros((msh.geometry.x.shape[0], 2), dtype=default_real_type)
+values[msh.geometry.dofmaps[0]] = np.stack((u_cells.real, u_cells.imag), axis=-1)
 
-    num_nodes_owned = msh.geometry.index_map().size_local
-    filename = results / "u_total.vtkhdf"
-    io.vtkhdf.write_mesh(filename, msh)
-    io.vtkhdf.write_point_data(filename, msh, values[:num_nodes_owned].reshape(-1), 0.0)
+num_nodes_owned = msh.geometry.index_map().size_local
+filename = results / "u_total.vtkhdf"
+io.vtkhdf.write_mesh(filename, msh)
+io.vtkhdf.write_point_data(filename, msh, values[:num_nodes_owned].reshape(-1), 0.0)
 # -
 
 # Finally, the real part of the total field is plotted, with the wave

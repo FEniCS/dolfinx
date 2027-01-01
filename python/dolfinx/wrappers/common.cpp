@@ -65,7 +65,6 @@ void common(nb::module_& m)
   m.attr("has_adios2") = dolfinx::has_adios2();
   m.attr("has_debug") = dolfinx::has_debug();
   m.attr("has_debug_wrappers") = dolfinx::has_debug_caller();
-  m.attr("has_hdf5") = dolfinx::has_hdf5();
   m.attr("has_kahip") = dolfinx::has_kahip();
   m.attr("has_parmetis") = dolfinx::has_parmetis();
   m.attr("has_petsc") = dolfinx::has_petsc();

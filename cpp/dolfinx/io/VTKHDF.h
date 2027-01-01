@@ -7,8 +7,6 @@
 
 #pragma once
 
-#ifdef HAS_HDF5
-
 #include "HDF5Interface.h"
 #include <algorithm>
 #include <array>
@@ -655,5 +653,3 @@ mesh::Mesh<U> read_mesh(MPI_Comm comm, const std::filesystem::path& filename,
                            max_facet_to_cell_links, num_threads);
 }
 } // namespace dolfinx::io::VTKHDF
-
-#endif
