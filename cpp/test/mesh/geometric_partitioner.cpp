@@ -32,6 +32,23 @@
 
 using namespace dolfinx;
 
+namespace
+{
+/// Weight of the largest partition relative to the average. Collective.
+double imbalance(MPI_Comm comm, int nparts, std::span<const int> part,
+                 std::span<const std::int32_t> weights)
+{
+  REQUIRE(part.size() == weights.size());
+  std::vector<std::int64_t> total(nparts, 0);
+  for (std::size_t i = 0; i < part.size(); ++i)
+    total.at(part[i]) += weights[i];
+  MPI_Allreduce(MPI_IN_PLACE, total.data(), nparts, MPI_INT64_T, MPI_SUM, comm);
+  const std::int64_t sum
+      = std::accumulate(total.begin(), total.end(), std::int64_t(0));
+  return static_cast<double>(std::ranges::max(total)) * nparts / sum;
+}
+} // namespace
+
 TEST_CASE("Geometric cell partitioner", "[geometric_partitioner]")
 {
   MPI_Comm comm = MPI_COMM_WORLD;
@@ -201,29 +218,17 @@ TEST_CASE("SFC point partition balance", "[partition_sfc]")
       for (auto partition :
            {&graph::partition_sfc_morton, &graph::partition_sfc_hilbert})
       {
-        auto check_balance = [&](const std::vector<int>& part,
-                                 const std::vector<std::int32_t>& w)
-        {
-          REQUIRE(part.size() == std::size_t(num_points));
-          std::vector<std::int64_t> local(nparts, 0), total(nparts, 0);
-          for (int i = 0; i < num_points; ++i)
-            local.at(part[i]) += w[i];
-          MPI_Allreduce(local.data(), total.data(), nparts, MPI_INT64_T,
-                        MPI_SUM, comm);
-          const std::int64_t sum
-              = std::accumulate(total.begin(), total.end(), std::int64_t(0));
-          CHECK(*std::ranges::max_element(total) * nparts <= 1.015 * sum);
-        };
-
         const std::vector<int> part
             = partition(comm, nparts, x, gdim, std::nullopt);
-        check_balance(part, ones);
+        CHECK(imbalance(comm, nparts, part, ones) <= 1.015);
         CHECK(partition(comm, nparts, x, gdim,
                         std::span<const std::int32_t>(ones))
               == part);
-        check_balance(partition(comm, nparts, x, gdim,
-                                std::span<const std::int32_t>(weights)),
-                      weights);
+        CHECK(imbalance(comm, nparts,
+                        partition(comm, nparts, x, gdim,
+                                  std::span<const std::int32_t>(weights)),
+                        weights)
+              <= 1.015);
       }
     }
   }
@@ -350,15 +355,7 @@ TEST_CASE("SFC partition balance with a coarse sample", "[partition_sfc]")
   {
     const std::vector<int> part
         = partition(comm, nparts, x, 3, std::span<const std::int32_t>(weights));
-    REQUIRE(part.size() == weights.size());
-    std::vector<std::int64_t> local(nparts, 0), total(nparts, 0);
-    for (int i = 0; i < num_points; ++i)
-      local.at(part[i]) += weights[i];
-    MPI_Allreduce(local.data(), total.data(), nparts, MPI_INT64_T, MPI_SUM,
-                  comm);
-    const std::int64_t sum
-        = std::accumulate(total.begin(), total.end(), std::int64_t(0));
-    CHECK(*std::ranges::max_element(total) * nparts <= 1.015 * sum);
+    CHECK(imbalance(comm, nparts, part, weights) <= 1.015);
   }
 }
 

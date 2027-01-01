@@ -76,8 +76,9 @@ std::vector<int> partition_sfc_hilbert(
 /// @brief Reorder locally supplied points using a Morton ('Z-order')
 /// space-filling curve.
 ///
-/// The bounding box is computed from `x`. The returned ordering is local and
-/// does not provide a distributed ordering.
+/// Points are ordered by their Morton keys in the smallest cube (square in
+/// 2D) that holds the bounding box of `x`, with the same lower corner. The
+/// returned ordering is local and does not provide a distributed ordering.
 ///
 /// @param[in] x Point coordinates, row-major with `gdim` columns.
 /// @param[in] gdim Number of coordinate components per point. Must be 1, 2 or

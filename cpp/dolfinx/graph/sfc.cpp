@@ -12,16 +12,20 @@
 #include <bit>
 #include <boost/multiprecision/cpp_int.hpp>
 #include <cassert>
+#include <compare>
 #include <cstdint>
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/common/Timer.h>
 #include <dolfinx/common/sort.h>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <numeric>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -61,10 +65,10 @@ constexpr std::uint64_t spread_bits(std::uint64_t v)
 
 /// @brief Morton ('Z-order') curve key: the interleaved bits of the
 /// quantised coordinates, using `gdim * nbits` bits.
+template <int gdim>
 struct MortonKey
 {
-  template <int gdim>
-  static std::uint64_t compute(const std::array<std::uint32_t, gdim>& c)
+  std::uint64_t operator()(const std::array<std::uint32_t, gdim>& c) const
   {
     std::uint64_t key = 0;
     for (int i = 0; i < gdim; ++i)
@@ -160,7 +164,8 @@ RoutingPlan compute_routing_plan(MPI_Comm comm,
 /// std::int64_t, is exchanged alongside its weight in one
 /// MPI_Neighbor_alltoallv call by doubling the plan's per-rank
 /// counts/displacements, rather than issuing two separate calls.
-std::vector<std::int64_t>
+/// @return Received keys and weights, grouped by sending rank.
+std::pair<std::vector<std::uint64_t>, std::vector<std::int64_t>>
 route_key_weight(const RoutingPlan& plan, std::span<const std::uint64_t> keys,
                  std::span<const std::int64_t> weights)
 {
@@ -190,7 +195,15 @@ route_key_weight(const RoutingPlan& plan, std::span<const std::uint64_t> keys,
                          MPI_INT64_T, recv_buf.data(), recv_counts.data(),
                          recv_disp.data(), MPI_INT64_T, plan.neigh_comm);
 
-  return recv_buf;
+  std::vector<std::uint64_t> recv_keys(recv_disp.back() / 2);
+  std::vector<std::int64_t> recv_weights(recv_keys.size());
+  for (std::size_t i = 0; i < recv_keys.size(); ++i)
+  {
+    recv_keys[i] = static_cast<std::uint64_t>(recv_buf[2 * i]);
+    recv_weights[i] = recv_buf[2 * i + 1];
+  }
+
+  return {std::move(recv_keys), std::move(recv_weights)};
 }
 
 /// @brief Assign each of `keys` an owning rank, by slicing
@@ -408,12 +421,12 @@ private:
 /// coordinates, using `gdim * nbits` bits.
 ///
 /// The curve is constructed in `gdim` dimensions.
-struct HilbertKey
+template <int gdim>
+class HilbertKey
 {
-  template <int gdim>
-  static std::uint64_t compute(const std::array<std::uint32_t, gdim>& c)
+public:
+  std::uint64_t operator()(const std::array<std::uint32_t, gdim>& c) const
   {
-    static const HilbertTable<gdim> table;
     constexpr int width = HilbertTable<gdim>::width;
     constexpr std::uint32_t mask = HilbertTable<gdim>::mask;
 
@@ -425,11 +438,22 @@ struct HilbertKey
     std::uint32_t entry = 0;
     for (int shift = gdim * nbits - width; shift >= 0; shift -= width)
     {
-      entry = table(entry, (bits >> shift) & mask);
+      entry = _table(entry, (bits >> shift) & mask);
       key = (key << width) | (entry & mask);
     }
     return key;
   }
+
+private:
+  static const HilbertTable<gdim>& shared_table()
+  {
+    static const HilbertTable<gdim> table;
+    return table;
+  }
+
+  // Held as a reference, since access via shared_table() checks that the
+  // table is initialised, which is slow when repeated for each point
+  const HilbertTable<gdim>& _table = shared_table();
 };
 
 /// @brief Validate point coordinates and return the number of points.
@@ -475,12 +499,12 @@ std::array<double, 6> compute_point_extent(std::span<const double> x, int gdim,
 
 /// @brief Quantise points and compute their space-filling-curve keys.
 ///
-/// @tparam Key Curve key (::MortonKey or ::HilbertKey).
+/// @tparam Key Curve key (MortonKey or HilbertKey).
 /// @param[in] x Point coordinates, row-major with `gdim` columns.
 /// @param[in] num_points Number of points in `x`.
 /// @param[in] extent Point bounds as returned by compute_point_extent.
 /// @return A key for each point, each less than `2^(gdim * nbits)`.
-template <typename Key, int gdim>
+template <template <int> typename Key, int gdim>
 std::vector<std::uint64_t> compute_sfc_keys(std::span<const double> x,
                                             std::size_t num_points,
                                             const std::array<double, 6>& extent)
@@ -495,6 +519,7 @@ std::vector<std::uint64_t> compute_sfc_keys(std::span<const double> x,
     width = std::max(width, extent[3 + d] + extent[d]);
   const double scale = width > 0 ? range / width : 0;
 
+  const Key<gdim> key;
   std::vector<std::uint64_t> keys(num_points);
   for (std::size_t i = 0; i < num_points; ++i)
   {
@@ -503,7 +528,7 @@ std::vector<std::uint64_t> compute_sfc_keys(std::span<const double> x,
     {
       c[d] = static_cast<std::uint32_t>(scale * (x[gdim * i + d] + extent[d]));
     }
-    keys[i] = Key::template compute<gdim>(c);
+    keys[i] = key(c);
   }
 
   return keys;
@@ -511,7 +536,7 @@ std::vector<std::uint64_t> compute_sfc_keys(std::span<const double> x,
 
 /// @brief As above, with the number of coordinate components given at
 /// run time.
-template <typename Key>
+template <template <int> typename Key>
 std::vector<std::uint64_t> compute_sfc_keys(std::span<const double> x, int gdim,
                                             std::size_t num_points,
                                             const std::array<double, 6>& extent)
@@ -527,55 +552,105 @@ std::vector<std::uint64_t> compute_sfc_keys(std::span<const double> x, int gdim,
   }
 }
 
-/// @brief Shift that groups `n` keys into buckets by their leading bits,
-/// so that a bucket holds around 64 keys if keys are evenly spread.
-///
-/// @param[in] n Number of keys.
-/// @param[in] key_bits Number of bits used by the keys.
-/// @return Shift such that `key >> shift` is the bucket of a key. There
-/// are at most 2^16 buckets.
-int bucket_shift(std::size_t n, int key_bits)
+/// @brief Buckets that group keys by their leading bits, after the
+/// smallest key has been subtracted.
+struct KeyBuckets
 {
-  return key_bits - std::clamp(static_cast<int>(std::bit_width(n)) - 6, 0, 16);
+  std::uint64_t min; // Smallest key
+  int shift;         // Number of trailing bits that are ignored
+  std::size_t size;  // Number of buckets
+
+  /// Bucket of a key
+  std::size_t operator()(std::uint64_t key) const
+  {
+    return (key - min) >> shift;
+  }
+};
+
+/// @brief Create buckets that hold around 64 keys each if the keys are
+/// evenly spread between the smallest and the largest key.
+///
+/// @param[in] n Number of keys. Must be positive.
+/// @param[in] key Function that returns key `i`.
+/// @return Buckets, of which there are at most 2^16.
+template <typename F>
+KeyBuckets create_buckets(std::size_t n, F key)
+{
+  std::uint64_t min = key(0);
+  std::uint64_t max = min;
+  for (std::size_t i = 1; i < n; ++i)
+  {
+    const std::uint64_t k = key(i);
+    min = std::min(min, k);
+    max = std::max(max, k);
+  }
+
+  const int bits = std::clamp(static_cast<int>(std::bit_width(n)) - 6, 0, 16);
+  const int shift
+      = std::max(static_cast<int>(std::bit_width(max - min)) - bits, 0);
+  return {min, shift, ((max - min) >> shift) + 1};
 }
 
-/// @brief Compute the order that (stably) sorts keys.
-///
-/// Keys are scattered into buckets by their leading bits, and each
-/// bucket, which is small enough to stay in cache, is then sorted. Keys
-/// are moved together with their index, since looking keys up via the
-/// index makes a cache miss for almost every access.
-///
-/// @param[in] keys Keys to sort.
-/// @param[in] key_bits Number of bits used by the keys.
-/// @param[in] fn Function called as `fn(pos, i)`, where key `i` is in
-/// position `pos` of the sorted order.
-template <typename F>
-void for_each_sorted(std::span<const std::uint64_t> keys, int key_bits, F fn)
+/// @brief A key and an attached value. Keys are moved together with their
+/// value when sorting, since looking keys up via an index makes a cache
+/// miss for almost every access.
+struct Entry
 {
-  const int shift = bucket_shift(keys.size(), key_bits);
-  std::vector<std::size_t> offsets((std::size_t(1) << (key_bits - shift)) + 1,
-                                   0);
-  for (std::uint64_t k : keys)
-    ++offsets[(k >> shift) + 1];
-  std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
+  std::uint64_t key;
+  std::int64_t value;
+  auto operator<=>(const Entry&) const = default;
+};
 
-  using entry_t = std::pair<std::uint64_t, std::int32_t>;
-  auto entries = std::make_unique_for_overwrite<entry_t[]>(keys.size());
-  for (std::size_t i = 0; i < keys.size(); ++i)
+void sort_entries(std::span<Entry> entries);
+
+/// @brief Sort entries by key.
+///
+/// Entries are scattered into buckets that are small enough to stay in
+/// cache, and each bucket is then sorted. Buckets that are still large,
+/// because the keys are clustered, are divided in the same way.
+///
+/// @param[in] in Entries. Entries with equal keys must be in ascending
+/// order, or their order must not matter.
+/// @param[out] out Sorted entries.
+template <std::ranges::random_access_range R>
+void sort_entries(const R& in, std::span<Entry> out)
+{
+  if (out.empty())
+    return;
+
+  const std::size_t n = out.size();
+  const KeyBuckets bucket
+      = create_buckets(n, [&in](std::size_t i) { return in[i].key; });
+  std::vector<std::size_t> offsets(bucket.size + 1, 0);
+  for (std::size_t i = 0; i < n; ++i)
+    ++offsets[bucket(in[i].key) + 1];
+  std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
+  for (std::size_t i = 0; i < n; ++i)
   {
-    entries[offsets[keys[i] >> shift]++]
-        = {keys[i], static_cast<std::int32_t>(i)};
+    const Entry e = in[i];
+    out[offsets[bucket(e.key)]++] = e;
   }
+
+  // All keys are equal
+  if (bucket.shift == 0 and bucket.size == 1)
+    return;
 
   // offsets[b] is now the end of bucket b
   std::size_t begin = 0;
   for (std::size_t end : offsets)
   {
-    std::sort(entries.get() + begin, entries.get() + end);
-    for (; begin < end; ++begin)
-      fn(begin, entries[begin].second);
+    sort_entries(out.subspan(begin, end - begin));
+    begin = end;
   }
+}
+
+/// @brief As above, but sort in place.
+void sort_entries(std::span<Entry> entries)
+{
+  if (entries.size() <= 1024)
+    std::ranges::sort(entries);
+  else
+    sort_entries(std::vector<Entry>(entries.begin(), entries.end()), entries);
 }
 
 /// @brief Find the keys at given positions in the cumulative weight of
@@ -586,7 +661,6 @@ void for_each_sorted(std::span<const std::uint64_t> keys, int key_bits, F fn)
 /// then sorted.
 ///
 /// @param[in] keys Keys. Must not be empty.
-/// @param[in] key_bits Number of bits used by the keys.
 /// @param[in] weight Function that returns the (non-negative) weight of
 /// key `i`.
 /// @param[in] targets Positions, in ascending order.
@@ -595,58 +669,54 @@ void for_each_sorted(std::span<const std::uint64_t> keys, int key_bits, F fn)
 /// key if there is none.
 template <typename W>
 std::vector<std::uint64_t> select_keys(std::span<const std::uint64_t> keys,
-                                       int key_bits, W weight,
+                                       W weight,
                                        std::span<const std::int64_t> targets)
 {
-  const int shift = bucket_shift(keys.size(), key_bits);
-  const std::size_t num_buckets = std::size_t(1) << (key_bits - shift);
-  std::vector<std::int64_t> bucket_weight(num_buckets, 0);
-  std::vector<std::int32_t> count(num_buckets, 0);
+  const KeyBuckets bucket_index
+      = create_buckets(keys.size(), [keys](std::size_t i) { return keys[i]; });
+  std::vector<std::int64_t> bucket_weight(bucket_index.size, 0);
+  std::vector<std::int32_t> count(bucket_index.size, 0);
   for (std::size_t i = 0; i < keys.size(); ++i)
   {
-    bucket_weight[keys[i] >> shift] += weight(i);
-    ++count[keys[i] >> shift];
+    const std::size_t b = bucket_index(keys[i]);
+    bucket_weight[b] += weight(i);
+    ++count[b];
   }
-
-  // Last bucket with a key, which holds targets that are not exceeded
-  std::size_t last = num_buckets - 1;
-  while (count[last] == 0)
-    --last;
 
   // Find the bucket for each target, and the positions of the keys of
   // these buckets in an array that holds keys from these buckets only
   struct Bucket
   {
-    std::size_t index;
     std::int64_t weight_before;
     std::size_t begin, end;
     std::size_t num_targets;
   };
   std::vector<Bucket> buckets;
-  std::vector<std::int32_t> slot(num_buckets, -1);
+  std::vector<std::int32_t> slot(bucket_index.size, -1);
   std::size_t num_entries = 0;
   {
     std::size_t b = 0;
     std::int64_t before = 0;
     for (std::int64_t target : targets)
     {
-      while (b < last and before + bucket_weight[b] <= target)
+      // The last bucket, which holds the largest key, also holds targets
+      // that are not exceeded
+      while (b + 1 < bucket_index.size and before + bucket_weight[b] <= target)
         before += bucket_weight[b++];
       if (slot[b] < 0)
       {
         slot[b] = static_cast<std::int32_t>(buckets.size());
-        buckets.push_back({b, before, num_entries, num_entries, 0});
+        buckets.push_back({before, num_entries, num_entries, 0});
         num_entries += count[b];
       }
       ++buckets.back().num_targets;
     }
   }
 
-  using entry_t = std::pair<std::uint64_t, std::int64_t>;
-  auto entries = std::make_unique_for_overwrite<entry_t[]>(num_entries);
+  auto entries = std::make_unique_for_overwrite<Entry[]>(num_entries);
   for (std::size_t i = 0; i < keys.size(); ++i)
   {
-    if (std::int32_t s = slot[keys[i] >> shift]; s >= 0)
+    if (std::int32_t s = slot[bucket_index(keys[i])]; s >= 0)
       entries[buckets[s].end++] = {keys[i], weight(i)};
   }
 
@@ -654,15 +724,16 @@ std::vector<std::uint64_t> select_keys(std::span<const std::uint64_t> keys,
   selected.reserve(targets.size());
   for (const Bucket& bucket : buckets)
   {
-    std::sort(entries.get() + bucket.begin, entries.get() + bucket.end);
+    sort_entries(
+        std::span(entries.get() + bucket.begin, entries.get() + bucket.end));
     std::size_t pos = bucket.begin;
-    std::int64_t cumulative = bucket.weight_before + entries[pos].second;
+    std::int64_t cumulative = bucket.weight_before + entries[pos].value;
     for (std::size_t j = 0; j < bucket.num_targets; ++j)
     {
       const std::int64_t target = targets[selected.size()];
       while (pos + 1 < bucket.end and cumulative <= target)
-        cumulative += entries[++pos].second;
-      selected.push_back(entries[pos].first);
+        cumulative += entries[++pos].value;
+      selected.push_back(entries[pos].key);
     }
   }
 
@@ -684,7 +755,7 @@ std::vector<int> find_partitions(std::span<const std::uint64_t> keys,
                                  std::span<const std::uint64_t> splitters)
 {
   // first[b] is the number of splitters in buckets before bucket b
-  const int shift = key_bits - std::min(key_bits, 12);
+  const int shift = key_bits - 12;
   std::vector<int> first((std::size_t(1) << (key_bits - shift)) + 1, 0);
   for (std::uint64_t s : splitters)
   {
@@ -700,289 +771,103 @@ std::vector<int> find_partitions(std::span<const std::uint64_t> keys,
       [&first, splitters, shift](std::uint64_t k) -> int
       {
         const std::uint64_t b = k >> shift;
-        const int p0 = first[b];
-        const int p1 = first[b + 1];
-        if (p0 == p1)
-          return p0;
-        auto it = std::upper_bound(splitters.begin() + p0,
-                                   splitters.begin() + p1, k);
+        auto it = std::upper_bound(splitters.begin() + first[b],
+                                   splitters.begin() + first[b + 1], k);
         return static_cast<int>(std::distance(splitters.begin(), it));
       });
 
   return part;
 }
 
-/// @brief Partition points into `nparts` groups of (approximately) equal
-/// weight by their position along a space-filling curve.
+/// @brief Weight of each point.
 ///
-/// @tparam Key Curve key (::MortonKey or ::HilbertKey).
-/// @param[in] comm MPI communicator the points are distributed across.
-/// @param[in] nparts Number of partitions.
-/// @param[in] x Point coordinates, row-major with `gdim` columns.
-/// @param[in] gdim Number of coordinate components per point.
-/// @param[in] weights Point weights, one entry per row of `x`. If
-/// `std::nullopt`, points are treated as having equal weight.
-/// @return Partition index in `[0, nparts)` for each point.
-template <typename Key>
-std::vector<int>
-partition_by_curve(MPI_Comm comm, int nparts, std::span<const double> x,
-                   int gdim,
-                   std::optional<std::span<const std::int32_t>> weights)
+/// Negative weights are not supported. They are treated as zero, so that
+/// cumulative weights never decrease.
+struct PointWeight
 {
-  const std::size_t num_points = check_point_coordinates(x, gdim);
-  if (nparts < 1)
-    throw std::invalid_argument("Number of partitions must be > 0.");
-  if (weights and weights->size() != num_points)
+  std::optional<std::span<const std::int32_t>> weights;
+
+  /// Weight of point `i`
+  std::int64_t operator()(std::size_t i) const
   {
-    throw std::invalid_argument(
-        "Number of point weights does not match the number of points.");
+    return weights ? std::max<std::int32_t>((*weights)[i], 0) : 1;
+  }
+};
+
+/// @brief The part of a distributed sample that this rank owns. Each rank
+/// owns the sample keys in one range of the curve, in rank order.
+struct Sample
+{
+  std::vector<std::uint64_t> keys;
+  std::vector<std::int64_t> weights;
+  std::int64_t offset; // Weight of the sample on lower ranks
+  std::int64_t weight; // Weight of the sample on this rank
+};
+
+/// @brief Find the keys at given positions in the cumulative weight of a
+/// distributed sample.
+///
+/// @note Collective.
+///
+/// @param[in] comm MPI communicator.
+/// @param[in] sample Distributed sample.
+/// @param[in] targets Positions, in ascending order. Must be the same on
+/// all ranks.
+/// @return Key for each target.
+std::vector<std::uint64_t> find_splitters(MPI_Comm comm, const Sample& sample,
+                                          std::span<const std::int64_t> targets)
+{
+  // Each target is on exactly one rank. Contributions are otherwise left
+  // at 0, so that the Allreduce can sum them.
+  std::vector<std::uint64_t> splitters(targets.size(), 0);
+  auto begin = std::ranges::lower_bound(targets, sample.offset);
+  auto end = std::ranges::lower_bound(targets, sample.offset + sample.weight);
+  if (begin != end)
+  {
+    std::vector<std::int64_t> local_targets(begin, end);
+    for (std::int64_t& target : local_targets)
+      target -= sample.offset;
+    std::ranges::copy(
+        select_keys(
+            sample.keys, [&w = sample.weights](std::size_t i) { return w[i]; },
+            local_targets),
+        std::next(splitters.begin(), std::distance(targets.begin(), begin)));
   }
 
-  if (nparts == 1)
-    return std::vector<int>(num_points, 0);
+  MPI_Allreduce(MPI_IN_PLACE, splitters.data(), splitters.size(), MPI_UINT64_T,
+                MPI_SUM, comm);
+  return splitters;
+}
 
-  std::array<double, 6> extent = compute_point_extent(x, gdim, num_points);
-  std::array<double, 6> recv;
-  MPI_Allreduce(extent.data(), recv.data(), 6, MPI_DOUBLE, MPI_MAX, comm);
-  extent = recv;
-  const std::vector<std::uint64_t> keys
-      = compute_sfc_keys<Key>(x, gdim, num_points, extent);
-  const int key_bits = gdim * nbits;
-
-  // Sample the local keys/weights, using a global budget that is a
-  // fixed factor per partition. A sample is kept for every non-empty
-  // rank, with the remainder distributed in proportion to local point
-  // counts. Splitters are then found at equal cumulative-weight
-  // positions of the *distributed* sample, cutting the global key
-  // order into `nparts` pieces of approximately equal weight, without
-  // ever sorting the full key set across ranks.
-  //
-  // Note: the sample is taken by position in the sorted local keys, so
-  // that it is a systematic sample of the local (key, cumulative weight)
-  // relationship. Sampling in incoming order instead makes the sample a
-  // random one, whose much larger variance shows up directly as
-  // partition imbalance (measured: 7% versus under 1% for a mesh whose
-  // cells arrive in an order unrelated to their position).
-  //
-  // Splitters are located via a "post office" scheme rather than
-  // gathering the sample to every rank (as an Allgatherv would): each
-  // rank owns a slice of the key range and only the sample entries
-  // that fall in it, so per-rank cost scales with the sample size
-  // divided across ranks, not multiplied by the rank count.
-  const int size = dolfinx::MPI::size(comm);
-  const int rank = dolfinx::MPI::rank(comm);
-  const std::size_t n = sample_size(comm, num_points, nparts);
-
-  std::vector<std::uint64_t> sample_keys;
-  std::int64_t local_total = 0;
-  bool nonnegative_weights = true;
-  if (weights)
-  {
-    for (std::int32_t w : *weights)
-    {
-      local_total += w;
-      nonnegative_weights = nonnegative_weights and w >= 0;
-    }
-  }
-  else
-    local_total = static_cast<std::int64_t>(num_points);
-
-  if (n > 0)
-  {
-    // Divide the local cumulative weight into n equal ranges. Sample j
-    // is the first point whose cumulative weight exceeds target j,
-    // which lies in range j. The position in the range differs between
-    // ranks: if ranks have points from the same region, e.g. for a mesh
-    // with cells in no particular order, using the same position would
-    // give almost the same samples on every rank, and so splitters that
-    // are no better than from the samples of one rank. Targets are
-    // computed in double, since the product can overflow std::int64_t
-    // -- harmless here, as it only picks which local point becomes
-    // sample j, not a value needing exactness.
-    const double shift = (rank + 0.5) / size;
-    std::vector<std::int64_t> targets(n);
-    for (std::size_t j = 0; j < n; ++j)
-    {
-      targets[j] = static_cast<std::int64_t>(static_cast<double>(local_total)
-                                             * (j + shift) / n);
-    }
-
-    if (!weights)
-    {
-      sample_keys = select_keys(
-          keys, key_bits, [](std::size_t) { return std::int64_t(1); }, targets);
-    }
-    else if (nonnegative_weights)
-    {
-      sample_keys = select_keys(
-          keys, key_bits, [w = *weights](std::size_t i) -> std::int64_t
-          { return w[i]; }, targets);
-    }
-    else
-    {
-      // Negative weights do not form a monotone cumulative distribution.
-      // They are not supported, but use a binary search, which stays
-      // within bounds.
-      std::vector<std::uint64_t> keys_sorted(num_points);
-      std::vector<std::int64_t> cum(num_points);
-      std::int64_t sum = 0;
-      for_each_sorted(keys, key_bits,
-                      [&](std::size_t pos, std::int32_t i)
-                      {
-                        keys_sorted[pos] = keys[i];
-                        cum[pos] = sum += (*weights)[i];
-                      });
-      for (std::int64_t target : targets)
-      {
-        auto it = std::ranges::upper_bound(cum, target);
-        std::size_t pos = std::min(
-            static_cast<std::size_t>(std::ranges::distance(cum.begin(), it)),
-            num_points - 1);
-        sample_keys.push_back(keys_sorted[pos]);
-      }
-    }
-  }
-
-  // Exact per-sample representative weight, summing to exactly
-  // local_total regardless of how evenly n divides it. Used whether or
-  // not `weights` is given, so the cross-rank cumulative tracking below
-  // is one exact-integer code path either way.
-  //
-  // Sample j's weight is the target range it was actually selected to
-  // cover -- [scaled_target(local_total, j, n), scaled_target(...,
-  // j+1, n)) -- not just any split summing to local_total: the
-  // position formula's rounding doesn't spread remainders evenly, so a
-  // mismatched split shows up directly as partition imbalance.
-  std::vector<std::int64_t> sample_weights(n);
-  std::int64_t prev = 0;
-  for (std::size_t j = 0; j < n; ++j)
-  {
-    std::int64_t next = scaled_target(local_total, static_cast<int>(j) + 1,
-                                      static_cast<int>(n));
-    sample_weights[j] = next - prev;
-    prev = next;
-  }
-
-  // Reduce {-min, max} in one MPI_MAX, as for the bounding box above.
-  // Keys fit in 63 bits, so reinterpreting as std::int64_t and negating
-  // is always safe. A rank with no local sample contributes sentinels
-  // that always lose the reduction (INT64_MAX negated for the min
-  // side, INT64_MIN, never negated, for the max side), so if every
-  // rank is empty the reduced max stays negative -- impossible for a
-  // real key -- flagging the degenerate case before casting back to
-  // std::uint64_t.
-  //
-  // The third entry is set if any rank has a negative weight.
-  std::array<std::int64_t, 3> local_bounds
-      = {n > 0 ? -static_cast<std::int64_t>(sample_keys.front())
-               : -std::numeric_limits<std::int64_t>::max(),
-         n > 0 ? static_cast<std::int64_t>(sample_keys.back())
-               : std::numeric_limits<std::int64_t>::min(),
-         nonnegative_weights ? 0 : 1};
-  std::array<std::int64_t, 3> global_bounds;
-  MPI_Allreduce(local_bounds.data(), global_bounds.data(), 3, MPI_INT64_T,
-                MPI_MAX, comm);
-
-  // Degenerate case: no points anywhere
-  if (global_bounds[1] < 0)
-    return std::vector<int>(num_points, 0);
-  const bool nonnegative = global_bounds[2] == 0;
-
-  std::uint64_t gmin = static_cast<std::uint64_t>(-global_bounds[0]);
-  std::uint64_t gmax = static_cast<std::uint64_t>(global_bounds[1]);
-
-  std::vector<std::int32_t> owner
-      = key_range_owners(sample_keys, gmin, gmax, size);
-  RoutingPlan plan = compute_routing_plan(comm, owner);
-  std::vector<std::int64_t> recv_buf = route_key_weight(
-      plan, sample_keys, std::span<const std::int64_t>(sample_weights));
-  MPI_Comm_free(&plan.neigh_comm);
-
-  // route_key_weight() groups by destination rank, not by key, so the receiver
-  // must sort by key itself before it can walk cumulative weight.
-  std::vector<std::int32_t> rorder(recv_buf.size() / 2);
-  std::iota(rorder.begin(), rorder.end(), 0);
-  dolfinx::radix_sort(rorder,
-                      [&recv_buf](std::int32_t i) { return recv_buf[2 * i]; });
-
-  std::int64_t local_weight = 0;
-  for (std::size_t i = 0; i < rorder.size(); ++i)
-    local_weight += recv_buf[2 * rorder[i] + 1];
-
-  // Rank order matches key-range order (see key_range_owners), so an
-  // exclusive scan of local_weight gives each rank its offset into the
-  // virtual, fully key-sorted, fully merged sample. Exact integer
-  // arithmetic matters here: a scan over floating-point weights isn't
-  // guaranteed bit-for-bit consistent across ranks, and could leave a
-  // target unclaimed, or claimed twice, at a rank boundary.
-  // offset and total_weight both reduce the same local_weight value but
-  // don't depend on each other, so overlap them as above.
-  std::int64_t offset = 0;
-  std::int64_t total_weight = 0;
-  std::array<MPI_Request, 2> weight_requests;
-  MPI_Iexscan(&local_weight, &offset, 1, MPI_INT64_T, MPI_SUM, comm,
-              &weight_requests[0]);
-  MPI_Iallreduce(&local_weight, &total_weight, 1, MPI_INT64_T, MPI_SUM, comm,
-                 &weight_requests[1]);
-  MPI_Waitall(2, weight_requests.data(), MPI_STATUSES_IGNORE);
-  if (rank == 0)
-    offset = 0; // Exscan leaves rank 0's recvbuf value unspecified
-
-  // Degenerate case: total weight of zero
-  if (total_weight <= 0)
-    return std::vector<int>(num_points, 0);
-
-  std::vector<std::int64_t> rcum;
-  if (!nonnegative)
-  {
-    std::int64_t sum = 0;
-    for (std::int32_t i : rorder)
-      rcum.push_back(sum += recv_buf[2 * i + 1]);
-  }
-
-  // Find the key at each of the given positions (in ascending order) in
-  // the cumulative weight of the distributed sample. Each target lands
-  // in exactly one rank's [offset, offset+local_weight) range;
-  // contributions are otherwise left at 0 so the Allreduce can just sum
-  // them.
-  auto find_splitters = [&](std::span<const std::int64_t> targets)
-  {
-    std::vector<std::uint64_t> contrib(targets.size(), 0);
-    std::size_t pos = 0;
-    std::int64_t cumulative = rorder.empty() ? 0 : recv_buf[2 * rorder[0] + 1];
-    for (std::size_t p = 0; p < targets.size(); ++p)
-    {
-      const std::int64_t target = targets[p] - offset;
-      if (target < 0 or target >= local_weight)
-        continue;
-      if (nonnegative)
-      {
-        while (pos + 1 < rorder.size() and cumulative <= target)
-          cumulative += recv_buf[2 * rorder[++pos] + 1];
-        contrib[p] = static_cast<std::uint64_t>(recv_buf[2 * rorder[pos]]);
-      }
-      else
-      {
-        auto it = std::ranges::upper_bound(rcum, target);
-        std::size_t i = std::min(
-            static_cast<std::size_t>(std::ranges::distance(rcum.begin(), it)),
-            rorder.size() - 1);
-        contrib[p] = static_cast<std::uint64_t>(recv_buf[2 * rorder[i]]);
-      }
-    }
-    std::vector<std::uint64_t> splitters(targets.size());
-    MPI_Allreduce(contrib.data(), splitters.data(), targets.size(),
-                  MPI_UINT64_T, MPI_SUM, comm);
-    return splitters;
-  };
-
+/// @brief Divide the curve into `nparts` partitions of (approximately)
+/// equal weight, and find the partition of each point.
+///
+/// The splitters between partitions are estimated from the sample. They
+/// are then corrected, if needed, using the exact weight of each
+/// partition.
+///
+/// @note Collective.
+///
+/// @param[in] comm MPI communicator.
+/// @param[in] nparts Number of partitions.
+/// @param[in] keys Keys of the local points.
+/// @param[in] key_bits Number of bits used by the keys.
+/// @param[in] weight Weight of each local point.
+/// @param[in] sample Distributed sample of the points.
+/// @param[in] total_weight Weight of all points on all ranks. Must be
+/// positive.
+/// @return Partition of each local point.
+std::vector<int> balanced_partitions(MPI_Comm comm, int nparts,
+                                     std::span<const std::uint64_t> keys,
+                                     int key_bits, const PointWeight& weight,
+                                     const Sample& sample,
+                                     std::int64_t total_weight)
+{
   std::vector<std::int64_t> targets(nparts - 1);
   for (int p = 1; p < nparts; ++p)
     targets[p - 1] = scaled_target(total_weight, p, nparts);
-  std::vector<std::uint64_t> splitters = find_splitters(targets);
+  std::vector<std::uint64_t> splitters = find_splitters(comm, sample, targets);
   std::vector<int> part = find_partitions(keys, key_bits, splitters);
-  if (!nonnegative)
-    return part;
 
   // The sample is not exact: each rank contributes an error to the
   // position of a splitter, and the sum of the errors grows with the
@@ -1009,25 +894,29 @@ partition_by_curve(MPI_Comm comm, int nparts, std::span<const double> x,
   std::vector<std::int64_t> positions = targets;
   for (int k = 0;; ++k)
   {
-    std::vector<std::int64_t> weight(nparts, 0);
-    for (std::size_t i = 0; i < num_points; ++i)
-      weight[part[i]] += weights ? (*weights)[i] : 1;
-    MPI_Allreduce(MPI_IN_PLACE, weight.data(), nparts, MPI_INT64_T, MPI_SUM,
-                  comm);
+    std::vector<std::int64_t> partition_weight(nparts, 0);
+    for (std::size_t i = 0; i < part.size(); ++i)
+      partition_weight[part[i]] += weight(i);
+    MPI_Allreduce(MPI_IN_PLACE, partition_weight.data(), nparts, MPI_INT64_T,
+                  MPI_SUM, comm);
     if (k == 0
-        and static_cast<double>(*std::ranges::max_element(weight))
+        and static_cast<double>(*std::ranges::max_element(partition_weight))
                 <= max_weight)
     {
       return part;
     }
 
+    // Splitters are in ascending order, so the tried splitters stay sorted
+    // by merging
+    const std::size_t num_tried = tried.size();
     std::int64_t before = 0;
     for (std::size_t p = 0; p < splitters.size(); ++p)
     {
-      before += weight[p];
+      before += partition_weight[p];
       tried.push_back({splitters[p], before, positions[p]});
     }
-    std::ranges::sort(tried);
+    std::ranges::inplace_merge(tried, tried.begin() + num_tried);
+    assert(std::ranges::is_sorted(tried));
 
     // For each target, find the last tried splitter s0 with a weight that
     // does not exceed the target, and the next one, s1. Take the closest,
@@ -1066,18 +955,183 @@ partition_by_curve(MPI_Comm comm, int nparts, std::span<const double> x,
       return find_partitions(keys, key_bits, best);
 
     if (k < max_corrections / 2)
-      splitters = find_splitters(positions);
+      splitters = find_splitters(comm, sample, positions);
     part = find_partitions(keys, key_bits, splitters);
   }
 }
 
+/// @brief Partition points into `nparts` groups of (approximately) equal
+/// weight by their position along a space-filling curve.
+///
+/// @tparam Key Curve key (MortonKey or HilbertKey).
+/// @param[in] comm MPI communicator the points are distributed across.
+/// @param[in] nparts Number of partitions.
+/// @param[in] x Point coordinates, row-major with `gdim` columns.
+/// @param[in] gdim Number of coordinate components per point.
+/// @param[in] weights Point weights, one entry per row of `x`. If
+/// `std::nullopt`, points are treated as having equal weight.
+/// @return Partition index in `[0, nparts)` for each point.
+template <template <int> typename Key>
+std::vector<int>
+partition_by_curve(MPI_Comm comm, int nparts, std::span<const double> x,
+                   int gdim,
+                   std::optional<std::span<const std::int32_t>> weights)
+{
+  const std::size_t num_points = check_point_coordinates(x, gdim);
+  if (nparts < 1)
+    throw std::invalid_argument("Number of partitions must be > 0.");
+  if (weights and weights->size() != num_points)
+  {
+    throw std::invalid_argument(
+        "Number of point weights does not match the number of points.");
+  }
+
+  if (nparts == 1)
+    return std::vector<int>(num_points, 0);
+
+  std::array<double, 6> extent = compute_point_extent(x, gdim, num_points);
+  std::array<double, 6> recv;
+  MPI_Allreduce(extent.data(), recv.data(), 6, MPI_DOUBLE, MPI_MAX, comm);
+  extent = recv;
+  const std::vector<std::uint64_t> keys
+      = compute_sfc_keys<Key>(x, gdim, num_points, extent);
+
+  // Sample the local keys/weights, using a global budget that is a
+  // fixed factor per partition. A sample is kept for every non-empty
+  // rank, with the remainder distributed in proportion to local point
+  // counts. Splitters are then found at equal cumulative-weight
+  // positions of the *distributed* sample, cutting the global key
+  // order into `nparts` pieces of approximately equal weight, without
+  // ever sorting the full key set across ranks.
+  //
+  // Note: the sample is taken by position in the sorted local keys, so
+  // that it is a systematic sample of the local (key, cumulative weight)
+  // relationship. Sampling in incoming order instead makes the sample a
+  // random one, whose much larger variance shows up directly as
+  // partition imbalance (measured: 7% versus under 1% for a mesh whose
+  // cells arrive in an order unrelated to their position).
+  //
+  // Splitters are located via a "post office" scheme rather than
+  // gathering the sample to every rank (as an Allgatherv would): each
+  // rank owns a slice of the key range and only the sample entries
+  // that fall in it, so per-rank cost scales with the sample size
+  // divided across ranks, not multiplied by the rank count.
+  const int size = dolfinx::MPI::size(comm);
+  const int rank = dolfinx::MPI::rank(comm);
+  const std::size_t n = sample_size(comm, num_points, nparts);
+
+  const PointWeight weight{weights};
+  std::int64_t local_total = 0;
+  for (std::size_t i = 0; i < num_points; ++i)
+    local_total += weight(i);
+
+  std::vector<std::uint64_t> sample_keys;
+  if (n > 0)
+  {
+    // Sample j is the first point whose cumulative weight exceeds target
+    // j, which lies in the j-th of n equal ranges of the local weight.
+    // The position in the range differs between ranks, since ranks with
+    // points from the same region would otherwise pick almost the same
+    // samples. Targets need not be exact, so use double to avoid
+    // overflow.
+    const double shift = (rank + 0.5) / size;
+    std::vector<std::int64_t> targets(n);
+    for (std::size_t j = 0; j < n; ++j)
+    {
+      targets[j] = static_cast<std::int64_t>(static_cast<double>(local_total)
+                                             * (j + shift) / n);
+    }
+    sample_keys = select_keys(keys, weight, targets);
+  }
+
+  // Exact per-sample representative weight, summing to exactly
+  // local_total regardless of how evenly n divides it. Used whether or
+  // not `weights` is given, so the cross-rank cumulative tracking below
+  // is one exact-integer code path either way.
+  //
+  // Sample j's weight is the target range it was actually selected to
+  // cover -- [scaled_target(local_total, j, n), scaled_target(...,
+  // j+1, n)) -- not just any split summing to local_total: the
+  // position formula's rounding doesn't spread remainders evenly, so a
+  // mismatched split shows up directly as partition imbalance.
+  std::vector<std::int64_t> sample_weights(n);
+  std::int64_t prev = 0;
+  for (std::size_t j = 0; j < n; ++j)
+  {
+    std::int64_t next = scaled_target(local_total, static_cast<int>(j) + 1,
+                                      static_cast<int>(n));
+    sample_weights[j] = next - prev;
+    prev = next;
+  }
+
+  // Reduce {-min, max} in one MPI_MAX, as for the bounding box above.
+  // Keys fit in 63 bits, so reinterpreting as std::int64_t and negating
+  // is always safe. A rank with no local sample contributes sentinels
+  // that always lose the reduction (INT64_MAX negated for the min
+  // side, INT64_MIN, never negated, for the max side), so if every
+  // rank is empty the reduced max stays negative -- impossible for a
+  // real key -- flagging the degenerate case before casting back to
+  // std::uint64_t.
+  std::array<std::int64_t, 2> local_bounds
+      = {n > 0 ? -static_cast<std::int64_t>(sample_keys.front())
+               : -std::numeric_limits<std::int64_t>::max(),
+         n > 0 ? static_cast<std::int64_t>(sample_keys.back())
+               : std::numeric_limits<std::int64_t>::min()};
+  std::array<std::int64_t, 2> global_bounds;
+  MPI_Allreduce(local_bounds.data(), global_bounds.data(), 2, MPI_INT64_T,
+                MPI_MAX, comm);
+
+  // Degenerate case: no points anywhere
+  if (global_bounds[1] < 0)
+    return std::vector<int>(num_points, 0);
+
+  std::uint64_t gmin = static_cast<std::uint64_t>(-global_bounds[0]);
+  std::uint64_t gmax = static_cast<std::uint64_t>(global_bounds[1]);
+
+  std::vector<std::int32_t> owner
+      = key_range_owners(sample_keys, gmin, gmax, size);
+  RoutingPlan plan = compute_routing_plan(comm, owner);
+  Sample sample;
+  std::tie(sample.keys, sample.weights)
+      = route_key_weight(plan, sample_keys, sample_weights);
+  MPI_Comm_free(&plan.neigh_comm);
+  sample.weight = std::accumulate(sample.weights.begin(), sample.weights.end(),
+                                  std::int64_t(0));
+
+  // Rank order matches key-range order (see key_range_owners), so an
+  // exclusive scan of sample.weight gives each rank its offset into the
+  // virtual, fully key-sorted, fully merged sample. Exact integer
+  // arithmetic matters here: a scan over floating-point weights isn't
+  // guaranteed bit-for-bit consistent across ranks, and could leave a
+  // target unclaimed, or claimed twice, at a rank boundary.
+  // The offset and total_weight both reduce the same sample.weight value but
+  // don't depend on each other, so overlap them as above.
+  sample.offset = 0;
+  std::int64_t total_weight = 0;
+  std::array<MPI_Request, 2> weight_requests;
+  MPI_Iexscan(&sample.weight, &sample.offset, 1, MPI_INT64_T, MPI_SUM, comm,
+              &weight_requests[0]);
+  MPI_Iallreduce(&sample.weight, &total_weight, 1, MPI_INT64_T, MPI_SUM, comm,
+                 &weight_requests[1]);
+  MPI_Waitall(2, weight_requests.data(), MPI_STATUSES_IGNORE);
+  if (rank == 0)
+    sample.offset = 0; // Exscan leaves rank 0's recvbuf value unspecified
+
+  // Degenerate case: total weight of zero
+  if (total_weight <= 0)
+    return std::vector<int>(num_points, 0);
+
+  return balanced_partitions(comm, nparts, keys, gdim * nbits, weight, sample,
+                             total_weight);
+}
+
 /// @brief Reorder points by their space-filling-curve keys.
 ///
-/// @tparam Key Curve key (::MortonKey or ::HilbertKey).
+/// @tparam Key Curve key (MortonKey or HilbertKey).
 /// @param[in] x Point coordinates, row-major with `gdim` columns.
 /// @param[in] gdim Number of coordinate components per point.
 /// @return Reordering map from each input point to its output index.
-template <typename Key>
+template <template <int> typename Key>
 std::vector<std::int32_t> reorder_by_curve(std::span<const double> x, int gdim)
 {
   const std::size_t num_points = check_point_coordinates(x, gdim);
@@ -1086,9 +1140,16 @@ std::vector<std::int32_t> reorder_by_curve(std::span<const double> x, int gdim)
   const std::vector<std::uint64_t> keys
       = compute_sfc_keys<Key>(x, gdim, num_points, extent);
 
+  auto sorted = std::make_unique_for_overwrite<Entry[]>(num_points);
+  sort_entries(std::views::iota(std::size_t(0), num_points)
+                   | std::views::transform(
+                       [&keys](std::size_t i) -> Entry
+                       { return {keys[i], static_cast<std::int64_t>(i)}; }),
+               std::span(sorted.get(), num_points));
+
   std::vector<std::int32_t> map(num_points);
-  for_each_sorted(keys, gdim * nbits, [&map](std::size_t pos, std::int32_t i)
-                  { map[i] = static_cast<std::int32_t>(pos); });
+  for (std::size_t pos = 0; pos < num_points; ++pos)
+    map[sorted[pos].value] = static_cast<std::int32_t>(pos);
   return map;
 }
 } // namespace
