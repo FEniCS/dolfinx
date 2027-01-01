@@ -100,16 +100,15 @@ tabulate_lagrange_dof_coordinates(const fem::FunctionSpace<T>& V)
   }
 
   using mdspan2_t = md::mdspan<T, md::dextents<std::size_t, 2>>;
-  using cmdspan4_t = md::mdspan<T, md::dextents<std::size_t, 4>>;
 
   // Tabulate basis functions at node reference coordinates
   const std::array<std::size_t, 4> phi_shape
       = cmap.tabulate_shape(0, Xshape[0]);
   std::vector<T> phi_b(
       std::reduce(phi_shape.begin(), phi_shape.end(), 1, std::multiplies{}));
-  cmdspan4_t phi_full(phi_b.data(), phi_shape);
   cmap.tabulate(0, X, Xshape, phi_b);
-  auto phi = md::submdspan(phi_full, 0, md::full_extent, md::full_extent, 0);
+  // Order-zero scalar tabulation has shape (1, points, dofs, 1).
+  mdspan2_t phi(phi_b.data(), phi_shape[1], phi_shape[2]);
 
   // Loop over cells and tabulate dofs
   auto map = topology->index_map(tdim);

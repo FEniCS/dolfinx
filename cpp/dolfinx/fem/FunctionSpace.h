@@ -301,8 +301,6 @@ public:
     // Marks dofs whose coordinates have been computed
     std::vector<std::int8_t> done(num_dofs, 0);
     using mdspan2_t = md::mdspan<geometry_type, md::dextents<std::size_t, 2>>;
-    using cmdspan4_t
-        = md::mdspan<const geometry_type, md::dextents<std::size_t, 4>>;
     std::span<const geometry_type> x_g = _mesh->geometry().x();
     for (std::size_t i = 0; i < num_cell_types; ++i)
     {
@@ -336,10 +334,9 @@ public:
           = cmap.tabulate_shape(0, Xshape[0]);
       std::vector<geometry_type> phi_b(std::reduce(
           phi_shape.begin(), phi_shape.end(), 1, std::multiplies{}));
-      cmdspan4_t phi_full(phi_b.data(), phi_shape);
       cmap.tabulate(0, X, Xshape, phi_b);
-      auto phi
-          = md::submdspan(phi_full, 0, md::full_extent, md::full_extent, 0);
+      // Order-zero scalar tabulation has shape (1, points, dofs, 1).
+      mdspan2_t phi(phi_b.data(), phi_shape[1], phi_shape[2]);
 
       for (int c = 0; c < num_cells; ++c)
       {

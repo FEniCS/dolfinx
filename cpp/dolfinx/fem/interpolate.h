@@ -74,11 +74,10 @@ std::vector<T> interpolation_coords(const fem::FiniteElement<T>& element,
   std::array<std::size_t, 4> phi_shape = cmap.tabulate_shape(0, Xshape[0]);
   std::vector<T> phi_b(
       std::reduce(phi_shape.begin(), phi_shape.end(), 1, std::multiplies{}));
-  md::mdspan<const T, md::extents<std::size_t, 1, md::dynamic_extent,
-                                  md::dynamic_extent, 1>>
-      phi_full(phi_b.data(), phi_shape);
   cmap.tabulate(0, X, Xshape, phi_b);
-  auto phi = md::submdspan(phi_full, 0, md::full_extent, md::full_extent, 0);
+  // Order-zero scalar tabulation has shape (1, points, dofs, 1).
+  md::mdspan<const T, md::dextents<std::size_t, 2>> phi(
+      phi_b.data(), phi_shape[1], phi_shape[2]);
 
   // Push reference coordinates (X) forward to the physical coordinates
   // (x) for each cell
