@@ -232,7 +232,8 @@ class TestPETScSolverWrappers:
         msh = dolfinx.mesh.create_unit_square(MPI.COMM_WORLD, 6, 6, dtype=PETSc.RealType)
         V = dolfinx.fem.functionspace(msh, ("Lagrange", 1))
         Q = dolfinx.fem.functionspace(msh, ("Lagrange", 2))
-        k, m = dolfinx.fem.Function(V), dolfinx.fem.Function(V)
+        # A different coefficient in each block, to detect mixed up blocks
+        k, m, r = (dolfinx.fem.Function(V) for _ in range(3))
         c = dolfinx.fem.Constant(msh, PETSc.ScalarType(0))
 
         # Exact solutions, also used as the boundary values
@@ -255,7 +256,7 @@ class TestPETScSolverWrappers:
         else:
             a00 = k * ufl.inner(u, v) * ufl.dx
             a01 = c * m * ufl.inner(p, v) * ufl.dx
-            a11 = m * ufl.inner(p, q) * ufl.dx
+            a11 = r * ufl.inner(p, q) * ufl.dx
             a = [[a00, a01], [None, a11]]
             L = [ufl.action(a00, u_ex) + ufl.action(a01, p_ex), ufl.action(a11, p_ex)]
             exact = [u_ex, p_ex]
@@ -278,6 +279,7 @@ class TestPETScSolverWrappers:
         for i in (1, 2):
             k.interpolate(lambda x: i + x[0])
             m.interpolate(lambda x: 3 - i * x[1])
+            r.interpolate(lambda x: 1 + i * x[0] + x[1])
             c.value = i
             wh = problem.solve()
             for w, w_ex in zip([wh] if kind is None else wh, exact, strict=True):
