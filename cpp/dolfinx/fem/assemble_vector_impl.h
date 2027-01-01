@@ -23,10 +23,13 @@
 #include <dolfinx/mesh/Mesh.h>
 #include <dolfinx/mesh/Topology.h>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <stdexcept>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 
@@ -396,18 +399,16 @@ void assemble_interior_facets_vector(
 /// @brief Find the entities of an integral that have a constrained trial
 /// function (column) dof, i.e. those that can contribute to lifting.
 ///
+/// @param[in] type Integral type.
 /// @param[in] entities1 Integration entities in the trial function mesh
 /// (see Form::domain_arg).
-/// @param[in] width Number of values in `entities1` for each entity: 1
-/// for a cell, 2 for a (cell, local index) pair and 4 for the two pairs
-/// of an interior facet.
 /// @param[in] dofmap1 Trial function dofmap.
 /// @param[in] bs1 Block size of `dofmap1`.
 /// @param[in] bc1 Markers for constrained trial function dofs
 /// (unrolled).
 /// @return Positions in the list of entities, in ascending order.
 std::vector<std::int32_t>
-constrained_entities(std::span<const std::int32_t> entities1, int width,
+constrained_entities(IntegralType type, std::span<const std::int32_t> entities1,
                      mdspan2_t dofmap1, int bs1,
                      std::span<const std::int8_t> bc1);
 
@@ -461,18 +462,35 @@ void lift_bc(V&& b, const Form<T, U>& a, std::span<const T> constants,
     }
   };
 
+  std::shared_ptr<const mesh::Mesh<U>> mesh = a.mesh();
+  assert(mesh);
+
   // Only entities with a constrained trial function dof contribute
-  auto select = [&bc_markers1](std::span<const std::int32_t> entities1,
-                               int width, const DofMap& dofmap1)
+  std::map<std::tuple<IntegralType, int, int>, std::vector<std::int32_t>>
+      active;
+  const std::set<IntegralType> types = a.integral_types();
+  const int num_cell_types = mesh->topology()->cell_types().size();
+  for (int k = 0; k < num_cell_types; ++k)
   {
-    return constrained_entities(entities1, width, dofmap1.map(), dofmap1.bs(),
-                                bc_markers1);
-  };
+    std::shared_ptr<const DofMap> dofmap1
+        = a.function_spaces().at(1)->dofmaps().at(k);
+    assert(dofmap1);
+    for (IntegralType type : types)
+    {
+      for (int i = 0; i < a.num_integrals(type, k); ++i)
+      {
+        active[{type, i, k}]
+            = constrained_entities(type, a.domain_arg(type, 1, i, k),
+                                   dofmap1->map(), dofmap1->bs(), bc_markers1);
+      }
+    }
+  }
+
+  auto select = [&active](IntegralType type, int i, int k, std::int32_t)
+  { return std::span<const std::int32_t>(active.at({type, i, k})); };
 
   // Use the matrix assembler to work on the vector b. No markers are
   // passed because the constrained columns must not be zeroed.
-  std::shared_ptr<const mesh::Mesh<U>> mesh = a.mesh();
-  assert(mesh);
   std::span x = mesh->geometry().x();
   md::mdspan<const U, md::extents<std::size_t, md::dynamic_extent, 3>> _x(
       x.data(), x.size() / 3, 3);
