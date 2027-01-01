@@ -636,6 +636,8 @@ graph::build::compute_local_to_global(std::span<const std::int64_t> global,
   common::Timer timer(
       "Compute-local-to-global links for global/local adjacency list");
 
+  if (num_threads < 1)
+    throw std::invalid_argument("num_threads must be >= 1.");
   if (global.empty() and local.empty())
     return std::vector<std::int64_t>();
   if (global.size() != local.size())
@@ -673,47 +675,36 @@ std::vector<std::int32_t> graph::build::compute_local_to_local(
   common::Timer timer("Compute local-to-local map");
   assert(local0_to_global.size() == local1_to_global.size());
 
-  // Global indices of local1, sorted, and for unsorted input the local1
-  // index of each sorted entry
-  std::span<const std::int64_t> sorted_global = local1_to_global;
-  std::vector<std::int64_t> sorted_global_storage;
-  std::vector<std::int32_t> perm;
+#ifndef NDEBUG
   if (!std::ranges::is_sorted(local1_to_global))
-  {
-    perm = dolfinx::sort_by_perm(local1_to_global, 1);
-    sorted_global_storage.resize(perm.size());
-    std::ranges::transform(perm, sorted_global_storage.begin(),
-                           [local1_to_global](std::int32_t p)
-                           { return local1_to_global[p]; });
-    sorted_global = sorted_global_storage;
-  }
+    throw std::invalid_argument("local1_to_global must be sorted.");
+#endif
 
-  // If the sorted global indices are {0, 1, ..., n - 1}, a global index
-  // is its own position, and no search is needed
+  // If the global indices are {0, 1, ..., n - 1}, a global index is its
+  // own position, and no search is needed
   const bool is_identity
-      = !sorted_global.empty() and sorted_global.front() == 0
-        and sorted_global.back()
-                == static_cast<std::int64_t>(sorted_global.size()) - 1;
+      = !local1_to_global.empty() and local1_to_global.front() == 0
+        and local1_to_global.back()
+                == static_cast<std::int64_t>(local1_to_global.size()) - 1;
 
   std::vector<std::int32_t> local0_to_local1(local0_to_global.size());
   common::for_each_range(
       local0_to_global.size(), num_threads,
-      [local0_to_global, sorted_global, &perm, is_identity,
+      [local0_to_global, local1_to_global, is_identity,
        &local0_to_local1](std::int64_t i0, std::int64_t i1)
       {
         for (std::int64_t i = i0; i < i1; ++i)
         {
           const std::int64_t l2g = local0_to_global[i];
-          std::int32_t pos;
           if (is_identity)
-            pos = l2g;
+            local0_to_local1[i] = l2g;
           else
           {
-            auto it = std::ranges::lower_bound(sorted_global, l2g);
-            assert(it != sorted_global.end() and *it == l2g);
-            pos = std::ranges::distance(sorted_global.begin(), it);
+            auto it = std::ranges::lower_bound(local1_to_global, l2g);
+            assert(it != local1_to_global.end() and *it == l2g);
+            local0_to_local1[i]
+                = std::ranges::distance(local1_to_global.begin(), it);
           }
-          local0_to_local1[i] = perm.empty() ? pos : perm[pos];
         }
       });
 
