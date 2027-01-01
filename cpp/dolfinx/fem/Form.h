@@ -70,6 +70,24 @@ constexpr int integral_entity_dim(IntegralType type, int tdim)
   throw std::invalid_argument("Unknown integral type.");
 }
 
+/// @brief Number of values that represent each entity of an integral in
+/// Form::domain.
+/// @param[in] type Integral type.
+/// @return 1 for a cell, 2 for a (cell, local index) pair and 4 for the
+/// two pairs of an interior facet.
+constexpr int entity_width(IntegralType type)
+{
+  switch (type)
+  {
+  case IntegralType::cell:
+    return 1;
+  case IntegralType::interior_facet:
+    return 4;
+  default:
+    return 2;
+  }
+}
+
 /// @brief Represents integral data, containing the kernel, and a list
 /// of entities to integrate over and the indices of the coefficient
 /// functions (relative to the Form) active for this integral.

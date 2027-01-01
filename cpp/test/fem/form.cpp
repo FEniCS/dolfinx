@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <dolfinx/fem/Expression.h>
+#include <dolfinx/fem/FiniteElement.h>
 #include <dolfinx/fem/Form.h>
 #include <dolfinx/fem/Function.h>
 #include <dolfinx/fem/FunctionSpace.h>
@@ -22,6 +23,7 @@
 #include <dolfinx/fem/expression_factory.h>
 #include <dolfinx/fem/form_factory.h>
 #include <dolfinx/fem/functionspace_factory.h>
+#include <dolfinx/fem/pack.h>
 #include <dolfinx/graph/partition.h>
 #include <dolfinx/mesh/Mesh.h>
 #include <dolfinx/mesh/cell_types.h>
@@ -30,9 +32,14 @@
 #include <dolfinx/mesh/utils.h>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
+#include <numeric>
+#include <optional>
+#include <ranges>
 #include <span>
 #include <stdexcept>
+#include <tuple>
 #include <ufcx.h>
 #include <vector>
 
@@ -288,4 +295,68 @@ TEST_CASE("Form with several default kernels of one integral type",
   CHECK_THAT(fem::assemble_scalar(M2),
              Catch::Matchers::WithinRel(
                  2 * m, 10 * std::numeric_limits<double>::epsilon()));
+}
+
+TEST_CASE("Pack form coefficients for selected entities", "[form_coefficient]")
+{
+  auto mesh = std::make_shared<mesh::Mesh<double>>(mesh::create_box<double>(
+      MPI_COMM_SELF, {{{0.0, 0.0, 0.0}, {1.0, 1.0, 1.0}}}, {2, 2, 2},
+      mesh::CellType::tetrahedron, graph::partition_graph));
+  const int tdim = mesh->topology()->dim();
+  mesh->topology_mutable()->create_entities(tdim - 1);
+  mesh->topology_mutable()->create_connectivity(tdim - 1, tdim);
+  mesh->topology_mutable()->create_connectivity(tdim, tdim - 1);
+
+  auto element = basix::create_element<double>(
+      basix::element::family::P, basix::cell::type::tetrahedron, 1,
+      basix::element::lagrange_variant::unset,
+      basix::element::dpc_variant::unset, false);
+  auto V = std::make_shared<fem::FunctionSpace<double>>(
+      fem::create_functionspace<double>(
+          mesh, std::make_shared<fem::FiniteElement<double>>(
+                    element, mesh->geometry().dim(), std::nullopt, false)));
+  auto f = std::make_shared<fem::Function<double>>(V);
+  std::ranges::copy(std::views::iota(1, int(f->x()->array().size()) + 1),
+                    f->x()->array().begin());
+
+  // Form with the coefficient in each type of integral
+  auto kernel = [](double*, const double*, const double*, const double*,
+                   const int*, const std::uint8_t*, void*) {};
+  std::map<std::tuple<fem::IntegralType, int, int>, fem::integral_data<double>>
+      integrals;
+  std::vector<std::int32_t> cells(
+      mesh->topology()->index_map(tdim)->size_local());
+  std::iota(cells.begin(), cells.end(), 0);
+  integrals.insert(
+      {{fem::IntegralType::cell, 0, 0}, {kernel, cells, std::vector<int>{0}}});
+  integrals.insert({{fem::IntegralType::exterior_facet, 0, 0},
+                    {kernel, std::vector<std::int32_t>{3, 0, 7, 1, 1, 2},
+                     std::vector<int>{0}}});
+  integrals.insert(
+      {{fem::IntegralType::interior_facet, 0, 0},
+       {kernel, std::vector<std::int32_t>{0, 0, 1, 1, 4, 2, 5, 3, 2, 0, 6, 1},
+        std::vector<int>{0}}});
+  fem::Form<double> M({}, integrals, mesh, {f}, {}, false, {});
+
+  auto all = fem::allocate_coefficient_storage(M);
+  fem::pack_coefficients(M, all);
+  for (auto& [key, data] : all)
+  {
+    auto& [c, cstride] = data;
+    auto [type, idx] = key;
+    REQUIRE(cstride == 4);
+    const std::size_t row
+        = type == fem::IntegralType::interior_facet ? 2 * cstride : cstride;
+
+    // Only the rows of the selected entities are modified
+    const std::vector<std::int32_t> active = {0, 2};
+    std::vector<double> some(c.size(), -1);
+    fem::impl::pack_coefficients(M, type, idx, active, std::span(some),
+                                 cstride);
+    for (std::size_t i = 0; i < c.size(); ++i)
+    {
+      const bool selected = std::ranges::find(active, i / row) != active.end();
+      CHECK(some[i] == (selected ? c[i] : -1));
+    }
+  }
 }

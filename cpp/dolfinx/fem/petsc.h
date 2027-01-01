@@ -412,7 +412,8 @@ void assemble_vector(Vec b, const Form<PetscScalar, T>& L)
 /// @param[in] constants Constants that appear in each form in `a`, one
 /// entry per block `j`.
 /// @param[in] coeffs Coefficients that appear in each form in `a`, one
-/// entry per block `j`.
+/// entry per block `j`. If empty, they are packed for only the entities
+/// that have a constrained dof.
 /// @param[in] bc_markers1 Constrained dof markers on the trial space
 /// `V_j` of each block `j` (owned and ghost, unrolled). An empty entry
 /// means block `j` has no constraints.
@@ -527,36 +528,18 @@ void apply_lifting(
         bcs1,
     const std::vector<Vec>& x0, PetscScalar alpha)
 {
-  std::vector<std::map<std::pair<IntegralType, int>,
-                       std::pair<std::vector<PetscScalar>, int>>>
-      coeffs;
   std::vector<std::vector<PetscScalar>> constants;
   for (const auto& _a : a)
   {
-    if (_a)
-    {
-      auto coefficients = allocate_coefficient_storage(_a->get());
-      pack_coefficients(_a->get(), coefficients);
-      coeffs.push_back(coefficients);
-      constants.push_back(pack_constants(_a->get()));
-    }
-    else
-    {
-      coeffs.emplace_back();
-      constants.emplace_back();
-    }
+    constants.push_back(_a ? pack_constants(_a->get())
+                           : std::vector<PetscScalar>());
   }
 
   std::vector<std::span<const PetscScalar>> _constants(constants.begin(),
                                                        constants.end());
-  std::vector<std::map<std::pair<IntegralType, int>,
-                       std::pair<std::span<const PetscScalar>, int>>>
-      _coeffs;
-  std::ranges::transform(coeffs, std::back_inserter(_coeffs),
-                         [](auto& c) { return make_coefficients_span(c); });
 
   auto [bc_markers1, bc_values1] = fem::impl::bc_lifting_data(a, bcs1);
-  apply_lifting(b, a, _constants, _coeffs,
+  apply_lifting(b, a, _constants, {},
                 std::vector<std::span<const std::int8_t>>(bc_markers1.begin(),
                                                           bc_markers1.end()),
                 std::vector<std::span<const PetscScalar>>(bc_values1.begin(),
@@ -775,10 +758,7 @@ void assemble_residual(
 
   // Lifting: b <- b + J (g - x)
   const std::vector<PetscScalar> constants = pack_constants(J);
-  auto coeffs = allocate_coefficient_storage(J);
-  pack_coefficients(J, coeffs);
-  apply_lifting(b, a, {std::span<const PetscScalar>(constants)},
-                {make_coefficients_span(coeffs)},
+  apply_lifting(b, a, {std::span<const PetscScalar>(constants)}, {},
                 {std::span<const std::int8_t>(bc_markers1.front())},
                 {std::span<const PetscScalar>(bc_values1.front())}, {x},
                 PetscScalar(-1));

@@ -11,11 +11,13 @@
 #include "DofMap.h"
 #include "Form.h"
 #include "assemble_matrix_impl.h"
+#include "pack.h"
 #include "traits.h"
 #include <algorithm>
 #include <array>
 #include <basix/mdspan.h>
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/dispatch.h>
@@ -23,11 +25,13 @@
 #include <dolfinx/mesh/Mesh.h>
 #include <dolfinx/mesh/Topology.h>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace dolfinx::fem
@@ -418,7 +422,8 @@ constrained_entities(std::span<const std::int32_t> entities1, int width,
 /// @param[in,out] b Vector to be modified.
 /// @param[in] a Bilinear form that generates A.
 /// @param[in] constants Constants that appear in `a`.
-/// @param[in] coefficients Coefficients that appear in `a`.
+/// @param[in] coefficients Coefficients that appear in `a`. If empty,
+/// they are packed here, for the constrained entities only.
 /// @param[in] bc_values1 Boundary condition 'values'.
 /// @param[in] bc_markers1 Indices (columns of A, rows of x) to
 /// which bcs belong.
@@ -461,12 +466,50 @@ void lift_bc(V&& b, const Form<T, U>& a, std::span<const T> constants,
     }
   };
 
-  // Only entities with a constrained trial function dof contribute
-  auto select = [&bc_markers1](std::span<const std::int32_t> entities1,
-                               int width, const DofMap& dofmap1)
+  // Storage for coefficients that are not supplied. It has a row for each
+  // entity, but only rows for constrained entities are used, so the
+  // others are left uninitialised.
+  using key_t = std::pair<IntegralType, int>;
+  std::map<key_t, std::unique_ptr<T[]>> storage;
+  std::map<key_t, std::pair<std::span<const T>, int>> packed;
+  if (coefficients.empty())
   {
-    return constrained_entities(entities1, width, dofmap1.map(), dofmap1.bs(),
-                                bc_markers1);
+    for (IntegralType type : a.integral_types())
+    {
+      for (int i = 0; i < a.num_integrals(type, 0); ++i)
+      {
+        auto [size, cstride] = coefficient_storage_size(a, type, i);
+        std::unique_ptr<T[]>& c = storage[{type, i}];
+        c = std::make_unique_for_overwrite<T[]>(size);
+        packed[{type, i}] = {std::span<const T>(c.get(), size), cstride};
+      }
+    }
+  }
+
+  // Only entities with a constrained trial function dof contribute
+  auto select
+      = [&a, &bc_markers1, &storage, &packed](
+            IntegralType type, int i, std::span<const std::int32_t> entities1,
+            const DofMap& dofmap1)
+  {
+    std::vector<std::int32_t> active
+        = constrained_entities(entities1, entity_width(type), dofmap1.map(),
+                               dofmap1.bs(), bc_markers1);
+    if (auto it = storage.find({type, i}); it != storage.end())
+    {
+      auto [data, cstride] = packed.at({type, i});
+      std::span<T> c(it->second.get(), data.size());
+
+      // Zero first, as packing skips a cell that is not in the mesh of a
+      // coefficient
+      const std::size_t row
+          = type == IntegralType::interior_facet ? 2 * cstride : cstride;
+      for (std::int32_t e : active)
+        std::ranges::fill(c.subspan(e * row, row), T(0));
+      pack_coefficients(a, type, i, active, c, cstride);
+    }
+
+    return active;
   };
 
   // Use the matrix assembler to work on the vector b. No markers are
@@ -476,8 +519,10 @@ void lift_bc(V&& b, const Form<T, U>& a, std::span<const T> constants,
   std::span x = mesh->geometry().x();
   md::mdspan<const U, md::extents<std::size_t, md::dynamic_extent, 3>> _x(
       x.data(), x.size() / 3, 3);
-  impl::assemble_matrix(lifting_fn, a, _x, constants, coefficients, {}, {},
-                        select);
+  impl::assemble_matrix(lifting_fn, a, _x, constants,
+                        coefficients.empty() ? std::as_const(packed)
+                                             : coefficients,
+                        {}, {}, select);
 }
 
 /// @brief Assemble linear form into a vector.
