@@ -35,7 +35,9 @@ import numpy as np
 import ufl
 from dolfinx import has_hdf5, io, la
 from dolfinx.fem import (
+    DirichletBC,
     Expression,
+    Form,
     Function,
     FunctionSpace,
     dirichletbc,
@@ -44,7 +46,7 @@ from dolfinx.fem import (
     locate_dofs_topological,
 )
 from dolfinx.fem.petsc import apply_lifting, assemble_matrix, assemble_vector
-from dolfinx.mesh import CellType, GhostMode, create_box, locate_entities_boundary
+from dolfinx.mesh import CellType, GhostMode, Mesh, create_box, locate_entities_boundary
 
 dtype = PETSc.ScalarType
 # -
@@ -102,10 +104,145 @@ def build_nullspace(V: FunctionSpace):
 
 
 # ## Problem definition
+#
+# The stress is computed from a displacement field and the two Lamé
+# parameters.
 
-# Create a {py:func}`box mesh <dolfinx.mesh.create_box>`:
+
+def σ(v, μ, λ):
+    """Return an expression for the stress σ given a displacement field."""
+    return 2.0 * μ * ufl.sym(ufl.grad(v)) + λ * ufl.tr(ufl.sym(ufl.grad(v))) * ufl.Identity(len(v))
 
 
+# The problem setup is separated from the solver so that the mesh, loading
+# and material parameters can be chosen independently. The function below
+# constructs the centripetal source term $f = \rho \omega^2 [x_0, \, x_1]$,
+# a vector-valued Lagrange space and the variational forms.
+
+
+def create_problem(msh: Mesh, ρ: float, ω: float, μ: float, λ: float):
+    """Create the displacement space and variational forms."""
+    x = ufl.SpatialCoordinate(msh)
+    f = ufl.as_vector((ρ * ω**2 * x[0], ρ * ω**2 * x[1], 0.0))
+
+    gdim = msh.geometry.dim
+    V = functionspace(msh, ("Lagrange", 1, (gdim,)))
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    a = form(ufl.inner(σ(u, μ, λ), ufl.grad(v)) * ufl.dx)
+    L = form(ufl.inner(f, v) * ufl.dx)
+    return V, a, L
+
+
+# A homogeneous (zero) boundary condition is created on $x_0 = 0$ and
+# $x_1 = 1$ by finding all facets on these boundaries, and then creating
+# a Dirichlet boundary condition object.
+
+
+def create_boundary_condition(V: FunctionSpace) -> DirichletBC:
+    """Create homogeneous displacement BCs on the two fixed faces."""
+    msh = V.mesh
+    fdim = msh.topology.dim - 1
+    facets = locate_entities_boundary(
+        msh, dim=fdim, marker=lambda x: np.isclose(x[0], 0.0) | np.isclose(x[1], 1.0)
+    )
+    return dirichletbc(
+        np.zeros(msh.geometry.dim, dtype=dtype),
+        locate_dofs_topological(V, entity_dim=fdim, entities=facets),
+        V=V,
+    )
+
+
+# ## Assemble and solve
+#
+# The bilinear form `a` is assembled into a matrix `A`, with
+# modifications for the Dirichlet boundary conditions. The call
+# `A.assemble()` completes any parallel communication required to
+# compute the matrix.
+#
+# The linear form `L` is assembled into a vector `b`, and then modified
+# by {py:func}`apply_lifting <dolfinx.fem.petsc.apply_lifting>` to
+# account for the Dirichlet boundary conditions. After calling
+# {py:func}`apply_lifting <dolfinx.fem.petsc.apply_lifting>`, the method
+# `ghostUpdate` accumulates entries on the owning rank, and this is
+# followed by setting the boundary values in `b`.
+#
+# The solver also attaches the operator near-nullspace and uses a
+# conjugate gradient method preconditioned by algebraic multigrid.
+
+
+def solve_elasticity(V: FunctionSpace, a: Form, L: Form, bc: DirichletBC) -> Function:
+    """Assemble and solve the linear elasticity system."""
+    A = assemble_matrix(a, bcs=[bc])
+    A.assemble()
+
+    b = assemble_vector(L)
+    apply_lifting(b, [a], bcs=[[bc]])
+    b.ghostUpdate(addv=PETSc.InsertMode.ADD, mode=PETSc.ScatterMode.REVERSE)  # type: ignore[arg-type]
+    bc.set(b.array_w)
+
+    # Create the near-nullspace and attach it to the PETSc matrix.
+    ns = build_nullspace(V)
+    A.setNearNullSpace(ns)
+    A.setOption(PETSc.Mat.Option.SPD, True)  # type: ignore[arg-type]
+
+    # Set solver options.
+    opts = PETSc.Options()
+    opts["ksp_type"] = "cg"  # type: ignore[index]
+    opts["ksp_rtol"] = 1.0e-8  # type: ignore[index]
+    opts["pc_type"] = "gamg"  # type: ignore[index]
+
+    # Use Chebyshev smoothing for multigrid.
+    opts["mg_levels_ksp_type"] = "chebyshev"  # type: ignore[index]
+    opts["mg_levels_pc_type"] = "jacobi"  # type: ignore[index]
+
+    # Improve estimate of eigenvalues for Chebyshev smoothing.
+    opts["mg_levels_ksp_chebyshev_esteig_steps"] = 10  # type: ignore[index]
+
+    # Create PETSc Krylov solver and set the matrix operator.
+    solver = PETSc.KSP().create(V.mesh.comm)  # type: ignore[arg-type]
+    solver.setFromOptions()
+    solver.setOperators(A)
+
+    # Set a monitor, solve the system and display the solver configuration.
+    uh = Function(V)
+    solver.setMonitor(lambda _, its, rnorm: print(f"Iteration: {its}, rel. residual: {rnorm}"))
+    solver.solve(b, uh.x.petsc_vec)
+    solver.view()
+
+    # Scatter forward the solution vector to update ghost values.
+    uh.x.scatter_forward()
+    return uh
+
+
+# ## Post-processing
+#
+# Expressions for the deviatoric and Von Mises stress are defined.
+# The Von Mises stress is interpolated in a piecewise-constant space by
+# creating an {py:class}`Expression <dolfinx.fem.Expression>` that is
+# interpolated into a {py:class}`Function <dolfinx.fem.Function>`.
+# This is independent of the solver and can be used for other displacement
+# fields with the same material law.
+
+
+def compute_von_mises_stress(uh: Function, μ: float, λ: float) -> Function:
+    """Compute the Von Mises stress in a piecewise-constant space."""
+    sigma_dev = σ(uh, μ, λ) - (1 / 3) * ufl.tr(σ(uh, μ, λ)) * ufl.Identity(len(uh))
+    sigma_vm = ufl.sqrt((3 / 2) * ufl.inner(sigma_dev, sigma_dev))
+
+    W = functionspace(uh.function_space.mesh, ("Discontinuous Lagrange", 0))
+    sigma_vm_expr = Expression(sigma_vm, W.element.interpolation_points)
+    sigma_vm_h = Function(W)
+    sigma_vm_h.interpolate(sigma_vm_expr)
+    return sigma_vm_h
+
+
+# ## Solve the problem
+#
+# Create a {py:func}`box mesh <dolfinx.mesh.create_box>` and set the
+# loading and material parameters. The functions above then set up,
+# solve and post-process the problem.
+
+# +
 msh = create_box(
     MPI.COMM_WORLD,
     [np.array([0.0, 0.0, 0.0]), np.array([2.0, 1.0, 1.0])],
@@ -114,143 +251,16 @@ msh = create_box(
     ghost_mode=GhostMode.shared_facet,
 )
 
-# Create a centripetal source term $f = \rho \omega^2 [x_0, \, x_1]$:
-
 ω, ρ = 300.0, 10.0
-x = ufl.SpatialCoordinate(msh)
-f = ufl.as_vector((ρ * ω**2 * x[0], ρ * ω**2 * x[1], 0.0))
-
-# Define the elasticity parameters and create a function that computes
-# an expression for the stress given a displacement field.
-
-# +
 E = 1.0e9
 ν = 0.3
 μ = E / (2.0 * (1.0 + ν))
 λ = E * ν / ((1.0 + ν) * (1.0 - 2.0 * ν))
 
-
-def σ(v):
-    """Return an expression for the stress σ given a displacement field."""
-    return 2.0 * μ * ufl.sym(ufl.grad(v)) + λ * ufl.tr(ufl.sym(ufl.grad(v))) * ufl.Identity(len(v))
-
-
-# -
-
-# A function space is created and the elasticity variational
-# problem defined:
-
-gdim = msh.geometry.dim
-V = functionspace(msh, ("Lagrange", 1, (gdim,)))
-u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
-a = form(ufl.inner(σ(u), ufl.grad(v)) * ufl.dx)
-L = form(ufl.inner(f, v) * ufl.dx)
-
-# A homogeneous (zero) boundary condition is created on $x_0 = 0$ and
-# $x_1 = 1$ by finding all facets on these boundaries, and then creating
-# a Dirichlet boundary condition object.
-tdim = msh.topology.dim
-fdim = tdim - 1
-facets = locate_entities_boundary(
-    msh, dim=fdim, marker=lambda x: np.isclose(x[0], 0.0) | np.isclose(x[1], 1.0)
-)
-bc = dirichletbc(
-    np.zeros(gdim, dtype=dtype), locate_dofs_topological(V, entity_dim=fdim, entities=facets), V=V
-)
-
-# ## Assemble and solve
-#
-# The bilinear form `a` is assembled into a matrix `A`, with
-# modifications for the Dirichlet boundary conditions. The call
-# `A.assemble()` completes any parallel communication required to
-# compute the matrix.
-
-# +
-A = assemble_matrix(a, bcs=[bc])
-A.assemble()
-# -
-
-# The linear form `L` is assembled into a vector `b`, and then modified
-# by {py:func}`apply_lifting <dolfinx.fem.petsc.apply_lifting>` to
-# account for the Dirichlet boundary conditions. After calling
-# {py:func}`apply_lifting <dolfinx.fem.petsc.apply_lifting>`, the method
-# `ghostUpdate` accumulates entries on the owning rank, and this is
-# followed by setting the boundary values in `b`.
-
-# +
-b = assemble_vector(L)
-apply_lifting(b, [a], bcs=[[bc]])
-b.ghostUpdate(addv=PETSc.InsertMode.ADD, mode=PETSc.ScatterMode.REVERSE)  # type: ignore[arg-type]
-bc.set(b.array_w)
-# -
-
-# Create the near-nullspace and attach it to the PETSc matrix:
-
-ns = build_nullspace(V)
-A.setNearNullSpace(ns)
-A.setOption(PETSc.Mat.Option.SPD, True)  # type: ignore[arg-type]
-
-# Set PETSc solver options, create a PETSc Krylov solver, and attach the
-# matrix `A` to the solver:
-
-# +
-# Set solver options
-opts = PETSc.Options()
-opts["ksp_type"] = "cg"  # type: ignore[index]
-opts["ksp_rtol"] = 1.0e-8  # type: ignore[index]
-opts["pc_type"] = "gamg"  # type: ignore[index]
-
-# Use Chebyshev smoothing for multigrid
-opts["mg_levels_ksp_type"] = "chebyshev"  # type: ignore[index]
-opts["mg_levels_pc_type"] = "jacobi"  # type: ignore[index]
-
-# Improve estimate of eigenvalues for Chebyshev smoothing
-opts["mg_levels_ksp_chebyshev_esteig_steps"] = 10  # type: ignore[index]
-
-# Create PETSc Krylov solver and turn convergence monitoring on
-solver = PETSc.KSP().create(msh.comm)  # type: ignore[arg-type]
-solver.setFromOptions()
-
-# Set matrix operator
-solver.setOperators(A)
-# -
-
-# Create a solution {py:class}`Function <dolfinx.fem.Function>` `uh` and
-# solve:
-
-# +
-uh = Function(V)
-
-# Set a monitor, solve linear system, and display the solver
-# configuration
-solver.setMonitor(lambda _, its, rnorm: print(f"Iteration: {its}, rel. residual: {rnorm}"))
-solver.solve(b, uh.x.petsc_vec)
-solver.view()
-
-# Scatter forward the solution vector to update ghost values
-uh.x.scatter_forward()
-# -
-
-# ## Post-processing
-#
-# The computed solution is now post-processed. Expressions for the
-# deviatoric and Von Mises stress are defined:
-
-# +
-sigma_dev = σ(uh) - (1 / 3) * ufl.tr(σ(uh)) * ufl.Identity(len(uh))
-sigma_vm = ufl.sqrt((3 / 2) * ufl.inner(sigma_dev, sigma_dev))
-# -
-
-# Next, the Von Mises stress is interpolated in a piecewise-constant
-# space by creating an {py:class}`Expression <dolfinx.fem.Expression>`
-# that is interpolated into the
-# {py:class}`Function <dolfinx.fem.Function>` `sigma_vm_h`.
-
-# +
-W = functionspace(msh, ("Discontinuous Lagrange", 0))
-sigma_vm_expr = Expression(sigma_vm, W.element.interpolation_points)
-sigma_vm_h = Function(W)
-sigma_vm_h.interpolate(sigma_vm_expr)
+V, a, L = create_problem(msh, ρ, ω, μ, λ)
+bc = create_boundary_condition(V)
+uh = solve_elasticity(V, a, L, bc)
+sigma_vm_h = compute_von_mises_stress(uh, μ, λ)
 # -
 
 # Save displacement field `uh` and the Von Mises stress `sigma_vm_h` in
