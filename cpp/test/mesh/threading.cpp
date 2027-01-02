@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <dolfinx/common/IndexMap.h>
 #include <dolfinx/common/MPI.h>
+#include <dolfinx/common/uninit_vector.h>
 #include <dolfinx/fem/CoordinateElement.h>
 #include <dolfinx/fem/interpolate_geometry.h>
 #include <dolfinx/graph/AdjacencyList.h>
@@ -575,9 +576,10 @@ TEST_CASE("Threaded cell centroids match serial", "[mesh][threading]")
     }
   }
 
-  const std::vector<double> serial = mesh::impl::compute_cell_centroids(
-      MPI_COMM_SELF, std::span<const int>(num_vertices), cells, MPI_COMM_SELF,
-      std::span<const double>(x), 3, 1);
+  const common::uninit_vector<double> serial
+      = mesh::impl::compute_cell_centroids(
+          MPI_COMM_SELF, std::span<const int>(num_vertices), cells,
+          MPI_COMM_SELF, std::span<const double>(x), 3, 1);
   // The compiler can fuse multiply-adds differently in the reference loop.
   CHECK(std::ranges::equal(serial, ref, [](double a, double b)
                            { return std::abs(a - b) <= 1e-14 * b; }));
