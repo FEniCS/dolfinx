@@ -154,6 +154,24 @@ the number of threads.
 - In C++, `graph::reorder_rcm` takes a required `num_threads` argument.
   In Python, `graph.reorder_rcm` accepts an optional `num_threads`.
 
+### Fused multiply-add in JIT-compiled kernels
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+The default JIT compiler flags permit fused multiply-add (FMA)
+instructions, so results can differ in the last bits, and terms that
+cancelled exactly can leave a remainder of the size of the rounding
+error, e.g. in the imaginary part of `inner(f, f)`:
+
+- On Linux and macOS, the defaults include `-ffp-contract=fast`, and on
+  x86-64 also `-march=native`.
+- On Windows, the defaults include `-fp:contract`, and also `-arch:AVX2`
+  if the CPU supports AVX2.
+
+Machines with different CPUs can share a JIT cache, e.g. in a cluster
+home directory, as the cache distinguishes kernels that target different
+CPUs. Setting `cffi_extra_compile_args` replaces the default flags.
+
 ### Explicit thread counts in lower-level C++ functions
 
 **Authors**: [Garth N. Wells](https://github.com/garth-wells)
