@@ -90,6 +90,29 @@ the number of threads.
 
 [#4842](https://github.com/FEniCS/dolfinx/pull/4842).
 
+### Faster and better balanced Morton and Hilbert partitioning
+
+**Authors**: [Garth N. Wells](https://github.com/garth-wells)
+
+Partitioning a mesh with `graph.partition_morton` or
+`graph.partition_hilbert` is faster, and the partitions are better
+balanced. Partitions of long or thin domains, such as channels and
+plates, have fewer cut facets. Reordering cells with
+`graph.reorder_morton` or `graph.reorder_hilbert` is also faster for most
+meshes. The corresponding C++ functions, e.g.
+`graph::partition_sfc_hilbert`, have the same changes.
+
+**Breaking changes**
+
+- Meshes partitioned with these functions are distributed differently
+  over the MPI ranks than in previous versions.
+- The Morton and Hilbert reorderings differ from previous versions if the
+  bounding box of the points is not a cube (a square in 2D). The same
+  scale is now used in all directions, so the curve is no longer
+  stretched with the domain.
+
+[#4851](https://github.com/FEniCS/dolfinx/pull/4851).
+
 ### Faster and more robust GJK distance computations
 
 **Authors**: [Garth N. Wells](https://github.com/garth-wells)

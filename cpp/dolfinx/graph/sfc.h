@@ -22,7 +22,8 @@ namespace dolfinx::graph
 /// @brief Partition points into `nparts` groups using a Morton ('Z-order')
 /// space-filling curve.
 ///
-/// Points are ordered by their Morton keys in the global bounding box and
+/// Points are ordered by their Morton keys in the smallest cube (square in
+/// 2D) that holds the global bounding box, with the same lower corner, and
 /// divided into groups with approximately equal numbers of points or total
 /// weight. For improved spatial locality, see ::partition_sfc_hilbert.
 ///
@@ -75,8 +76,9 @@ std::vector<int> partition_sfc_hilbert(
 /// @brief Reorder locally supplied points using a Morton ('Z-order')
 /// space-filling curve.
 ///
-/// The bounding box is computed from `x`. The returned ordering is local and
-/// does not provide a distributed ordering.
+/// Points are ordered by their Morton keys in the smallest cube (square in
+/// 2D) that holds the bounding box of `x`, with the same lower corner. The
+/// returned ordering is local and does not provide a distributed ordering.
 ///
 /// @param[in] x Point coordinates, row-major with `gdim` columns.
 /// @param[in] gdim Number of coordinate components per point. Must be 1, 2 or

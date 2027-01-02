@@ -24,11 +24,30 @@
 #include <dolfinx/mesh/cell_types.h>
 #include <dolfinx/mesh/utils.h>
 #include <numeric>
+#include <optional>
+#include <random>
 #include <span>
 #include <stdexcept>
 #include <vector>
 
 using namespace dolfinx;
+
+namespace
+{
+/// Weight of the largest partition relative to the average. Collective.
+double imbalance(MPI_Comm comm, int nparts, std::span<const int> part,
+                 std::span<const std::int32_t> weights)
+{
+  REQUIRE(part.size() == weights.size());
+  std::vector<std::int64_t> total(nparts, 0);
+  for (std::size_t i = 0; i < part.size(); ++i)
+    total.at(part[i]) += weights[i];
+  MPI_Allreduce(MPI_IN_PLACE, total.data(), nparts, MPI_INT64_T, MPI_SUM, comm);
+  const std::int64_t sum
+      = std::accumulate(total.begin(), total.end(), std::int64_t(0));
+  return static_cast<double>(std::ranges::max(total)) * nparts / sum;
+}
+} // namespace
 
 TEST_CASE("Geometric cell partitioner", "[geometric_partitioner]")
 {
@@ -173,6 +192,48 @@ TEST_CASE("SFC point partition", "[partition_sfc]")
   }
 }
 
+TEST_CASE("SFC point partition balance", "[partition_sfc]")
+{
+  // Points on all ranks cover the whole domain, in no particular order
+  // and concentrated close to a corner, with points on rank 0 only in
+  // the second case
+  MPI_Comm comm = MPI_COMM_WORLD;
+  const int rank = dolfinx::MPI::rank(comm);
+  constexpr int nparts = 40;
+
+  for (bool all_ranks : {true, false})
+  {
+    for (int gdim = 1; gdim <= 3; ++gdim)
+    {
+      const int num_points = all_ranks or rank == 0 ? 20000 : 0;
+      std::mt19937 generator(rank);
+      std::vector<double> x(num_points * gdim);
+      for (double& v : x)
+        v = std::pow(generator() / 4294967296.0, 3);
+      std::vector<std::int32_t> weights(num_points);
+      for (std::int32_t& w : weights)
+        w = 1 + generator() % 5;
+      const std::vector<std::int32_t> ones(num_points, 1);
+
+      for (auto partition :
+           {&graph::partition_sfc_morton, &graph::partition_sfc_hilbert})
+      {
+        const std::vector<int> part
+            = partition(comm, nparts, x, gdim, std::nullopt);
+        CHECK(imbalance(comm, nparts, part, ones) <= 1.015);
+        CHECK(partition(comm, nparts, x, gdim,
+                        std::span<const std::int32_t>(ones))
+              == part);
+        CHECK(imbalance(comm, nparts,
+                        partition(comm, nparts, x, gdim,
+                                  std::span<const std::int32_t>(weights)),
+                        weights)
+              <= 1.015);
+      }
+    }
+  }
+}
+
 TEST_CASE("Geometric partitioning with distributed geometry",
           "[geometric_partitioner]")
 {
@@ -272,6 +333,63 @@ TEST_CASE("SFC curve properties", "[partition_sfc]")
   // A Morton curve, in contrast, jumps.
   CHECK(max_step(curve_order(&graph::partition_sfc_hilbert)) == 1);
   CHECK(max_step(curve_order(&graph::partition_sfc_morton)) > 1);
+}
+
+TEST_CASE("SFC partition balance with a coarse sample", "[partition_sfc]")
+{
+  // Samples are shared between ranks by number of points. Ranks other
+  // than rank 0 have few points with a large weight, and hence a coarse
+  // sample, which must be corrected to balance the partitions.
+  MPI_Comm comm = MPI_COMM_WORLD;
+  const int rank = dolfinx::MPI::rank(comm);
+  constexpr int nparts = 10;
+  const int num_points = rank == 0 ? 100000 : 4000;
+  const std::vector<std::int32_t> weights(num_points, rank == 0 ? 1 : 250);
+  std::mt19937 generator(rank);
+  std::vector<double> x(3 * num_points);
+  for (double& v : x)
+    v = generator() / 4294967296.0;
+
+  for (auto partition :
+       {&graph::partition_sfc_morton, &graph::partition_sfc_hilbert})
+  {
+    const std::vector<int> part
+        = partition(comm, nparts, x, 3, std::span<const std::int32_t>(weights));
+    CHECK(imbalance(comm, nparts, part, weights) <= 1.015);
+  }
+}
+
+TEST_CASE("SFC partition of a long domain", "[partition_sfc]")
+{
+  // Partitions of a grid of 64 x 8 points should be squares of 8 x 8
+  // points, and not follow the shape of the domain
+  constexpr int k = 8;
+  std::vector<double> x;
+  for (int i = 0; i < k * k; ++i)
+  {
+    for (int j = 0; j < k; ++j)
+      x.insert(x.end(), {double(i), double(j)});
+  }
+
+  for (auto partition :
+       {&graph::partition_sfc_morton, &graph::partition_sfc_hilbert})
+  {
+    const std::vector<int> part
+        = partition(MPI_COMM_SELF, k, x, 2, std::nullopt);
+    REQUIRE(part.size() == x.size() / 2);
+
+    std::vector<int> block_part(k, -1);
+    for (std::size_t p = 0; p < part.size(); ++p)
+    {
+      int& b = block_part[p / (k * k)];
+      if (b < 0)
+        b = part[p];
+      CHECK(part[p] == b);
+    }
+    std::ranges::sort(block_part);
+    for (int i = 0; i < k; ++i)
+      CHECK(block_part[i] == i);
+  }
 }
 
 TEST_CASE("Geometric cell reordering", "[geometric_partitioner]")
