@@ -1,15 +1,15 @@
 # pkg-config configuration for DOLFINx
-prefix=@CMAKE_INSTALL_PREFIX@
-exec_prefix=@CMAKE_INSTALL_PREFIX@
-libdir=${exec_prefix}/@CMAKE_INSTALL_LIBDIR@
-includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+prefix=@PKG_PREFIX@
+exec_prefix=${prefix}
+libdir=@PKG_LIBDIR@
+includedir=@PKG_INCLUDEDIR@
 compiler=@CMAKE_CXX_COMPILER@
-definitions=@PKG_DEFINITIONS@
 
 Name: DOLFINx
 Description: The finite element problem solving environment of the FEniCS Project
 Version: @DOLFINX_VERSION@
 Requires: @PKG_REQUIRES@
-Conflicts:
-Libs: @PKG_LINKFLAGS@ -L${libdir} -ldolfinx
-Cflags: @PKG_CXXFLAGS@ ${definitions} -I${includedir} @PKG_INCLUDES@
+Requires.private: @PKG_REQUIRES_PRIVATE@
+Libs: -L"${libdir}" -ldolfinx @PKG_LIBS@
+Libs.private: @PKG_LIBS_PRIVATE@
+Cflags: -I"${includedir}" @PKG_CFLAGS@

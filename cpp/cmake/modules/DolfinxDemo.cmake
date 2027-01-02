@@ -20,6 +20,7 @@ include(CMakePushCheckState)
 include(CheckCompilerFlag)
 include(CheckCXXCompilerFlag)
 include(CheckSymbolExists)
+include("${CMAKE_CURRENT_LIST_DIR}/DolfinxFFCx.cmake")
 
 set(
   DOLFINX_DEMO_KERNEL_LANGUAGE
@@ -89,35 +90,18 @@ function(dolfinx_add_demo name)
 
   # Compile the UFL file with FFCx
   if(ARG_UFL)
-    if(DOLFINX_DEMO_KERNEL_LANGUAGE STREQUAL "C")
-      set(_extension ".c")
-      set(_compiler C)
-    elseif(DOLFINX_DEMO_KERNEL_LANGUAGE STREQUAL "C++")
-      set(_extension ".cpp")
+    dolfinx_generate_form(
+      "${ARG_UFL}"
+      _kernel
+      LANGUAGE "${DOLFINX_DEMO_KERNEL_LANGUAGE}"
+      ${_scalar_type}
+    )
+    list(APPEND _sources "${_kernel}")
+    if(DOLFINX_DEMO_KERNEL_LANGUAGE STREQUAL "C++")
       set(_compiler CXX)
     else()
-      message(
-        FATAL_ERROR
-        "DOLFINX_DEMO_KERNEL_LANGUAGE must be C or C++, not '${DOLFINX_DEMO_KERNEL_LANGUAGE}'"
-      )
+      set(_compiler C)
     endif()
-
-    cmake_path(
-      REPLACE_EXTENSION ARG_UFL
-      LAST_ONLY
-      "${_extension}"
-      OUTPUT_VARIABLE _kernel
-    )
-    add_custom_command(
-      OUTPUT ${_kernel}
-      COMMAND
-        ffcx ${CMAKE_CURRENT_SOURCE_DIR}/${ARG_UFL} ${_scalar_type}
-        --language=${DOLFINX_DEMO_KERNEL_LANGUAGE}
-      VERBATIM
-      DEPENDS ${ARG_UFL}
-      COMMENT "Compile ${ARG_UFL} using FFCx"
-    )
-    list(APPEND _sources ${CMAKE_CURRENT_BINARY_DIR}/${_kernel})
 
     # FFCx-generated kernels have unused parameters fixed by the UFCx ABI.
     # Probed, as -Wno-comment is below, since MSVC rejects -Wno- flags,
@@ -125,7 +109,7 @@ function(dolfinx_add_demo name)
     set(_no_unused DOLFINX_HAVE_${_compiler}_WNO_UNUSED_PARAMETER)
     check_compiler_flag(${_compiler} "-Wno-unused-parameter" ${_no_unused})
     set_source_files_properties(
-      ${CMAKE_CURRENT_BINARY_DIR}/${_kernel}
+      "${_kernel}"
       PROPERTIES
         COMPILE_OPTIONS $<$<BOOL:${${_no_unused}}>:-Wno-unused-parameter>
     )
