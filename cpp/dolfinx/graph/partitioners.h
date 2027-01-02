@@ -54,7 +54,7 @@ enum class strategy : std::uint8_t
   safety,
   speed,
   scalability,
-  speed_scalability ///< Both speed and scalability, the DOLFINx default
+  speed_scalability ///< Both speed and scalability
 };
 
 /// @brief Create a graph partitioning function that uses PT-SCOTCH.
