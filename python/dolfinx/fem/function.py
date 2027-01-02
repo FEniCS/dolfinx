@@ -561,6 +561,9 @@ class Function(ufl.Coefficient, Generic[Scalar]):
                interpolate.
             cells0: Cells in mesh associated with ``u0`` to interpolate
                 over. If ``None`` then all cells are interpolated over.
+                For an :class:`Expression`, these are cells of the mesh
+                of its Function coefficients if they share one and
+                ``cells1`` is given, otherwise of the mesh of ``self``.
             cells1: Cells in the mesh associated with ``self`` to
                 interpolate over. If ``None``, then taken to be the same
                 cells as ``cells0``. If ``cells1`` is not ``None`` it
