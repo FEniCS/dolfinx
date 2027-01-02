@@ -53,19 +53,22 @@ enum class strategy : std::uint8_t
   quality,
   safety,
   speed,
-  scalability
+  scalability,
+  speed_scalability ///< Both speed and scalability
 };
 
 /// @brief Create a graph partitioning function that uses PT-SCOTCH.
 ///
 /// @note The default strategy is strategy::speed rather than
 /// strategy::none (SCOTCH's own default). For a mesh dual graph,
-/// strategy::speed has been measured to be around 20% faster with no
-/// measurable change in the number of cut edges. Note also that
-/// strategy::quality is slower *and* cuts more edges than
-/// strategy::none for such graphs.
+/// strategy::speed has been measured to be up to 20% faster, with
+/// almost no change in the number of cut edges. Note also that
+/// strategy::quality has no effect with PT-SCOTCH 7.0.15, which builds
+/// the same strategy for it as for strategy::none.
 ///
-/// @param[in] strategy The SCOTCH strategy
+/// @param[in] strategy The SCOTCH strategy. Without the scalability
+/// flag, SCOTCH can copy the whole graph to every rank when refining a
+/// partition, and run out of memory.
 /// @param[in] imbalance The allowable imbalance (between 0 and 1). The
 /// smaller value the more balanced the partitioning must be. Note that
 /// this does not affect the run time appreciably.

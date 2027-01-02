@@ -22,6 +22,8 @@ from dolfinx.fem import (
     create_matrix,
     create_vector,
     form,
+    pack_coefficients,
+    pack_constants,
 )
 from dolfinx.fem.assemble import (
     _apply_lifting_markers,
@@ -157,9 +159,15 @@ class LinearProblem:
         Returns:
             The solution function.
         """
+        # Packed data for the lhs, which is also used in the lifting
+        constants = pack_constants(self.a)
+        coeffs = pack_coefficients(self.a)
+
         # Assemble lhs
         self.A.set_value(self.A.data.dtype.type(0.0))
-        _assemble_matrix_csr_markers(self.A, self.a, *self._bc_markers)
+        _assemble_matrix_csr_markers(
+            self.A, self.a, *self._bc_markers, constants=constants, coeffs=coeffs
+        )
         self.A.scatter_reverse()
 
         # SuperLU_DIST solves in-place, so a deep copy of A is required.
@@ -178,12 +186,20 @@ class LinearProblem:
             bc_values1 = _bc_lifting_values(
                 [self.a.function_spaces[1]], [self.bcs], self.b.array.dtype
             )
-            _apply_lifting_markers(self.b.array, [self.a], [self._bc_markers[1]], bc_values1)
+            _apply_lifting_markers(
+                self.b.array,
+                [self.a],
+                [self._bc_markers[1]],
+                bc_values1,
+                constants=[constants],
+                coeffs=[coeffs],
+            )
             self.b.scatter_reverse(InsertMode.add)
             for bc in self.bcs:
                 bc.set(self.b.array)
         else:
             self.b.scatter_reverse(InsertMode.add)
+        del constants, coeffs  # Free the packed data before the solve
 
         # Solve linear system and update ghost values in the solution
         error = solver.solve(self.b, self.x)

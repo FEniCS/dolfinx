@@ -5,8 +5,6 @@
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 """Unit tests for the discrete operators."""
 
-import sys
-
 from mpi4py import MPI
 
 import numpy as np
@@ -132,23 +130,9 @@ def test_discrete_curl_map_raises(elements) -> None:
     "dtype",
     [
         np.float32,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        np.complex64,
         np.float64,
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        np.complex128,
     ],
 )
 @pytest.mark.parametrize("p", range(2, 5))
