@@ -361,8 +361,6 @@ graph::partition_fn graph::scotch::partitioner(graph::scotch::strategy strategy,
       strat_val = SCOTCH_STRATSCALABILITY;
       break;
     case strategy::speed_scalability:
-      // Without SCOTCH_STRATSCALABILITY, SCOTCH can copy the whole graph
-      // to every rank when refining a partition, and run out of memory
       strat_val = SCOTCH_STRATSPEED | SCOTCH_STRATSCALABILITY;
       break;
     default:
