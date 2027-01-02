@@ -229,6 +229,10 @@ void xdmf_mesh::add_mesh(MPI_Comm comm, pugi::xml_node& xml_node, hid_t h5_id,
 {
   logger().info("Adding mesh to node \"{}\"", xml_node.path('/'));
 
+  // Throw on unsupported cells before modifying the XML tree
+  xdmf_utils::vtk_cell_type_str(mesh.topology()->cell_type(),
+                                mesh.geometry().cmaps().front().dim());
+
   // Add grid node and attributes
   pugi::xml_node grid_node = xml_node.append_child("Grid");
   assert(grid_node);

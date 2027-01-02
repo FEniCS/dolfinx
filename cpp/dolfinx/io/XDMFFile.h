@@ -105,6 +105,8 @@ public:
   void close();
 
   /// Save Mesh
+  /// @note The geometry must be of degree 1 or 2, or degree 1 for
+  /// prisms. Pyramids are not supported.
   /// @param[in] mesh
   /// @param[in] xpath XPath where Mesh Grid will be written
   template <std::floating_point U>

@@ -69,7 +69,16 @@ std::vector<std::int64_t> get_dataset_shape(const pugi::xml_node& dataset_node);
 /// Get number of cells from an XML Topology node
 std::int64_t get_num_cells(const pugi::xml_node& topology_node);
 
-/// Get the VTK string identifier
+/// @brief Get the XDMF topology type name of a cell.
+///
+/// Cells of degree 1 and 2 are supported, except for prisms (degree 1
+/// only) and pyramids (not supported). XDMF has no cubic triangle,
+/// quadrilateral or tetrahedron.
+///
+/// @param[in] cell_type Cell type.
+/// @param[in] num_nodes Number of geometry nodes of the cell.
+/// @return XDMF topology type name.
+/// @throws std::invalid_argument If the cell is not supported.
 std::string vtk_cell_type_str(mesh::CellType cell_type, int num_nodes);
 
 /// TODO: Document
