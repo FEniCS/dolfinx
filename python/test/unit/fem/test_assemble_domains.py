@@ -336,6 +336,18 @@ def test_manual_integration_domains():
         int_facet_domain.append(local_f_1)
     int_facet_domains = [(3, int_facet_domain)]
 
+    # Check computed integration data. Ghosts and negative indices
+    # (entities that do not exist on the process) are skipped
+    for integral_type, entities, expected in [
+        (fem.IntegralType.cell, marked_cells, cell_domains[0][1]),
+        (fem.IntegralType.exterior_facet, marked_ext_facets, ext_facet_domain),
+        (fem.IntegralType.interior_facet, marked_int_facets, int_facet_domain),
+    ]:
+        data = fem.compute_integration_domains(
+            integral_type, msh.topology, np.insert(entities, 0, -1)
+        )
+        np.testing.assert_array_equal(data, expected)
+
     # Create measures
     dx_manual = ufl.Measure("dx", subdomain_data=cell_domains, domain=msh)
     ds_manual = ufl.Measure("ds", subdomain_data=ext_facet_domains, domain=msh)

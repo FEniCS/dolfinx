@@ -75,9 +75,10 @@ get_cell_entity_pairs(std::int32_t e, std::span<const std::int32_t> cells,
 /// `local_entity` are the index of the entity among the entities of the
 /// cell.
 ///
-/// Ghost entities are skipped, and for `IntegralType::interior_facet`
-/// so are facets with one cell. The data is typically passed to
-/// fem::create_form.
+/// Ghost entities and negative indices, which mark entities that do not
+/// exist on the process (see mesh::EntityMap), are skipped. For
+/// `IntegralType::interior_facet`, so are facets with one cell. The data
+/// is typically passed to fem::create_form.
 ///
 /// @param[in] integral_type Integral type.
 /// @param[in] topology Mesh topology.
