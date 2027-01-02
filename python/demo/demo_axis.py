@@ -32,7 +32,6 @@ from functools import partial
 from pathlib import Path
 
 from mpi4py import MPI
-from petsc4py import PETSc
 
 import gmsh
 import numpy as np
@@ -40,8 +39,7 @@ from scipy.special import jv, jvp
 
 import ufl
 from basix.ufl import element, mixed_element
-from dolfinx import fem, graph, io, mesh, plot
-from dolfinx.fem.petsc import LinearProblem
+from dolfinx import fem, graph, has_complex_ufcx_kernels, has_superlu_dist, io, mesh, plot
 
 try:
     from dolfinx.io import VTXWriter
@@ -55,11 +53,15 @@ except ModuleNotFoundError:
     print("pyvista and pyvistaqt are required to visualise the solution")
     pyvista = None
 
-# The time-harmonic Maxwell equation is complex-valued. PETSc must
-# therefore have been compiled with complex scalars.
-if not np.issubdtype(PETSc.ScalarType, np.complexfloating):
-    print("Demo can only be executed when PETSc using complex scalars.")
+# The time-harmonic Maxwell equation uses complex scalars. We solve the
+# resulting linear systems with SuperLU_DIST.
+if not has_complex_ufcx_kernels or not has_superlu_dist:
+    print("This demo requires DOLFINx with complex form kernels and SuperLU_DIST.")
     sys.exit(0)
+
+from dolfinx.fem.problems import LinearProblem
+
+scalar_type = np.complex128
 
 # -
 
@@ -463,6 +465,7 @@ mesh_data = io.gmsh.model_to_mesh(
     MPI.COMM_WORLD,
     0,
     gdim=2,
+    dtype=np.float64,
     partitioner=partitioner,
     ghost_mode=mesh.GhostMode.shared_facet,
 )
@@ -499,8 +502,8 @@ if pyvista is not None:
 # will use Lagrange elements:
 
 degree = 3
-curl_el = element("N1curl", mesh_data.mesh.basix_cell(), degree, dtype=PETSc.RealType)
-lagr_el = element("Lagrange", mesh_data.mesh.basix_cell(), degree, dtype=PETSc.RealType)
+curl_el = element("N1curl", mesh_data.mesh.basix_cell(), degree, dtype=np.float64)
+lagr_el = element("Lagrange", mesh_data.mesh.basix_cell(), degree, dtype=np.float64)
 V = fem.functionspace(mesh_data.mesh, mixed_element([curl_el, lagr_el]))
 
 # The integration domains of our problem are the following:
@@ -522,7 +525,7 @@ eps_bkg = n_bkg**2  # Background relative permittivity
 eps_au = -1.0782 + 1j * 5.8089
 
 D = fem.functionspace(mesh_data.mesh, ("DG", 0))
-eps = fem.Function(D)
+eps = fem.Function(D, dtype=scalar_type)
 au_cells = mesh_data.cell_tags.find(au_tag)
 bkg_cells = mesh_data.cell_tags.find(bkg_tag)
 eps.x.array[au_cells] = np.full_like(au_cells, eps_au, dtype=eps.x.array.dtype)
@@ -586,8 +589,8 @@ eps_pml, mu_pml = create_eps_mu(pml_coords, rho, eps_bkg, 1)
 
 # +
 # Total field
-Eh_m = fem.Function(V)
-Esh = fem.Function(V)
+Eh_m = fem.Function(V, dtype=scalar_type)
+Esh = fem.Function(V, dtype=scalar_type)
 
 n = ufl.FacetNormal(mesh_data.mesh)
 n_3d = ufl.as_vector((n[0], n[1], 0))
@@ -596,7 +599,7 @@ n_3d = ufl.as_vector((n[0], n[1], 0))
 gcs = np.pi * radius_sph**2
 
 # Marker functions for the scattering efficiency integral
-marker = fem.Function(D)
+marker = fem.Function(D, dtype=scalar_type)
 scatt_facets = mesh_data.facet_tags.find(scatt_tag)
 incident_cells = mesh.compute_incident_entities(
     mesh_data.mesh.topology, scatt_facets, tdim - 1, tdim
@@ -634,7 +637,7 @@ dS = ufl.Measure("dS", mesh_data.mesh, subdomain_data=mesh_data.facet_tags)
 phi = np.pi / 4
 
 # Initialize phase term
-phase = fem.Constant(mesh_data.mesh, PETSc.ScalarType(np.exp(1j * 0 * phi)))  # type: ignore[operator]
+phase = fem.Constant(mesh_data.mesh, scalar_type(np.exp(1j * 0 * phi)))
 # -
 
 # We now solve the problem:
@@ -647,7 +650,7 @@ for m in m_list:
     v_m = ufl.TestFunction(V)
 
     # Background field
-    Eb_m = fem.Function(V)
+    Eb_m = fem.Function(V, dtype=scalar_type)
     f_rz = partial(background_field_rz, theta, n_bkg, k0, m)
     f_p = partial(background_field_p, theta, n_bkg, k0, m)
     Eb_m.sub(0).interpolate(f_rz)
@@ -664,31 +667,8 @@ for m in m_list:
         + k0**2 * ufl.inner(eps_pml * Es_m, v_m) * rho * dPml
     )
     a, L = ufl.lhs(F), ufl.rhs(F)
-    petsc_sys = PETSc.Sys()
-    use_superlu = PETSc.IntType == np.int64
-    if petsc_sys.hasExternalPackage("mumps") and not use_superlu:
-        mat_factor_backend = "mumps"
-    elif petsc_sys.hasExternalPackage("superlu_dist"):
-        mat_factor_backend = "superlu_dist"
-    else:
-        if mesh_data.mesh.comm.size > 1:
-            raise RuntimeError("This demo requires a parallel linear algebra backend.")
-        else:
-            mat_factor_backend = "petsc"
-    problem = LinearProblem(
-        a,
-        L,
-        bcs=[],
-        petsc_options_prefix="demo_axis_",
-        petsc_options={
-            "ksp_type": "preonly",
-            "pc_type": "lu",
-            "pc_factor_mat_solver_type": mat_factor_backend,
-        },
-    )
+    problem = LinearProblem(a, L, dtype=scalar_type)
     Esh_m = problem.solve()
-    assert isinstance(Esh_m, fem.Function)
-    assert problem.solver.getConvergedReason() > 0  # type: ignore[operator]
 
     # Scattered magnetic field
     Hsh_m = -1j * curl_axis(Esh_m, m, rho) / (Z0 * k0)
@@ -719,27 +699,45 @@ for m in m_list:
     if m == 0:  # initialize and do not add 2 factor
         P = np.pi * ufl.inner(-ufl.cross(Esh_m, ufl.conj(Hsh_m)), n_3d) * marker
         Q = np.pi * eps_au.imag * k0 * (ufl.inner(Eh_m, Eh_m)) / Z0
-        q_abs_fenics_proc = (fem.assemble_scalar(fem.form(Q * rho * dAu)) / gcs / I0).real
+        q_abs_fenics_proc = (
+            fem.assemble_scalar(fem.form(Q * rho * dAu, dtype=scalar_type)) / gcs / I0
+        ).real
         q_sca_fenics_proc = (
-            fem.assemble_scalar(fem.form((P("+") + P("-")) * rho * dS(scatt_tag))) / gcs / I0
+            fem.assemble_scalar(
+                fem.form((P("+") + P("-")) * rho * dS(scatt_tag), dtype=scalar_type)
+            )
+            / gcs
+            / I0
         ).real
         q_abs_fenics = mesh_data.mesh.comm.allreduce(q_abs_fenics_proc, op=MPI.SUM)
         q_sca_fenics = mesh_data.mesh.comm.allreduce(q_sca_fenics_proc, op=MPI.SUM)
     elif m == m_list[0]:  # initialize and add 2 factor
         P = 2 * np.pi * ufl.inner(-ufl.cross(Esh_m, ufl.conj(Hsh_m)), n_3d) * marker
         Q = 2 * np.pi * eps_au.imag * k0 * (ufl.inner(Eh_m, Eh_m)) / Z0 / n_bkg
-        q_abs_fenics_proc = (fem.assemble_scalar(fem.form(Q * rho * dAu)) / gcs / I0).real
+        q_abs_fenics_proc = (
+            fem.assemble_scalar(fem.form(Q * rho * dAu, dtype=scalar_type)) / gcs / I0
+        ).real
         q_sca_fenics_proc = (
-            fem.assemble_scalar(fem.form((P("+") + P("-")) * rho * dS(scatt_tag))) / gcs / I0
+            fem.assemble_scalar(
+                fem.form((P("+") + P("-")) * rho * dS(scatt_tag), dtype=scalar_type)
+            )
+            / gcs
+            / I0
         ).real
         q_abs_fenics = mesh_data.mesh.comm.allreduce(q_abs_fenics_proc, op=MPI.SUM)
         q_sca_fenics = mesh_data.mesh.comm.allreduce(q_sca_fenics_proc, op=MPI.SUM)
     else:  # do not initialize and add 2 factor
         P = 2 * np.pi * ufl.inner(-ufl.cross(Esh_m, ufl.conj(Hsh_m)), n_3d) * marker
         Q = 2 * np.pi * eps_au.imag * k0 * (ufl.inner(Eh_m, Eh_m)) / Z0 / n_bkg
-        q_abs_fenics_proc = (fem.assemble_scalar(fem.form(Q * rho * dAu)) / gcs / I0).real
+        q_abs_fenics_proc = (
+            fem.assemble_scalar(fem.form(Q * rho * dAu, dtype=scalar_type)) / gcs / I0
+        ).real
         q_sca_fenics_proc = (
-            fem.assemble_scalar(fem.form((P("+") + P("-")) * rho * dS(scatt_tag))) / gcs / I0
+            fem.assemble_scalar(
+                fem.form((P("+") + P("-")) * rho * dS(scatt_tag), dtype=scalar_type)
+            )
+            / gcs
+            / I0
         ).real
         q_abs_fenics += mesh_data.mesh.comm.allreduce(q_abs_fenics_proc, op=MPI.SUM)
         q_sca_fenics += mesh_data.mesh.comm.allreduce(q_sca_fenics_proc, op=MPI.SUM)
@@ -803,10 +801,10 @@ if MPI.COMM_WORLD.rank == 0:
 # assert err_ext < 0.01
 
 if VTXWriter is not None:
-    v_dg_el = element("DG", mesh_data.mesh.basix_cell(), degree, shape=(3,), dtype=PETSc.RealType)
+    v_dg_el = element("DG", mesh_data.mesh.basix_cell(), degree, shape=(3,), dtype=np.float64)
     W = fem.functionspace(mesh_data.mesh, v_dg_el)
-    Es_dg = fem.Function(W)
-    Es_expr = fem.Expression(Esh, W.element.interpolation_points)
+    Es_dg = fem.Function(W, dtype=scalar_type)
+    Es_expr = fem.Expression(Esh, W.element.interpolation_points, dtype=scalar_type)
     Es_dg.interpolate(Es_expr)
     with VTXWriter(mesh_data.mesh.comm, out_folder / "Es.bp", Es_dg) as f:
         f.write(0.0)

@@ -39,7 +39,6 @@ import sys
 from pathlib import Path
 
 from mpi4py import MPI
-from petsc4py import PETSc
 
 import gmsh
 import numpy as np
@@ -47,8 +46,7 @@ from scipy.special import h2vp, hankel2, jv, jvp
 
 import ufl
 from basix.ufl import element
-from dolfinx import default_real_type, default_scalar_type, fem, has_adios2, io, plot
-from dolfinx.fem.petsc import LinearProblem
+from dolfinx import fem, has_adios2, has_complex_ufcx_kernels, has_superlu_dist, io, plot
 
 try:
     import pyvista
@@ -56,11 +54,15 @@ except ModuleNotFoundError:
     print("pyvista and pyvistaqt are required to visualise the solution")
     pyvista = None
 
-if PETSc.IntType == np.int64 and MPI.COMM_WORLD.size > 1:
-    print("This solver fails with PETSc and 64-bit integers becaude of memory errors in MUMPS.")
-    # Note: when PETSc.IntType == np.int32, superlu_dist is used rather
-    # than MUMPS and does not trigger memory failures.
+# The time-harmonic Maxwell equation uses complex scalars. We solve the
+# resulting linear system with SuperLU_DIST.
+if not has_complex_ufcx_kernels or not has_superlu_dist:
+    print("This demo requires DOLFINx with complex form kernels and SuperLU_DIST.")
     sys.exit(0)
+
+from dolfinx.fem.problems import LinearProblem
+
+scalar_type = np.complex128
 
 # -
 
@@ -248,15 +250,6 @@ def calculate_analytical_efficiencies(
 
 # -
 
-# Since we want to solve time-harmonic Maxwell's equation, we need to
-# solve a complex-valued PDE, and therefore need to use PETSc compiled
-# with complex numbers.
-
-if not np.issubdtype(default_scalar_type, np.complexfloating):
-    print("Demo should only be executed with DOLFINx complex mode.")
-    sys.exit(0)
-
-
 # Now, let's consider an infinite metallic wire immersed in a background
 # medium (e.g. vacuum or water). Let's now consider the plane cutting
 # the wire perpendicularly to its axis at a generic point. Such plane
@@ -441,7 +434,7 @@ if MPI.COMM_WORLD.rank == 0:
     )
 
 model = MPI.COMM_WORLD.bcast(model, root=0)
-mesh_data = io.gmsh.model_to_mesh(model, MPI.COMM_WORLD, 0, gdim=2)
+mesh_data = io.gmsh.model_to_mesh(model, MPI.COMM_WORLD, 0, gdim=2, dtype=np.float64)
 assert mesh_data.cell_tags is not None, "Cell tags are missing"
 assert mesh_data.facet_tags is not None, "Facet tags are missing"
 
@@ -481,14 +474,14 @@ theta = np.pi / 4  # Angle of incidence of the background field
 # represent the electric field
 
 degree = 3
-curl_el = element("N1curl", mesh_data.mesh.basix_cell(), degree, dtype=default_real_type)
+curl_el = element("N1curl", mesh_data.mesh.basix_cell(), degree, dtype=np.float64)
 V = fem.functionspace(mesh_data.mesh, curl_el)
 
 # Next, we can interpolate $\mathbf{E}_b$ into the function space $V$:
 
 # +
 f = BackgroundElectricField(theta, n_bkg, k0)
-Eb = fem.Function(V)
+Eb = fem.Function(V, dtype=scalar_type)
 Eb.interpolate(f.eval)
 
 x = ufl.SpatialCoordinate(mesh_data.mesh)
@@ -527,7 +520,7 @@ eps_au = -1.0782 + 1j * 5.8089
 # while it takes the value of the background permittivity otherwise:
 
 D = fem.functionspace(mesh_data.mesh, ("DG", 0))
-eps = fem.Function(D)
+eps = fem.Function(D, dtype=scalar_type)
 au_cells = mesh_data.cell_tags.find(au_tag)
 bkg_cells = mesh_data.cell_tags.find(bkg_tag)
 eps.x.array[au_cells] = np.full_like(au_cells, eps_au, dtype=eps.x.array.dtype)
@@ -630,15 +623,8 @@ F = (
 # `Esh`:
 
 a, L = ufl.lhs(F), ufl.rhs(F)
-problem = LinearProblem(
-    a,
-    L,
-    bcs=[],
-    petsc_options_prefix="demo_scattering_boundary_conditions_",
-    petsc_options={"ksp_type": "preonly", "pc_type": "lu"},
-)
+problem = LinearProblem(a, L, dtype=scalar_type)
 Esh = problem.solve()
-assert problem.solver.getConvergedReason() > 0  # type: ignore[operator]
 
 # We save the solution as an [ADIOS2
 # bp](https://adios2.readthedocs.io/en/latest/ecosystem/visualization.html)
@@ -649,8 +635,7 @@ assert problem.solver.getConvergedReason() > 0  # type: ignore[operator]
 # +
 gdim = mesh_data.mesh.geometry.dim
 V_dg = fem.functionspace(mesh_data.mesh, ("Discontinuous Lagrange", degree, (gdim,)))
-Esh_dg = fem.Function(V_dg)
-assert isinstance(Esh, fem.Function)
+Esh_dg = fem.Function(V_dg, dtype=scalar_type)
 Esh_dg.interpolate(Esh)
 
 if has_adios2:
@@ -690,9 +675,9 @@ if pyvista is not None:
 # $\mathbf{E}=\mathbf{E}_s+\mathbf{E}_b$ and save it.
 
 # +
-E = fem.Function(V)
+E = fem.Function(V, dtype=scalar_type)
 E.x.array[:] = Eb.x.array[:] + Esh.x.array[:]
-E_dg = fem.Function(V_dg)
+E_dg = fem.Function(V_dg, dtype=scalar_type)
 E_dg.interpolate(E)
 if has_adios2:
     with io.VTXWriter(mesh_data.mesh.comm, "E.bp", E_dg) as vtx:
@@ -765,12 +750,12 @@ Q = 0.5 * np.imag(eps_au) * k0 * (ufl.inner(E_3d, E_3d)) / Z0 / n_bkg
 # Normalized absorption efficiency
 
 dAu = dx(au_tag)  # Define integration domain for the wire
-q_abs_fenics_proc = (fem.assemble_scalar(fem.form(Q * dAu)) / gcs / I0).real
+q_abs_fenics_proc = (fem.assemble_scalar(fem.form(Q * dAu, dtype=scalar_type)) / gcs / I0).real
 q_abs_fenics = mesh_data.mesh.comm.allreduce(q_abs_fenics_proc, op=MPI.SUM)
 
 # Normalized scattering efficiency
 
-q_sca_fenics_proc = (fem.assemble_scalar(fem.form(P * dsbc)) / gcs / I0).real
+q_sca_fenics_proc = (fem.assemble_scalar(fem.form(P * dsbc, dtype=scalar_type)) / gcs / I0).real
 q_sca_fenics = mesh_data.mesh.comm.allreduce(q_sca_fenics_proc, op=MPI.SUM)
 
 # Extinction efficiency
@@ -790,13 +775,14 @@ assert err_abs < 0.01, "Error in absorption efficiency is too large"
 assert err_sca < 0.01, "Error in scattering efficiency is too large"
 assert err_ext < 0.01, "Error in Extinction efficiency is too large"
 
-PETSc.Sys.Print(f"The analytical absorption efficiency is {q_abs_analyt}")
-PETSc.Sys.Print(f"The numerical absorption efficiency is {q_abs_fenics}")
-PETSc.Sys.Print(f"The error is {err_abs * 100}%")
-PETSc.Sys.Print(f"The analytical scattering efficiency is {q_sca_analyt}")
-PETSc.Sys.Print(f"The numerical scattering efficiency is {q_sca_fenics}")
-PETSc.Sys.Print(f"The error is {err_sca * 100}%")
-PETSc.Sys.Print(f"The analytical extinction efficiency is {q_ext_analyt}")
-PETSc.Sys.Print(f"The numerical extinction efficiency is {q_ext_fenics}")
-PETSc.Sys.Print(f"The error is {err_ext * 100}%")
+if mesh_data.mesh.comm.rank == 0:
+    print(f"The analytical absorption efficiency is {q_abs_analyt}")
+    print(f"The numerical absorption efficiency is {q_abs_fenics}")
+    print(f"The error is {err_abs * 100}%")
+    print(f"The analytical scattering efficiency is {q_sca_analyt}")
+    print(f"The numerical scattering efficiency is {q_sca_fenics}")
+    print(f"The error is {err_sca * 100}%")
+    print(f"The analytical extinction efficiency is {q_ext_analyt}")
+    print(f"The numerical extinction efficiency is {q_ext_fenics}")
+    print(f"The error is {err_ext * 100}%")
 # -
