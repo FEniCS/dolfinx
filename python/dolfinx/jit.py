@@ -251,7 +251,11 @@ def ffcx_jit(
         On x86-64, the default compiler flags target the CPU of the
         machine that compiles the kernel. Machines with different CPUs
         can share a JIT cache, as the cache distinguishes kernels that
-        target different CPUs.
+        target different CPUs. In an MPI job on nodes with different
+        CPUs, each kernel is compiled once per type of CPU, and
+        compilation that takes longer than ``timeout`` can fail. Replace
+        ``-march=native`` by a target that all nodes support, e.g.
+        ``-march=x86-64-v3``, to compile each kernel once.
 
     Note::
         The contents of the ``dolfinx_options.json`` files are cached

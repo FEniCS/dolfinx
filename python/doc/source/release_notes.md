@@ -147,7 +147,9 @@ the number of threads.
 **Authors**: [Garth N. Wells](https://github.com/garth-wells)
 
 The default JIT compiler flags permit fused multiply-add (FMA)
-instructions, so results can differ in the last bits:
+instructions, so results can differ in the last bits, and terms that
+cancelled exactly can leave a remainder of the size of the rounding
+error, e.g. in the imaginary part of `inner(f, f)`:
 
 - On Linux and macOS, the defaults include `-ffp-contract=fast`, and on
   x86-64 also `-march=native`.
