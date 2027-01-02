@@ -20,8 +20,8 @@ import ufl
     [
         np.float32,
         np.float64,
-        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
-        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+        np.complex64,
+        np.complex128,
     ],
 )
 def test_coefficient_element_consistency(dtype):
@@ -93,8 +93,8 @@ def test_mixed_coefficient_consistency():
     [
         np.float32,
         np.float64,
-        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
-        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+        np.complex64,
+        np.complex128,
     ],
 )
 def test_compiled_form(dtype) -> None:
@@ -143,8 +143,8 @@ def test_compiled_form(dtype) -> None:
     [
         np.float32,
         np.float64,
-        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
-        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+        np.complex64,
+        np.complex128,
     ],
 )
 def test_submesh_assembly(dtype) -> None:
@@ -234,8 +234,8 @@ def test_submesh_assembly(dtype) -> None:
     [
         np.float32,
         np.float64,
-        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
-        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+        np.complex64,
+        np.complex128,
     ],
 )
 def test_eliminated_data(dtype) -> None:

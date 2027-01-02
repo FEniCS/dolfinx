@@ -58,14 +58,17 @@ merge_dual_graph(const graph::AdjacencyList<std::int32_t>& local_dual_graph,
 {
   common::Timer timer("Compute non-local part of mesh dual graph: build graph");
 
-  // Count edges per node: local, then non-local. Facets on different
-  // threads can share a cell, so non-local counts are added atomically.
+  // Atomic updates are needed only if the loops over facets are split, as
+  // facets on different threads can share a cell
+  const bool atomic = common::num_sub_ranges(cells.size(), num_threads) > 1;
+
+  // Count edges per node: local, then non-local
   const std::int32_t num_nodes = local_dual_graph.num_nodes();
   std::vector<std::int32_t> offsets(num_nodes + 1);
   std::adjacent_difference(local_dual_graph.offsets().begin(),
                            local_dual_graph.offsets().end(), offsets.begin());
   common::for_each_range(cells.size(), num_threads,
-                         [cells, nonlocal_offsets, num_threads,
+                         [cells, nonlocal_offsets, atomic,
                           &offsets](std::size_t f0, std::size_t f1)
                          {
                            for (std::size_t f = f0; f < f1; ++f)
@@ -75,7 +78,7 @@ merge_dual_graph(const graph::AdjacencyList<std::int32_t>& local_dual_graph,
                              if (count > 0)
                              {
                                common::fetch_add(offsets[cells[f] + 1], count,
-                                                 num_threads > 1);
+                                                 atomic);
                              }
                            }
                          });
@@ -101,7 +104,7 @@ merge_dual_graph(const graph::AdjacencyList<std::int32_t>& local_dual_graph,
       });
   common::for_each_range(
       cells.size(), num_threads,
-      [cells, nonlocal_offsets, nonlocal_edges, &pos, num_threads,
+      [cells, nonlocal_offsets, nonlocal_edges, &pos, atomic,
        &edges](std::size_t f0, std::size_t f1)
       {
         for (std::size_t f = f0; f < f1; ++f)
@@ -112,8 +115,7 @@ merge_dual_graph(const graph::AdjacencyList<std::int32_t>& local_dual_graph,
           {
             std::ranges::copy(
                 nonlocal_edges.subspan(nonlocal_offsets[f], count),
-                edges.data()
-                    + common::fetch_add(pos[cells[f]], count, num_threads > 1));
+                edges.data() + common::fetch_add(pos[cells[f]], count, atomic));
           }
         }
       });

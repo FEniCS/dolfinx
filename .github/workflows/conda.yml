@@ -31,7 +31,7 @@ jobs:
     name: Install and test
     strategy:
       matrix:
-        os: [ubuntu-26.04, ubuntu-26.04-arm, macos-15, macos-26, windows-2022]
+        os: [ubuntu-26.04, ubuntu-26.04-arm, macos-15, xcode-27, windows-2025]
         python-version: ["3.11", "3.12", "3.13", "3.14"]
         petsc-scalar-type: ["real"]
         include:
@@ -39,7 +39,7 @@ jobs:
             python-version: "3.12"
             petsc-scalar-type: "complex"
         exclude:
-          - os: windows-2022
+          - os: windows-2025
             python-version: "3.13"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30

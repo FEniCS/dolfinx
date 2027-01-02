@@ -12,15 +12,17 @@ import pytest
 
 import dolfinx
 from dolfinx.fem import (
+    Constant,
     Function,
     assemble_scalar,
     dirichletbc,
     form,
     functionspace,
+    locate_dofs_geometrical,
     locate_dofs_topological,
 )
 from dolfinx.mesh import create_unit_square, exterior_facet_indices
-from ufl import SpatialCoordinate, TestFunction, TrialFunction, div, dx, grad, inner
+from ufl import SpatialCoordinate, TestFunction, TrialFunction, action, div, dx, grad, inner
 
 
 @pytest.mark.parametrize(
@@ -28,7 +30,7 @@ from ufl import SpatialCoordinate, TestFunction, TrialFunction, div, dx, grad, i
     [
         np.float32,
         np.float64,
-        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+        np.complex128,
     ],
 )
 @pytest.mark.skipif(not dolfinx.has_superlu_dist, reason="No SuperLU_DIST")
@@ -92,3 +94,37 @@ def test_superlu_problem_default_args() -> None:
     # Check that no optional arguments leads to successful solve
     problem = LinearProblem(a, L)
     _ = problem.solve()
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64, np.complex128])
+@pytest.mark.skipif(not dolfinx.has_superlu_dist, reason="No SuperLU_DIST")
+def test_superlu_problem_changed_coefficients(dtype) -> None:
+    """Test that each solve uses the current coefficients and constants.
+
+    The exact solution does not depend on the coefficients, but is found
+    only if the matrix, the lifting and the right-hand side all use the
+    same values of them.
+    """
+    from dolfinx.fem.problems import LinearProblem
+
+    mesh = create_unit_square(MPI.COMM_WORLD, 6, 6, dtype=dtype().real.dtype)
+    V = functionspace(mesh, ("Lagrange", 1))
+    k = Function(V, dtype=dtype)
+    c = Constant(mesh, dtype(0))
+
+    # Exact solution, also used as the boundary value
+    u_ex = Function(V, dtype=dtype)
+    u_ex.interpolate(lambda x: 1 + x[0] + 3 * x[1])
+    bc = dirichletbc(u_ex, locate_dofs_geometrical(V, lambda x: x[0] < 1e-3))
+
+    u, v = TrialFunction(V), TestFunction(V)
+    a = (k + c) * inner(u, v) * dx
+    problem = LinearProblem(a, action(a, u_ex), bcs=[bc], dtype=dtype)
+
+    tol = 500 * np.finfo(dtype).eps
+    for i in (1, 2):
+        k.interpolate(lambda x: i + x[0])
+        c.value = i
+        uh = problem.solve()
+        close = np.allclose(uh.x.array, u_ex.x.array, atol=tol, rtol=tol)
+        assert mesh.comm.allreduce(close, op=MPI.LAND)

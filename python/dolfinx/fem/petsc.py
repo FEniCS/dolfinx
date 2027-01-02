@@ -1589,6 +1589,10 @@ class LinearProblem(typing.Generic[_U]):
         Returns:
             The solution function(s).
         """
+        # Packed data for the lhs, which is also used in the lifting
+        constants = pack_constants(self.a)
+        coeffs = pack_coefficients(self.a)
+
         # Assemble lhs
         self.A.zeroEntries()
         _assemble_matrix_petsc(
@@ -1596,8 +1600,8 @@ class LinearProblem(typing.Generic[_U]):
             self.a,
             self._a_bc_data,
             self._a_diag_data,
-            pack_constants(self.a),
-            pack_coefficients(self.a),
+            constants,
+            coeffs,
         )
         self.A.assemble()
 
@@ -1634,7 +1638,10 @@ class LinearProblem(typing.Generic[_U]):
             a if block else [a],  # type: ignore[arg-type]
             self._a_bc_data.column_markers,
             _bc_lifting_values(self._a_bc_data.column_spaces, self._bcs1, PETSc.ScalarType),
+            constants=constants if block else [constants],  # type: ignore[arg-type]
+            coeffs=coeffs if block else [coeffs],  # type: ignore[arg-type]
         )
+        del constants, coeffs  # Free the packed data before the solve
         dolfinx.la.petsc._ghost_update(
             self.b,
             PETSc.InsertMode.ADD,  # type: ignore[arg-type]
