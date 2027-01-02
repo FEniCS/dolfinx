@@ -9,7 +9,9 @@
 #include "threading.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
+#include <boost/sort/block_indirect_sort/block_indirect_sort.hpp>
 #include <cassert>
 #include <concepts>
 #include <cstdint>
@@ -371,10 +373,7 @@ std::vector<std::int32_t> banded_sort(std::span<const S> x,
   }
 
   // Bands of 2^shift buckets
-  const std::size_t max_bands = 256 * static_cast<std::size_t>(num_threads);
-  int shift = 0;
-  while ((width >> shift) >= max_bands)
-    ++shift;
+  const int shift = common::band_shift(width, num_threads);
   const std::size_t num_bands = (width >> shift) + 1;
   auto band = [x0, x0_min, shift](std::size_t i) -> std::size_t
   { return unsigned_distance(x0[i], x0_min) >> shift; };
@@ -400,16 +399,8 @@ std::vector<std::int32_t> banded_sort(std::span<const S> x,
                    std::next(band_start.begin()));
 
   // Split the bands into groups of about n / num_ranges rows
-  std::vector<std::size_t> group_band(num_ranges + 1, num_bands);
-  group_band.front() = 0;
-  for (int g = 1; g < num_ranges; ++g)
-  {
-    const std::int32_t target = n * g / num_ranges;
-    group_band[g] = std::ranges::distance(
-        band_start.begin(),
-        std::ranges::lower_bound(band_start.begin() + group_band[g - 1],
-                                 band_start.end() - 1, target));
-  }
+  const std::vector<std::size_t> group_band
+      = common::balanced_groups(band_start, num_ranges);
 
   // Each item is a group of rows, so one group per thread
   common::for_each_range(
@@ -476,7 +467,7 @@ template <std::ranges::input_range R>
   requires std::ranges::contiguous_range<std::ranges::range_reference_t<R>>
            and std::integral<
                std::ranges::range_value_t<std::ranges::range_reference_t<R>>>
-std::vector<std::int32_t> sort_by_perm(const R& x, int num_threads = 1)
+std::vector<std::int32_t> sort_by_perm(const R& x, int num_threads)
 {
   using T = std::ranges::range_value_t<std::ranges::range_reference_t<R>>;
   if (num_threads < 1)
@@ -554,6 +545,95 @@ std::array<std::size_t, 2> for_each_run(std::span<const std::int32_t> perm,
   }
 
   return {begin, p};
+}
+
+/// @brief Sorted union of `lists`, i.e. the sorted unique values of
+/// their concatenation, using up to `num_threads` threads.
+///
+/// If the values span a range no wider than their number, each value
+/// is marked in a byte array over the range, which is then read in
+/// order. This avoids copying and sorting the values, and needs less
+/// memory than the copy. Otherwise the values are copied and sorted.
+///
+/// @param[in] lists Lists of values.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
+/// @return Sorted unique values.
+/// @throws std::invalid_argument If `num_threads < 1`.
+template <std::integral T>
+std::vector<T> sorted_union(const std::vector<std::span<const T>>& lists,
+                            int num_threads)
+{
+  if (num_threads < 1)
+    throw std::invalid_argument("sorted_union: num_threads must be >= 1");
+
+  std::size_t size = 0;
+  for (std::span<const T> l : lists)
+    size += l.size();
+  if (size == 0)
+    return {};
+
+  // Range of the values
+  T vmin = std::numeric_limits<T>::max();
+  T vmax = std::numeric_limits<T>::lowest();
+  for (std::span<const T> l : lists)
+  {
+    auto [lmin, lmax] = common::parallel_minmax(l, num_threads);
+    vmin = std::min(vmin, lmin);
+    vmax = std::max(vmax, lmax);
+  }
+
+  if (const std::uint64_t width = sort_impl::unsigned_distance(vmax, vmin);
+      width < size)
+  {
+    // Mark values. Threads may mark the same value, so stores are
+    // atomic.
+    std::vector<std::uint8_t> marked(width + 1, 0);
+    for (std::span<const T> l : lists)
+    {
+      common::for_each_range(
+          l.size(), num_threads,
+          [l, &marked, vmin](std::size_t i0, std::size_t i1)
+          {
+            for (T v : l.subspan(i0, i1 - i0))
+            {
+              std::atomic_ref<std::uint8_t>(
+                  marked[sort_impl::unsigned_distance(v, vmin)])
+                  .store(1, std::memory_order_relaxed);
+            }
+          });
+    }
+
+    // Read marked values in order
+    return common::collect<T>(marked.size(), num_threads,
+                              [&marked, vmin](std::int64_t i0, std::int64_t i1,
+                                              std::vector<T>& values)
+                              {
+                                for (std::int64_t i = i0; i < i1; ++i)
+                                {
+                                  if (marked[i])
+                                    values.push_back(vmin + i);
+                                }
+                              });
+  }
+  else
+  {
+    std::vector<T> values;
+    values.reserve(size);
+    for (std::span<const T> l : lists)
+      values.insert(values.end(), l.begin(), l.end());
+
+    if (num_threads > 1)
+    {
+      boost::sort::block_indirect_sort(values.begin(), values.end(),
+                                       num_threads);
+    }
+    else
+      radix_sort(values);
+
+    auto [unique_end, range_end] = std::ranges::unique(values);
+    values.erase(unique_end, range_end);
+    return values;
+  }
 }
 
 } // namespace dolfinx

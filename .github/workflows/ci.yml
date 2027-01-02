@@ -204,6 +204,21 @@ jobs:
           ctest --output-on-failure -R "demo_.*_np_1"
           ctest --output-on-failure -R "demo_.*_np_2"
 
+      # Switch the build above from C kernels, the default, to C++ and run
+      # the demos again. MPI and the index type do not affect the kernels.
+      - name: Build and run C++ demos with C++ kernels
+        if: >-
+          ${{ matrix.petsc && matrix.mpi == 'openmpi'
+          && matrix.index == 'int32' }}
+        shell: spack-bash {0}
+        run: |
+          spack env activate ci
+          spack load cmake ninja py-fenics-ffcx
+          cmake -Werror=dev --warn-uninitialized -DDOLFINX_DEMO_KERNEL_LANGUAGE=C++ build/demo
+          cmake --build build/demo
+          cd build/demo
+          ctest --output-on-failure -R "demo_.*_np_1"
+
       # Only a static build puts the PRIVATE dependencies in the exported
       # link interface, so only this exercises the find_dependency() calls
       # DOLFINXConfig.cmake makes for them. One leg is enough; this one has
@@ -268,10 +283,14 @@ jobs:
           # types-cffi, types-setuptools and scipy-stubs mirror the `typing`
           # extra in python/pyproject.toml; installed by name rather than via
           # '.[typing]' to avoid triggering a full DOLFINx build in this venv.
-          /tmp/pyrefly-venv/bin/pip install --quiet pyrefly types-cffi types-setuptools scipy-stubs
+          # scipy-stubs pulls NumPy into the venv, whose stubs then shadow
+          # the environment's; pin it to the environment's version so that
+          # a new (or pre-release) NumPy cannot change the checked types.
+          ENV_PYTHON=$(command -v python)
+          ENV_NUMPY=$("$ENV_PYTHON" -c 'import numpy; print(numpy.__version__)')
+          /tmp/pyrefly-venv/bin/pip install --quiet pyrefly types-cffi types-setuptools scipy-stubs "numpy==$ENV_NUMPY"
           # Distinguishes a broken install from Pyrefly reporting errors.
           /tmp/pyrefly-venv/bin/pyrefly --version
-          ENV_PYTHON=$(command -v python)
           CHECKER_SITE=$(/tmp/pyrefly-venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
           cd dolfinx-src/python
           /tmp/pyrefly-venv/bin/pyrefly check \

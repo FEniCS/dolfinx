@@ -103,22 +103,24 @@ void declare_function_space(nb::module_& m, std::string type)
                      std::shared_ptr<const dolfinx::fem::FiniteElement<T>>>,
                  std::vector<std::shared_ptr<const dolfinx::fem::DofMap>>>(),
              nb::arg("mesh"), nb::arg("elements"), nb::arg("dofmaps"))
-        .def("collapse",
-             [](const dolfinx::fem::FunctionSpace<T>& self)
-                 -> std::pair<dolfinx::fem::FunctionSpace<T>,
-                              std::vector<nanobind::ndarray<std::int32_t,
-                                                            nanobind::numpy>>>
-             {
-               auto&& [collapsed_fs, dofs] = self.collapse();
-               std::vector<nanobind::ndarray<std::int32_t, nanobind::numpy>>
-                   collapsed_map;
-               for (auto d : dofs)
-               {
-                 collapsed_map.push_back(
-                     dolfinx_wrappers::as_nbarray(std::move(d), {d.size()}));
-               }
-               return {std::move(collapsed_fs), std::move(collapsed_map)};
-             })
+        .def(
+            "collapse",
+            [](const dolfinx::fem::FunctionSpace<T>& self, int num_threads)
+                -> std::pair<dolfinx::fem::FunctionSpace<T>,
+                             std::vector<nanobind::ndarray<std::int32_t,
+                                                           nanobind::numpy>>>
+            {
+              auto&& [collapsed_fs, dofs] = self.collapse(num_threads);
+              std::vector<nanobind::ndarray<std::int32_t, nanobind::numpy>>
+                  collapsed_map;
+              for (auto& d : dofs)
+              {
+                collapsed_map.push_back(
+                    dolfinx_wrappers::as_nbarray(std::move(d)));
+              }
+              return {std::move(collapsed_fs), std::move(collapsed_map)};
+            },
+            nb::arg("num_threads"))
         .def("component", &dolfinx::fem::FunctionSpace<T>::component)
         .def("contains", &dolfinx::fem::FunctionSpace<T>::contains,
              nb::arg("V"))
@@ -596,7 +598,7 @@ void declare_objects(nb::module_& m, std::string type)
       .def("sub", &dolfinx::fem::Function<T, U>::sub,
            "Return sub-function (view into parent Function")
       .def("collapse", &dolfinx::fem::Function<T, U>::collapse,
-           "Collapse sub-function view")
+           nb::arg("num_threads"), "Collapse sub-function view")
       .def(
           "interpolate_f",
           [](dolfinx::fem::Function<T, U>& self,
@@ -1282,26 +1284,31 @@ void declare_real_functions(nb::module_& m)
       "create_dofmap",
       [](const dolfinx_wrappers::MPICommWrapper comm,
          dolfinx::mesh::Topology& topology,
-         const dolfinx::fem::FiniteElement<T>& element)
+         const dolfinx::fem::FiniteElement<T>& element, int num_threads)
       {
         dolfinx::fem::ElementDofLayout layout
             = dolfinx::fem::create_element_dof_layout(element);
+        dolfinx::fem::create_dof_entities(topology, layout, num_threads);
 
         std::function<void(std::span<std::int32_t>, std::uint32_t)> permute_inv
             = nullptr;
         if (element.needs_dof_permutations())
+        {
+          topology.create_cell_permutations(num_threads);
           permute_inv = element.dof_permutation_fn(true, true);
+        }
         return dolfinx::fem::create_dofmap(comm.get(), layout, topology,
-                                           permute_inv, nullptr);
+                                           permute_inv, nullptr, num_threads);
       },
       nb::arg("comm"), nb::arg("topology"), nb::arg("element"),
-      "Create DofMap object from an element.");
+      nb::arg("num_threads"), "Create DofMap object from an element.");
   m.def(
       "create_dofmaps",
       [](const dolfinx_wrappers::MPICommWrapper comm,
          dolfinx::mesh::Topology& topology,
          std::vector<std::shared_ptr<const dolfinx::fem::FiniteElement<T>>>
-             elements)
+             elements,
+         int num_threads)
       {
         std::vector<dolfinx::fem::ElementDofLayout> layouts;
         layouts.reserve(elements.size());
@@ -1310,12 +1317,15 @@ void declare_real_functions(nb::module_& m)
         {
           layouts.push_back(
               dolfinx::fem::create_element_dof_layout(*elements[i]));
+          dolfinx::fem::create_dof_entities(topology, layouts.back(),
+                                            num_threads);
         }
 
         return dolfinx::fem::create_dofmaps(comm.get(), layouts, topology,
-                                            nullptr, nullptr);
+                                            nullptr, nullptr, num_threads);
       },
       nb::arg("comm"), nb::arg("topology"), nb::arg("elements"),
+      nb::arg("num_threads"),
       "Create DofMap objects on a mixed topology mesh from pointers to "
       "FiniteElements.");
 
@@ -1405,9 +1415,12 @@ void declare_real_functions(nb::module_& m)
   m.def(
       "interpolate_geometry",
       [](std::shared_ptr<dolfinx::mesh::Mesh<T>> mesh,
-         const dolfinx::fem::CoordinateElement<T>& new_cmap)
-      { return dolfinx::fem::interpolate_geometry(mesh, new_cmap); },
-      nb::arg("mesh"), nb::arg("new_cmap"));
+         const dolfinx::fem::CoordinateElement<T>& new_cmap, int num_threads)
+      {
+        return dolfinx::fem::interpolate_geometry(mesh, new_cmap, nullptr,
+                                                  num_threads);
+      },
+      nb::arg("mesh"), nb::arg("new_cmap"), nb::arg("num_threads"));
 
   m.def(
       "create_interpolation_data",

@@ -78,6 +78,21 @@ def test_partition_explicit_partitioner() -> None:
     assert np.bincount(parts, minlength=4).min() > 0
 
 
+@pytest.mark.skipif(not hasattr(graph, "partitioner_scotch"), reason="DOLFINx built without SCOTCH")
+@pytest.mark.parametrize(
+    "strategy",
+    ["none", "balance", "quality", "safety", "speed", "scalability", "speed_scalability"],
+)
+def test_partition_scotch_strategy(strategy) -> None:
+    """A distributed graph is partitioned with each SCOTCH strategy."""
+    comm = MPI.COMM_WORLD
+    g = dual_graph(comm, 12)
+    part = graph.partitioner_scotch(strategy=getattr(graph.SCOTCHStrategy, strategy))
+    parts = owners(graph.partition(comm, 4, g, partitioner=part))
+    counts = comm.allreduce(np.bincount(parts, minlength=4), MPI.SUM)
+    assert counts.size == 4 and counts.min() > 0
+
+
 @pytest.mark.parametrize(
     "factory_name",
     ["partitioner", "partitioner_scotch", "partitioner_parmetis", "partitioner_kahip"],

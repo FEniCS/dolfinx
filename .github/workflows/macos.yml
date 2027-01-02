@@ -29,7 +29,7 @@ jobs:
     # check as passed. Don't add 'needs': a job skipped by a failed
     # dependency would pass too.
     if: github.event_name != 'pull_request'
-    runs-on: macos-26
+    runs-on: xcode-27
     env:
       PETSC_ARCH: arch-darwin-c-opt
       PETSC_DIR: ${{ github.workspace }}/petsc
@@ -68,7 +68,7 @@ jobs:
           path: |
             ${{ env.PETSC_DIR }}
             ~/Library/Python/
-          key: ${{ runner.os }}-petsc-${{ env.PETSC_VERSION }}-superlu-${{ env.SUPERLU_DIST_VERSION }}-${{ steps.cp3.outputs.python-version }}
+          key: xcode-27-petsc-${{ env.PETSC_VERSION }}-superlu-${{ env.SUPERLU_DIST_VERSION }}-${{ steps.cp3.outputs.python-version }}
 
       - name: Install minimal PETSc and petsc4py
         if: steps.cache-petsc-restore.outputs.cache-hit != 'true'

@@ -20,5 +20,5 @@ Concepts
 .. doxygenconcept:: dolfinx::la::VectorPackKernel
    :project: DOLFINx
 
-.. doxygenconcept:: dolfinx::la::impl::BlockSizeArg
+.. doxygenconcept:: dolfinx::la::BlockSize
    :project: DOLFINx

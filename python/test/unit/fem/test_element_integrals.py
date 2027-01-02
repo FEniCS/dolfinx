@@ -43,8 +43,8 @@ parametrize_dtypes = pytest.mark.parametrize(
     [
         np.float32,
         np.float64,
-        pytest.param(np.complex64, marks=pytest.mark.xfail_win32_complex),
-        pytest.param(np.complex128, marks=pytest.mark.xfail_win32_complex),
+        np.complex64,
+        np.complex128,
     ],
 )
 

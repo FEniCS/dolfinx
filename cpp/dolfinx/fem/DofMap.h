@@ -12,6 +12,7 @@
 #include "ElementDofLayout.h"
 #include <basix/mdspan.h>
 #include <concepts>
+#include <cstdint>
 #include <cstdlib>
 #include <dolfinx/common/MPI.h>
 #include <dolfinx/graph/AdjacencyList.h>
@@ -132,22 +133,36 @@ public:
   /// @brief Return the block size for the dofmap
   int bs() const noexcept;
 
-  /// @brief Extract subdofmap component
-  /// @param[in] component The component indices
-  /// @return The dofmap for the component
+  /// @brief Extract a (nested) sub-dofmap.
+  /// @param[in] component Sub-dofmap index at each level, see
+  /// ElementDofLayout::sub_layout. Must not be empty.
+  /// @return View into this dofmap for the component. It has block size
+  /// 1, i.e. its dofs are unrolled, and it shares the index map of this
+  /// dofmap.
+  /// @throws std::out_of_range If a sub-dofmap does not exist.
   DofMap extract_sub_dofmap(std::span<const int> component) const;
 
   /// @brief Create a "collapsed" dofmap (collapses a sub-dofmap)
   /// @param[in] comm MPI Communicator
   /// @param[in] topology Mesh topology that the dofmap is defined on
+  /// @param[in] permute_inv Function to un-permute dofs. `nullptr`
+  /// when transformation is not required.
   /// @param[in] reorder_fn Graph re-ordering function to apply to the
-  /// dof data
+  /// dof data. If empty, graph::reorder_rcm is used.
+  /// @param[in] num_threads Number of threads to use. Must be >= 1.
   /// @return The collapsed dofmap
+  /// @note `permute_inv`, `reorder_fn` and `num_threads` are used only
+  /// when the collapsed dofmap is rebuilt to have a block structure that
+  /// this dofmap does not have. Otherwise the dofs are not re-ordered
+  /// and the collapse is serial.
   std::pair<DofMap, std::vector<std::int32_t>>
   collapse(MPI_Comm comm, const mesh::Topology& topology,
+           const std::function<void(std::span<std::int32_t>, std::uint32_t)>&
+               permute_inv,
            std::function<std::vector<int>(
                const graph::AdjacencyList<std::int32_t>&)>&& reorder_fn
-           = nullptr) const;
+           = nullptr,
+           int num_threads = 1) const;
 
   /// @brief Get dofmap data
   /// @return The adjacency list with dof indices for each cell

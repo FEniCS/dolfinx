@@ -3,7 +3,6 @@
 # This file is part of DOLFINx (https://www.fenicsproject.org)
 #
 # SPDX-License-Identifier:    LGPL-3.0-or-later
-import sys
 
 from mpi4py import MPI
 
@@ -263,22 +262,8 @@ def test_interpolation_stored_components(n, family, degree) -> None:
     [
         np.float32,
         np.float64,
-        pytest.param(
-            np.complex64,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
-        pytest.param(
-            np.complex128,
-            marks=pytest.mark.xfail(
-                sys.platform.startswith("win32"),
-                raises=NotImplementedError,
-                reason="missing _Complex",
-            ),
-        ),
+        np.complex64,
+        np.complex128,
     ],
 )
 def test_interpolation_symmetric_tensor(dim, symmetry, etype, degree, dtype) -> None:

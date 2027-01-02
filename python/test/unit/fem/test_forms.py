@@ -197,7 +197,8 @@ def test_derivative_block() -> None:
     assert all(isinstance(F_i, ufl_form) and len(F_i.arguments()) == 1 for F_i in F_block)
 
     with pytest.raises(ValueError):
-        derivative_block(F_block, f0)  # second argument not a sequence
+        # Second argument not a sequence
+        derivative_block(F_block, f0)  # type: ignore[no-matching-overload]
 
     with pytest.raises(ValueError):
         derivative_block(F_block, [f0, f1], [u0])  # third argument has wrong length
@@ -214,3 +215,25 @@ def test_derivative_block() -> None:
     assert all(
         isinstance(J_ij, ufl_form) and len(J_ij.arguments()) == 2 for J_i in J_block for J_ij in J_i
     )
+
+
+@pytest.mark.parametrize("platform,complex_language", [("linux", "C"), ("win32", "C++")])
+def test_complex_kernel_language(platform, complex_language, monkeypatch) -> None:
+    """Complex kernels are C++ on Windows, where C has no complex types."""
+    languages = {}
+
+    def compile_forms(forms, options, **kwargs):
+        languages[np.dtype(options["scalar_type"]).name] = options["language"]
+        return [None], None, (None, None)
+
+    monkeypatch.setattr(dolfinx.jit.sys, "platform", platform)
+    monkeypatch.setattr(dolfinx.jit.ffcx.codegeneration.jit, "compile_forms", compile_forms)
+    msh = create_unit_square(MPI.COMM_SELF, 1, 1)
+    M = 1 * dx(domain=msh)
+    for dtype in (np.float64, np.complex64, np.complex128):
+        dolfinx.jit.ffcx_jit(msh.comm, M, form_compiler_options={"scalar_type": dtype})
+    assert languages == {
+        "float64": "C",
+        "complex64": complex_language,
+        "complex128": complex_language,
+    }
