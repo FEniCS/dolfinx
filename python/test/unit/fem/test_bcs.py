@@ -26,7 +26,13 @@ from dolfinx.fem import (
     locate_dofs_geometrical,
     locate_dofs_topological,
 )
-from dolfinx.mesh import CellType, create_unit_cube, create_unit_square, exterior_facet_indices
+from dolfinx.mesh import (
+    CellType,
+    GhostMode,
+    create_unit_cube,
+    create_unit_square,
+    exterior_facet_indices,
+)
 from ufl import dx, inner
 
 
@@ -111,6 +117,56 @@ def test_overlapping_bcs():
 
     if len(dof_corner) > 0:
         assert b.array[dof_corner[0]] == default_real_type(123.456)
+
+
+@pytest.mark.parametrize("bs", [1, 2])
+@pytest.mark.parametrize("ghost_mode", [GhostMode.none, GhostMode.shared_facet])
+def test_lifting_coefficients(bs, ghost_mode):
+    """Test lifting against the unconstrained matrix.
+
+    Few cells have a constrained dof, and each integral type has a
+    coefficient that varies between cells, so using the coefficients of
+    the wrong cell or facet is detected.
+    """
+    mesh = create_unit_square(MPI.COMM_WORLD, 6, 5, ghost_mode=ghost_mode, dtype=default_real_type)
+    V = functionspace(mesh, ("Lagrange", 2, (bs,)))
+    W = functionspace(mesh, ("Discontinuous Lagrange", 1))
+    f = Function(W)
+    f.interpolate(lambda x: 1 + x[0] + 3 * x[1] ** 2)
+
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    a = f * inner(u, v) * dx + f**2 * inner(u, v) * ufl.ds
+    if ghost_mode == GhostMode.shared_facet or mesh.comm.size == 1:
+        a += f("+") * f("-") ** 2 * inner(ufl.jump(ufl.grad(u)), ufl.avg(ufl.grad(v))) * ufl.dS
+    a = form(a)
+
+    g = Function(V)
+    g.interpolate(lambda x: np.stack([(i + 1) * (2 + x[1]) for i in range(bs)]))
+    dofs = locate_dofs_geometrical(V, lambda x: np.isclose(x[0], 0))
+    bc = dirichletbc(g, dofs)
+
+    alpha = 0.5
+    b = create_vector(V, dtype=a.dtype)
+    apply_lifting(b.array, [a], [[bc]], alpha=alpha)
+    b.scatter_reverse(la.InsertMode.add)
+
+    # Reference: -alpha * A * g_bc, with A assembled without conditions.
+    # The matrix can have more column ghosts than V.
+    A = assemble_matrix(a)
+    A.scatter_reverse()
+    n = V.dofmap.index_map.size_local * V.dofmap.index_map_bs
+    g_bc = la.vector(A.index_map(1), V.dofmap.index_map_bs, dtype=a.dtype)
+    bc.set(g_bc.array[:n])
+    g_bc.scatter_forward()
+    b_ref = create_vector(V, dtype=a.dtype)
+    A.mult(g_bc, b_ref)
+
+    # Scale the tolerance by the largest entry, since entries that involve
+    # cancellation have a rounding error relative to the terms summed
+    b_max = mesh.comm.allreduce(np.abs(b_ref.array[:n]).max(initial=0), op=MPI.MAX)
+    assert b_max > 0
+    atol = 50 * np.finfo(default_real_type).eps * b_max
+    np.testing.assert_allclose(b.array[:n], -alpha * b_ref.array[:n], rtol=0, atol=atol)
 
 
 def test_constant_bc_constructions():

@@ -6,6 +6,7 @@ target_sources(
     DofMap.cpp
     ElementDofLayout.cpp
     FiniteElement.cpp
+    assemble_vector_impl.cpp
     dofmapbuilder.cpp
     petsc.cpp
     sparsitybuild.cpp
