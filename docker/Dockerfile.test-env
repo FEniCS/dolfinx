@@ -28,9 +28,7 @@ ARG SUPERLU_DIST_VERSION=9.4.0
 
 ########################################
 
-# Pinned by digest so the cache, including the apt-get upgrade layer, only
-# changes when Dependabot bumps it.
-FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS dev-env
+FROM ubuntu:26.04 AS dev-env
 LABEL maintainer="FEniCS Steering Council <fenics-steering-council@googlegroups.com>"
 LABEL description="FEniCS testing and development environment with PETSc real and complex, 32-bit modes"
 
