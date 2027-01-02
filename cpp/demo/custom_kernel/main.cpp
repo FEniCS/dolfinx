@@ -13,7 +13,7 @@
 // supply the element kernel directly and, where appropriate, bypass the
 // higher-level {cpp:class}`dolfinx::fem::Form` interface.
 //
-// This demo compares three ways to assemble the same operator and vector:
+// This demo compares four ways to assemble the same operator and vector:
 //
 // 1. Hand-written kernels wrapped in a {cpp:class}`dolfinx::fem::Form` and
 //    passed to the standard assembly functions.
@@ -24,6 +24,9 @@
 //    same low-level cell assembly functions. Including the generated source
 //    in this translation unit makes those kernel bodies available for
 //    inlining too.
+// 4. As 3, but with the generated source compiled separately, so that only
+//    its header is visible here. Link-time optimisation can still inline
+//    the kernels.
 //
 // ```{note}
 // This is an advanced demo. Most applications should express forms in UFL
@@ -62,14 +65,17 @@
 //
 // Running this demo requires the files:
 // {download}`demo_custom_kernel/main.cpp`,
-// {download}`demo_custom_kernel/mass.py` and
+// {download}`demo_custom_kernel/mass.py`,
+// {download}`demo_custom_kernel/mass_lto.py` and
 // {download}`demo_custom_kernel/CMakeLists.txt`.
 //
 // ## UFL forms
 //
 // The forms used to generate the third pair of kernels are defined in
 // {download}`demo_custom_kernel/mass.py`. They are mathematically identical
-// to the hand-written kernels below. Each integral carries
+// to the hand-written kernels below. The fourth pair comes from the same
+// forms in {download}`demo_custom_kernel/mass_lto.py`, under different
+// kernel names. Each integral carries
 // `ffcx_kernel_name` metadata, which fixes the name of the generated kernel
 // function so that it can be called directly from C++. Without it, FFCx
 // derives the name from the Python variable holding the form.
@@ -90,6 +96,36 @@
 // `restrict` is a C keyword used by the generated kernels, so it is mapped to
 // the corresponding compiler extension while the generated source is parsed as
 // C++.
+//
+// The fourth route instead compiles the source generated from `mass_lto.py`
+// on its own, as any FFCx output is normally built, and `main.cpp` includes
+// only its header. The compiler cannot inline a kernel it cannot see, but
+// link-time optimisation (LTO) can. With LTO (`-flto` for GCC and Clang),
+// the compiler writes its intermediate representation into each object file,
+// and optimisation of the whole program, including inlining across
+// translation units, runs when the objects are linked. `CMakeLists.txt`
+// enables LTO for this demo, through the `INTERPROCEDURAL_OPTIMIZATION`
+// target property, where the toolchain supports it.
+//
+// LTO inlines a kernel only under the following conditions:
+//
+// - Every object involved, here `main.cpp` and the generated source, is
+//   compiled with LTO enabled, and the program is linked with it enabled.
+// - The kernel is called by name, as from the lambdas below. A kernel
+//   behind a function pointer or `std::function`, as in a `fem::Form`, is
+//   chosen at run time and cannot be inlined. Nor can a kernel compiled
+//   just-in-time and loaded from a shared library, as in the Python
+//   interface.
+// - The generated source is compiled as C++ (see `CMakeLists.txt`). GCC does
+//   not inline a C function into C++ code, because the two languages enable
+//   different optimisation options.
+// - The compiler's inlining heuristics accept the kernel. These kernels are
+//   small. GCC may decline to inline larger ones, e.g. P1 Poisson on
+//   tetrahedra; raising `--param max-inline-insns-auto` when compiling the
+//   generated source helps there.
+//
+// To check what was inlined, add `-fopt-info-inline` to the GCC link flags,
+// or check the executable for calls to the kernels, e.g. with `objdump -d`.
 
 // The generated source asks for the XSI declarations in <math.h> and includes
 // the C headers below. Pull them in here, before `restrict` becomes a macro:
@@ -120,6 +156,9 @@
 #pragma GCC diagnostic pop
 #endif
 #undef restrict
+
+// Declarations only: the kernel bodies are in a separate translation unit.
+#include "mass_lto.h"
 
 #include <algorithm>
 #include <array>
@@ -424,14 +463,14 @@ double assemble_vector1(const mesh::Geometry<T>& g, const fem::DofMap& dofmap,
 
 // ## Defining the kernels
 //
-// We now construct the mesh, element and quadrature rule shared by all three
+// We now construct the mesh, element and quadrature rule shared by all four
 // assembly routes. The hand-written kernels use the UFCx cell-kernel calling
 // convention. In order, their arguments are the output tensor, coefficient
 // values, constants, coordinate degrees-of-freedom, local facet information,
 // quadrature permutation data and optional custom data. Only the output and
 // coordinates are needed for these cell integrals.
 
-/// @brief Assemble a P1 mass matrix and load vector by three kernel routes.
+/// @brief Assemble a P1 mass matrix and load vector by four kernel routes.
 ///
 /// @tparam T Scalar type.
 /// @param comm MPI communicator to assemble over.
@@ -580,15 +619,43 @@ void assemble(MPI_Comm comm)
                                                kernel_L_ffcx, cell_span);
     check_norm<T>(norm_A2, norm_A0);
     check_norm<T>(norm_b2, norm_b0);
+
+    // Route 4: the same lambdas, calling the kernels generated from
+    // mass_lto.py. Only their declarations are visible here. With LTO the
+    // linker sees each lambda's call to a named kernel in the specialised
+    // cell loop and can inline the kernel body; without LTO each cell makes
+    // a direct, but not inlined, function call.
+    auto kernel_a_lto
+        = [](T* A, const T* w, const T* c, const T* coordinate_dofs,
+             const int* entity_local_index,
+             const std::uint8_t* quadrature_permutation, void* d)
+    {
+      tabulate_tensor_mass_lto(A, w, c, coordinate_dofs, entity_local_index,
+                               quadrature_permutation, d);
+    };
+    auto kernel_L_lto
+        = [](T* b, const T* w, const T* c, const T* coordinate_dofs,
+             const int* entity_local_index,
+             const std::uint8_t* quadrature_permutation, void* d)
+    {
+      tabulate_tensor_load_lto(b, w, c, coordinate_dofs, entity_local_index,
+                               quadrature_permutation, d);
+    };
+    const double norm_A3 = assemble_matrix1<T>(mesh->geometry(), *V->dofmap(),
+                                               kernel_a_lto, cell_span);
+    const double norm_b3 = assemble_vector1<T>(mesh->geometry(), *V->dofmap(),
+                                               kernel_L_lto, cell_span);
+    check_norm<T>(norm_A3, norm_A0);
+    check_norm<T>(norm_b3, norm_b0);
   }
 
-  // The norm checks establish that the three routes produce the same global
+  // The norm checks establish that the four routes produce the same global
   // tensors. Timings distinguish the Form-based and direct cell loops.
   list_timings(comm);
 }
 
 // Run the hand-written routes for both supported real scalar types. The
-// generated-kernel route is additionally run for double precision.
+// generated-kernel routes are additionally run for double precision.
 int main(int argc, char* argv[])
 {
   MPI_Init(&argc, &argv);
