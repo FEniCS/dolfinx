@@ -129,12 +129,13 @@ fem::compute_integration_domains(fem::IntegralType integral_type,
 
   const int dim = integral_entity_dim(integral_type, tdim);
 
-  // Owned entities, in the order of `entities`
+  // Owned entities, in the order of `entities`. Negative indices mark
+  // entities that do not exist on this process.
   assert(topology.index_map(dim));
   const std::int32_t num_owned = topology.index_map(dim)->size_local();
   auto owned = entities
                | std::views::filter([num_owned](std::int32_t e)
-                                    { return e < num_owned; });
+                                    { return e >= 0 and e < num_owned; });
 
   auto get_connectivities = [tdim, &topology](int entity_dim)
       -> std::pair<std::shared_ptr<const graph::AdjacencyList<int>>,

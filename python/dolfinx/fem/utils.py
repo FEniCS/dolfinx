@@ -244,8 +244,10 @@ def compute_integration_domains(
 
     Cell and entity indices are local to the process. ``local_facet``
     and ``local_entity`` are the index of the entity among the entities
-    of the cell. Ghost entities are skipped, and for
-    ``IntegralType.interior_facet`` so are facets with one cell. The
+    of the cell. Ghost entities and negative indices, which mark
+    entities that do not exist on the process (see
+    {py:class}`dolfinx.mesh.EntityMap`), are skipped. For
+    ``IntegralType.interior_facet``, so are facets with one cell. The
     data is typically passed as ``subdomains`` to
     {py:func}`dolfinx.fem.create_form`.
 
