@@ -305,6 +305,15 @@ bool graph::has_partitioner(const AnyPartitionFunction& partitioner)
                     partitioner);
 }
 //-----------------------------------------------------------------------------
+bool graph::is_default_partitioner(const AnyPartitionFunction& partitioner)
+{
+  const partition_fn* fn = std::get_if<partition_fn>(&partitioner);
+  if (!fn)
+    return false;
+  auto target = fn->target<decltype(&partition_graph)>();
+  return target and *target == &partition_graph;
+}
+//-----------------------------------------------------------------------------
 graph::AdjacencyList<std::int32_t> graph::partition_graph(
     MPI_Comm comm, int nparts, const AdjacencyList<std::int64_t>& local_graph,
     std::optional<std::span<const std::int32_t>> node_weights,
@@ -329,7 +338,8 @@ std::tuple<std::vector<std::int64_t>, std::vector<int>,
 graph::build::distribute(MPI_Comm comm, std::span<const std::int64_t> list,
                          std::array<std::size_t, 2> shape,
                          const graph::AdjacencyList<std::int32_t>& destinations,
-                         int num_threads)
+                         int num_threads,
+                         std::span<const std::int64_t> global_indices_in)
 {
   if (num_threads < 1)
     throw std::invalid_argument("num_threads must be >= 1.");
@@ -368,6 +378,22 @@ graph::build::distribute(MPI_Comm comm, std::span<const std::int64_t> list,
                            pack_send_rows(dest_to_index, i0, i1, list, shape[1],
                                           offset_global, send_buffer);
                          });
+  if (!global_indices_in.empty())
+  {
+    // Replace position-based indices by the caller's indices
+    assert(global_indices_in.size() == shape[0]);
+    common::for_each_range(plan.dest_to_index.size(), num_threads,
+                           [&send_buffer, buffer_shape1, offset_global,
+                            global_indices_in](std::size_t i0, std::size_t i1)
+                           {
+                             for (std::size_t i = i0; i < i1; ++i)
+                             {
+                               std::int64_t& idx
+                                   = send_buffer[(i + 1) * buffer_shape1 - 1];
+                               idx = global_indices_in[idx - offset_global];
+                             }
+                           });
+  }
   plan.dest_to_index = std::vector<std::array<int, 3>>();
 
   // Prepare receive displacement

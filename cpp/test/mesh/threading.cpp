@@ -605,6 +605,8 @@ TEST_CASE("Cell order by lowest vertex", "[vertex_order]")
     cells.insert(cells.end(), {c, c + 1});
   CHECK(mesh::impl::vertex_order(cells, 2, 1).empty());
   CHECK(mesh::impl::vertex_order({}, 2, 1).empty());
+  CHECK(
+      !mesh::impl::is_badly_ordered(mesh::impl::count_distant_cells(cells, 2)));
 
   // Shuffle the cells, which must be sorted
   std::vector<std::int32_t> shuffle(num_cells);
@@ -613,6 +615,8 @@ TEST_CASE("Cell order by lowest vertex", "[vertex_order]")
   std::vector<std::int64_t> shuffled;
   for (std::int64_t c : shuffle)
     shuffled.insert(shuffled.end(), {c + 1, c});
+  CHECK(mesh::impl::is_badly_ordered(
+      mesh::impl::count_distant_cells(shuffled, 2)));
   for (int num_threads : {1, 3})
   {
     const std::vector<std::int32_t> order
@@ -623,4 +627,17 @@ TEST_CASE("Cell order by lowest vertex", "[vertex_order]")
       sorted = sorted and shuffle[order[i]] == i;
     CHECK(sorted);
   }
+}
+
+TEST_CASE("Identify default partitioner", "[default_partitioner]")
+{
+  CHECK(graph::is_default_partitioner(graph::Partitioner{}.fn));
+  CHECK(!graph::is_default_partitioner(graph::partition_fn(nullptr)));
+  CHECK(!graph::is_default_partitioner(graph::partition_fn(
+      [](MPI_Comm comm, int nparts, const graph::AdjacencyList<std::int64_t>& g,
+         auto node_weights, auto edge_weights, bool ghosting)
+      {
+        return graph::partition_graph(comm, nparts, g, node_weights,
+                                      edge_weights, ghosting);
+      })));
 }

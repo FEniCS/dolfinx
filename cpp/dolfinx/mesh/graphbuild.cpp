@@ -648,45 +648,54 @@ match_facets(std::span<const std::int32_t> perm, std::size_t p0, std::size_t p1,
           std::move(edges)};
 }
 //-----------------------------------------------------------------------------
+
+/// Lowest vertex index of cell `c`
+std::int64_t lowest_vertex(std::span<const std::int64_t> cells,
+                           int num_vertices_per_cell, std::size_t c)
+{
+  return std::ranges::min(
+      cells.subspan(c * num_vertices_per_cell, num_vertices_per_cell));
+}
+//-----------------------------------------------------------------------------
 } // namespace
+//-----------------------------------------------------------------------------
+std::array<std::int64_t, 2>
+mesh::impl::count_distant_cells(std::span<const std::int64_t> cells,
+                                int num_vertices_per_cell)
+{
+  // Data for vertices closer than `max_gap` fits in cache
+  constexpr std::int64_t max_gap = 4096;
+  const std::size_t num_cells = cells.size() / num_vertices_per_cell;
+  const std::size_t stride = (num_cells / 10000) | 1;
+  std::array<std::int64_t, 2> count = {0, 0};
+  for (std::size_t c = 1; c < num_cells; c += stride)
+  {
+    count[0] += std::abs(lowest_vertex(cells, num_vertices_per_cell, c)
+                         - lowest_vertex(cells, num_vertices_per_cell, c - 1))
+                > max_gap;
+    ++count[1];
+  }
+  return count;
+}
 //-----------------------------------------------------------------------------
 std::vector<std::int32_t>
 mesh::impl::vertex_order(std::span<const std::int64_t> cells,
                          int num_vertices_per_cell, int num_threads)
 {
-  const std::size_t num_cells = cells.size() / num_vertices_per_cell;
-  if (num_cells < 2)
-    return {};
-
   common::Timer timer("Compute cell order by lowest vertex");
 
-  auto lowest_vertex = [cells, num_vertices_per_cell](std::size_t c)
-  {
-    return std::ranges::min(
-        cells.subspan(c * num_vertices_per_cell, num_vertices_per_cell));
-  };
-
-  // Sample pairs of consecutive cells, and count the pairs that are far
-  // apart. Data for vertices closer than `max_gap` fits in cache.
-  constexpr std::int64_t max_gap = 4096;
-  const std::size_t stride = (num_cells / 10000) | 1;
-  std::size_t num_far = 0;
-  std::size_t num_pairs = 0;
-  for (std::size_t c = 1; c < num_cells; c += stride)
-  {
-    num_far += std::abs(lowest_vertex(c) - lowest_vertex(c - 1)) > max_gap;
-    ++num_pairs;
-  }
-  if (4 * num_far < num_pairs)
+  if (!is_badly_ordered(count_distant_cells(cells, num_vertices_per_cell)))
     return {};
 
+  const std::size_t num_cells = cells.size() / num_vertices_per_cell;
   auto vmin = std::make_unique_for_overwrite<std::int64_t[]>(num_cells);
-  common::for_each_range(num_cells, num_threads,
-                         [&lowest_vertex, &vmin](std::size_t c0, std::size_t c1)
-                         {
-                           for (std::size_t c = c0; c < c1; ++c)
-                             vmin[c] = lowest_vertex(c);
-                         });
+  common::for_each_range(
+      num_cells, num_threads,
+      [cells, num_vertices_per_cell, &vmin](std::size_t c0, std::size_t c1)
+      {
+        for (std::size_t c = c0; c < c1; ++c)
+          vmin[c] = lowest_vertex(cells, num_vertices_per_cell, c);
+      });
 
   return dolfinx::sort_by_perm(
       std::array{std::span<const std::int64_t>(vmin.get(), num_cells)},

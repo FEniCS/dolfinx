@@ -30,6 +30,7 @@
 #include <dolfinx/graph/AdjacencyList.h>
 #include <dolfinx/graph/ordering.h>
 #include <dolfinx/graph/partition.h>
+#include <dolfinx/graph/sfc.h>
 #include <exception>
 #include <format>
 #include <functional>
@@ -1357,6 +1358,136 @@ std::vector<double> compute_cell_centroids(
       std::span<const T>(coords), gdim, num_threads);
 }
 
+/// @brief Move badly ordered cells such that cells on a rank are close
+/// to each other in space.
+///
+/// Building and partitioning the dual graph is slow when neighbouring
+/// cells are on different ranks, or when most cells are on one rank.
+/// This function distributes the cells evenly, along a space-filling
+/// curve. Nothing is moved if the cells are already in a good order.
+///
+/// @note Collective.
+///
+/// @tparam T Scalar type of `x`.
+/// @param[in] comm Communicator that `cells` is distributed on.
+/// @param[in] cells Cells, grouped by cell type, as for ::create_mesh.
+/// @param[in] celltypes Cell type, one entry per entry of `cells`.
+/// @param[in] doflayouts Element dof layout, one entry per entry of
+/// `cells`.
+/// @param[in] p1_geometry True if every layout in `doflayouts` is a
+/// vertex-only dof layout.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
+/// @param[in] commg Communicator that `x` is distributed on.
+/// @param[in] x Geometry ('node') coordinates.
+/// @param[in] gdim Number of coordinate components per node.
+/// @return Cells on this rank and their positions in the distributed
+/// input `cells`, both by cell type. `std::nullopt` on all ranks if the
+/// cells are not moved.
+template <std::floating_point T>
+std::optional<std::array<std::vector<std::vector<std::int64_t>>, 2>>
+gather_nearby_cells(MPI_Comm comm,
+                    std::vector<std::span<const std::int64_t>> cells,
+                    const std::vector<CellType>& celltypes,
+                    const std::vector<fem::ElementDofLayout>& doflayouts,
+                    bool p1_geometry, int num_threads, MPI_Comm commg,
+                    std::span<const T> x, int gdim)
+{
+  common::Timer timer("Move cells along space-filling curve");
+  const int size = dolfinx::MPI::size(comm);
+  const std::size_t num_cell_types = cells.size();
+
+  std::vector<int> num_vertices;
+  std::ranges::transform(celltypes, std::back_inserter(num_vertices),
+                         [](CellType c) { return num_cell_vertices(c); });
+
+  // Vertices of the cells. A view of `cells` for 'P1 geometry'.
+  std::vector<std::vector<std::int64_t>> topology(num_cell_types);
+  auto extract = [&](const std::vector<std::span<const std::int64_t>>& c)
+  {
+    std::vector<std::span<const std::int64_t>> view(c);
+    if (!p1_geometry)
+    {
+      for (std::size_t i = 0; i < num_cell_types; ++i)
+      {
+        topology[i] = extract_topology(celltypes[i], doflayouts[i], c[i]);
+        view[i] = topology[i];
+      }
+    }
+    return view;
+  };
+  std::vector<std::span<const std::int64_t>> cells_v = extract(cells);
+
+  // Check order of the cells on all ranks, and count cells
+  std::array<std::int64_t, 2> distant = {0, 0};
+  std::int64_t num_cells = 0;
+  for (std::size_t i = 0; i < num_cell_types; ++i)
+  {
+    auto [n0, n1] = count_distant_cells(cells_v[i], num_vertices[i]);
+    distant[0] += n0;
+    distant[1] += n1;
+    num_cells += cells_v[i].size() / num_vertices[i];
+  }
+  const std::array<std::int64_t, 3> send = {distant[0], distant[1], num_cells};
+  std::array<std::int64_t, 3> sum;
+  int err
+      = MPI_Allreduce(send.data(), sum.data(), 3, MPI_INT64_T, MPI_SUM, comm);
+  dolfinx::MPI::check_error(comm, err);
+  if (!is_badly_ordered({sum[0], sum[1]}))
+    return std::nullopt;
+  std::int64_t max_cells = 0;
+  err = MPI_Allreduce(&num_cells, &max_cells, 1, MPI_INT64_T, MPI_MAX, comm);
+  dolfinx::MPI::check_error(comm, err);
+
+  // Send cells to the given ranks, and update the positions in the input
+  std::vector<std::vector<std::int64_t>> cells_new(num_cell_types);
+  std::vector<std::vector<std::int64_t>> index(num_cell_types);
+  auto send_cells = [&](std::size_t i, std::vector<std::int32_t> dest)
+  {
+    const std::size_t num_nodes = doflayouts[i].num_dofs();
+    const std::size_t n = dest.size();
+    std::tie(cells_new[i], std::ignore, index[i], std::ignore)
+        = graph::build::distribute(
+            comm, cells[i], {n, num_nodes},
+            graph::regular_adjacency_list(std::move(dest), 1), num_threads,
+            index[i]);
+    cells[i] = cells_new[i];
+  };
+
+  // If a rank has most of the cells, e.g. for a mesh that is read on one
+  // rank, first split the cells evenly to share the work below
+  if (max_cells * size > 2 * sum[2])
+  {
+    for (std::size_t i = 0; i < num_cell_types; ++i)
+    {
+      const std::int64_t n = cells[i].size() / doflayouts[i].num_dofs();
+      std::int64_t offset = 0;
+      MPI_Exscan(&n, &offset, 1, MPI_INT64_T, MPI_SUM, comm);
+      std::int64_t num_global = 0;
+      MPI_Allreduce(&n, &num_global, 1, MPI_INT64_T, MPI_SUM, comm);
+      std::vector<std::int32_t> dest(n);
+      for (std::int64_t c = 0; c < n; ++c)
+        dest[c] = dolfinx::MPI::index_owner(size, offset + c, num_global);
+      send_cells(i, std::move(dest));
+    }
+    cells_v = extract(cells);
+  }
+
+  // Split along the curve
+  const std::vector<double> centroids = compute_cell_centroids(
+      comm, num_vertices, cells_v, commg, x, gdim, num_threads);
+  const std::vector<int> dest = graph::partition_sfc_hilbert(
+      comm, size, std::span<const double>(centroids), gdim);
+  auto it = dest.begin();
+  for (std::size_t i = 0; i < num_cell_types; ++i)
+  {
+    auto it1 = std::next(it, cells[i].size() / doflayouts[i].num_dofs());
+    send_cells(i, std::vector<std::int32_t>(it, it1));
+    it = it1;
+  }
+
+  return std::array{std::move(cells_new), std::move(index)};
+}
+
 /// @brief Partition cells across ranks of `comm`, or, if `partitioner`
 /// does not hold a callable function, assign each cell (which stays on
 /// its current rank) a globally unique index.
@@ -1410,7 +1541,7 @@ std::tuple<std::vector<std::vector<std::int64_t>>,
            std::vector<std::vector<std::int64_t>>,
            std::vector<std::vector<int>>, std::optional<LocalDualGraph>>
 partition_cells(MPI_Comm comm, MPI_Comm commt,
-                const std::vector<std::span<const std::int64_t>>& cells,
+                std::vector<std::span<const std::int64_t>> cells,
                 const std::vector<CellType>& celltypes,
                 const std::vector<fem::ElementDofLayout>& doflayouts,
                 bool p1_geometry, const graph::Partitioner& partitioner,
@@ -1428,6 +1559,33 @@ partition_cells(MPI_Comm comm, MPI_Comm commt,
   {
     logger().info("Using partitioner with cell data ({} cell types)",
                   num_cell_types);
+
+    // Move badly ordered cells first, to speed up partitioning. This is
+    // limited to the default partitioner, since a user-provided function
+    // may depend on the order of the cells that it is given.
+    std::optional<std::array<std::vector<std::vector<std::int64_t>>, 2>> moved;
+    if (dolfinx::MPI::size(comm) > 1
+        and graph::is_default_partitioner(partitioner.fn))
+    {
+      // Weights can be given on a subset of ranks
+      const int weighted = partitioner.node_weights.has_value();
+      int any_weighted = 0;
+      int err
+          = MPI_Allreduce(&weighted, &any_weighted, 1, MPI_INT, MPI_MAX, comm);
+      dolfinx::MPI::check_error(comm, err);
+      if (!any_weighted)
+      {
+        moved = gather_nearby_cells(comm, cells, celltypes, doflayouts,
+                                    p1_geometry, num_threads, commg, x,
+                                    xshape[1]);
+      }
+      if (moved)
+      {
+        std::ranges::copy(moved->front(), cells.begin());
+        commt = comm;
+      }
+    }
+
     graph::AdjacencyList<std::int32_t> dest(0);
     std::exception_ptr error;
 
@@ -1587,7 +1745,9 @@ partition_cells(MPI_Comm comm, MPI_Comm commt,
       std::vector<int> src_ranks;
       std::tie(cells1[i], src_ranks, original_idx1[i], ghost_owners[i])
           = graph::build::distribute(
-              comm, cells[i], {num_cells, num_cell_nodes}, dest_i, num_threads);
+              comm, cells[i], {num_cells, num_cell_nodes}, dest_i, num_threads,
+              moved ? std::span<const std::int64_t>(moved->back()[i])
+                    : std::span<const std::int64_t>());
       logger().debug("Got {} cells from distribution", cells1[i].size());
     }
 
@@ -1649,6 +1809,11 @@ partition_cells(MPI_Comm comm, MPI_Comm commt,
 /// The function `partitioner` computes the parallel distribution, i.e.
 /// the destination rank for each cell. If it is not callable, no
 /// redistribution is performed.
+///
+/// If the default partitioner is used, without node weights, and the
+/// input cells are badly ordered, cells are first moved such that nearby
+/// cells are on the same rank. This makes partitioning faster. The
+/// original cell indices still refer to the input.
 ///
 /// @note Collective.
 ///

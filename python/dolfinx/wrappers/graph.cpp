@@ -140,7 +140,9 @@ void graph(nb::module_& m)
       .value("quality", dolfinx::graph::scotch::strategy::quality)
       .value("safety", dolfinx::graph::scotch::strategy::safety)
       .value("speed", dolfinx::graph::scotch::strategy::speed)
-      .value("scalability", dolfinx::graph::scotch::strategy::scalability);
+      .value("scalability", dolfinx::graph::scotch::strategy::scalability)
+      .value("speed_scalability",
+             dolfinx::graph::scotch::strategy::speed_scalability);
 
   m.def(
       "partitioner_scotch",
@@ -151,7 +153,7 @@ void graph(nb::module_& m)
             dolfinx::graph::scotch::partitioner(strategy, imbalance, seed)};
       },
       nb::arg("imbalance") = 0.025, nb::arg("seed") = 0,
-      nb::arg("strategy") = dolfinx::graph::scotch::strategy::speed,
+      nb::arg("strategy") = dolfinx::graph::scotch::strategy::speed_scalability,
       "SCOTCH graph partitioner. Returns a GraphPartitioner, ready to pass "
       "directly as create_mesh's partitioner argument.");
 #endif

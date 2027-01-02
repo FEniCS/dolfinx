@@ -148,6 +148,12 @@ AdjacencyList<std::int32_t> partition_graph(
     std::optional<std::span<const std::int32_t>> node_weights,
     std::optional<std::span<const std::int32_t>> edge_weights, bool ghosting);
 
+/// @brief Whether an ::AnyPartitionFunction is the default graph
+/// partitioner, ::partition_graph.
+/// @param[in] partitioner Partitioner to check.
+/// @return `true` if `partitioner` holds ::partition_graph.
+bool is_default_partitioner(const AnyPartitionFunction& partitioner);
+
 /// @brief An ::AnyPartitionFunction together with the node weights it
 /// should be called with, if any.
 ///
@@ -195,6 +201,9 @@ namespace build
 /// `list`. The first rank is the 'owner' of the row; any further ranks
 /// receive it as a ghost.
 /// @param[in] num_threads Number of threads to use. Must be >= 1.
+/// @param[in] global_indices Global index to attach to each row of
+/// `list`. If empty, rows are numbered by their position in the
+/// distributed `list`.
 /// @throws std::invalid_argument If `num_threads < 1`.
 /// @return
 /// 1. Received rows for this process, flattened row-major with shape
@@ -210,7 +219,7 @@ std::tuple<std::vector<std::int64_t>, std::vector<int>,
 distribute(MPI_Comm comm, std::span<const std::int64_t> list,
            std::array<std::size_t, 2> shape,
            const graph::AdjacencyList<std::int32_t>& destinations,
-           int num_threads);
+           int num_threads, std::span<const std::int64_t> global_indices = {});
 
 /// @brief Take a set of distributed input global indices, including
 /// ghosts, and determine the new global indices after remapping.

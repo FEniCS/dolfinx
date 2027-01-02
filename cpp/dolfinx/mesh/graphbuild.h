@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <dolfinx/graph/AdjacencyList.h>
 #include <mpi.h>
@@ -107,6 +108,30 @@ build_dual_graph(MPI_Comm comm, std::span<const CellType> celltypes,
 
 namespace impl
 {
+/// @brief Count consecutive cells that are far apart in the mesh, using
+/// a sample of the cells.
+///
+/// Cells are far apart if their lowest vertex indices differ by more
+/// than a fixed number. Cells are badly ordered if at least a quarter of
+/// the sampled pairs are far apart, see is_badly_ordered().
+///
+/// @param[in] cells Cell vertices, row-major.
+/// @param[in] num_vertices_per_cell Number of vertices per cell.
+/// @return Number of sampled pairs of consecutive cells that are far
+/// apart, and the number of sampled pairs.
+std::array<std::int64_t, 2>
+count_distant_cells(std::span<const std::int64_t> cells,
+                    int num_vertices_per_cell);
+
+/// @brief Check if cells are badly ordered.
+/// @param[in] count Result of count_distant_cells(), which can be summed
+/// over cell types and over ranks.
+/// @return `true` if the cells are badly ordered.
+constexpr bool is_badly_ordered(std::array<std::int64_t, 2> count)
+{
+  return count[1] > 0 and 4 * count[0] >= count[1];
+}
+
 /// @brief Compute an order of cells that improves memory locality, if
 /// the given order is poor.
 ///
