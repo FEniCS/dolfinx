@@ -349,7 +349,14 @@ if _cpp.common.has_hdf5:
             return self._cpp_object.read_cell_type(name, xpath)
 
         def write_mesh(self, mesh: Mesh, xpath: str = "/Xdmf/Domain") -> None:
-            """Write mesh to file."""
+            """Write mesh to file.
+
+            Args:
+                mesh: Mesh to write. Its geometry must be of degree 1 or 2,
+                    or degree 1 for prisms. Pyramids are not supported. Use
+                    :mod:`dolfinx.io.vtkhdf` for higher degrees.
+                xpath: XPath where the Mesh Grid is stored in the file.
+            """
             self._cpp_object.write_mesh(mesh._cpp_object, xpath)
 
         def write_meshtags(
