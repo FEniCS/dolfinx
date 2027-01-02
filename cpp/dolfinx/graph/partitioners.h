@@ -53,7 +53,8 @@ enum class strategy : std::uint8_t
   quality,
   safety,
   speed,
-  scalability
+  scalability,
+  speed_scalability ///< Both speed and scalability
 };
 
 /// @brief Create a graph partitioning function that uses PT-SCOTCH.
@@ -65,7 +66,9 @@ enum class strategy : std::uint8_t
 /// strategy::quality has no effect with PT-SCOTCH 7.0.15, which builds
 /// the same strategy for it as for strategy::none.
 ///
-/// @param[in] strategy The SCOTCH strategy
+/// @param[in] strategy The SCOTCH strategy. Without the scalability
+/// flag, SCOTCH can copy the whole graph to every rank when refining a
+/// partition, and run out of memory.
 /// @param[in] imbalance The allowable imbalance (between 0 and 1). The
 /// smaller value the more balanced the partitioning must be. Note that
 /// this does not affect the run time appreciably.

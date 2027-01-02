@@ -288,6 +288,7 @@ def _wrap_partitioner_factory(
 _partitioner_scotch = getattr(_cpp.graph, "partitioner_scotch", None)
 if _partitioner_scotch is not None:
     partitioner_scotch = _wrap_partitioner_factory(_partitioner_scotch, GraphPartitioner)
+    SCOTCHStrategy = _cpp.graph.SCOTCHStrategy
 _partitioner_parmetis = getattr(_cpp.graph, "partitioner_parmetis", None)
 if _partitioner_parmetis is not None:
     partitioner_parmetis = _wrap_partitioner_factory(_partitioner_parmetis, GraphPartitioner)
