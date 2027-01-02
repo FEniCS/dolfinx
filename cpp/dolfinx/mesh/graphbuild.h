@@ -107,6 +107,24 @@ build_dual_graph(MPI_Comm comm, std::span<const CellType> celltypes,
 
 namespace impl
 {
+/// @brief Compute an order of cells that improves memory locality, if
+/// the given order is poor.
+///
+/// Mesh generators can number cells such that consecutive cells are far
+/// apart in the mesh. Work on facets, which are ordered by vertex, then
+/// has cache misses for nearly every facet. This function returns the
+/// cells ordered by their lowest vertex index, which is a cheap (linear)
+/// sort and requires no geometry.
+///
+/// @param[in] cells Cell vertices, row-major.
+/// @param[in] num_vertices_per_cell Number of vertices per cell.
+/// @param[in] num_threads Number of threads to use. Must be >= 1.
+/// @return Cell indices ordered by lowest vertex. Empty if consecutive
+/// cells already have nearby vertices and there is no need to sort.
+std::vector<std::int32_t> vertex_order(std::span<const std::int64_t> cells,
+                                       int num_vertices_per_cell,
+                                       int num_threads);
+
 /// Local graph and unmatched facets, as in build_local_dual_graph().
 struct LocalDualGraph
 {

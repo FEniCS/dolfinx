@@ -595,3 +595,32 @@ TEST_CASE("Threaded cell centroids match serial", "[mesh][threading]")
                       MPI_COMM_SELF, std::span<const double>(x), 3, 0),
                   std::invalid_argument);
 }
+
+TEST_CASE("Cell order by lowest vertex", "[vertex_order]")
+{
+  // Interval cells {c, c + 1}, which are in a good order
+  constexpr int num_cells = 50000;
+  std::vector<std::int64_t> cells;
+  for (std::int64_t c = 0; c < num_cells; ++c)
+    cells.insert(cells.end(), {c, c + 1});
+  CHECK(mesh::impl::vertex_order(cells, 2, 1).empty());
+  CHECK(mesh::impl::vertex_order({}, 2, 1).empty());
+
+  // Shuffle the cells, which must be sorted
+  std::vector<std::int32_t> shuffle(num_cells);
+  std::iota(shuffle.begin(), shuffle.end(), 0);
+  std::ranges::shuffle(shuffle, std::mt19937(0));
+  std::vector<std::int64_t> shuffled;
+  for (std::int64_t c : shuffle)
+    shuffled.insert(shuffled.end(), {c + 1, c});
+  for (int num_threads : {1, 3})
+  {
+    const std::vector<std::int32_t> order
+        = mesh::impl::vertex_order(shuffled, 2, num_threads);
+    REQUIRE(order.size() == num_cells);
+    bool sorted = true;
+    for (int i = 0; i < num_cells; ++i)
+      sorted = sorted and shuffle[order[i]] == i;
+    CHECK(sorted);
+  }
+}
