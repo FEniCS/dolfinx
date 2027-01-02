@@ -15,12 +15,6 @@ on:
         type: string
         required: true
 
-      cache_from_prefix:
-        description: "tag prefix of the images to read the build cache from"
-        default: "current"
-        type: string
-        required: true
-
       dockerfile:
         description: "Dockerfile"
         default: "docker/Dockerfile.test-env"
@@ -37,6 +31,11 @@ jobs:
         os: ["ubuntu-26.04", "ubuntu-26.04-arm"]
 
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      BUILD_CACHE: ghcr.io/fenics/dolfinx/buildcache
     steps:
       - name: Set Dockerfile
         run: |
@@ -67,18 +66,6 @@ jobs:
           USER_INPUT=${{ github.event.inputs.tag_prefix }}
           echo "TAG=${{ env.DH_PREFIX }}/${{ matrix.variant }}:${USER_INPUT:-current}-${{ env.ARCH_TAG }}" >> $GITHUB_ENV
 
-      # Read the cache from the multi-arch images on ghcr.io, independent of the
-      # output tag, so that a new tag_prefix (e.g. a release) starts warm. Both
-      # variants share every layer up to the PETSc build, so each reads the
-      # other's cache too.
-      - name: Create cache image names
-        env:
-          CACHE_FROM_PREFIX: ${{ github.event.inputs.cache_from_prefix }}
-        run: |
-          PREFIX=${CACHE_FROM_PREFIX:-current}
-          echo "CACHE_TEST_ENV=ghcr.io/fenics/test-env:${PREFIX}" >> $GITHUB_ENV
-          echo "CACHE_DEV_ENV=ghcr.io/fenics/dolfinx/dev-env:${PREFIX}" >> $GITHUB_ENV
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
@@ -87,6 +74,13 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set PETSc build options (-O2 -g + debug)
         if: ${{ matrix.variant == 'test-env' }}
@@ -100,6 +94,10 @@ jobs:
           echo "PETSC_SLEPC_OPTFLAGS=-O2" >> $GITHUB_ENV
           echo "PETSC_SLEPC_DEBUGGING=no" >> $GITHUB_ENV
 
+      # The cache has one tag per variant and arch, as concurrent jobs would
+      # overwrite a shared one. It does not depend on tag_prefix, so that a new
+      # prefix (e.g. a release) starts warm. Both variants share every layer up
+      # to the PETSc build, so each reads the other's cache too.
       - name: Build and push
         uses: docker/build-push-action@v7
         with:
@@ -108,9 +106,9 @@ jobs:
             PETSC_SLEPC_DEBUGGING=${{ env.PETSC_SLEPC_DEBUGGING }}
           context: .
           cache-from: |
-            type=registry,ref=${{ env.CACHE_TEST_ENV }}
-            type=registry,ref=${{ env.CACHE_DEV_ENV }}
-          cache-to: type=inline
+            type=registry,ref=${{ env.BUILD_CACHE }}:test-env-${{ env.ARCH_TAG }}
+            type=registry,ref=${{ env.BUILD_CACHE }}:dev-env-${{ env.ARCH_TAG }}
+          cache-to: type=registry,ref=${{ env.BUILD_CACHE }}:${{ matrix.variant }}-${{ env.ARCH_TAG }},mode=max
           file: ${{ env.DOCKERFILE }}
           push: true
           target: dev-env
