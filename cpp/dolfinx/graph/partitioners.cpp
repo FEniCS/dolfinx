@@ -360,6 +360,9 @@ graph::partition_fn graph::scotch::partitioner(graph::scotch::strategy strategy,
     case strategy::scalability:
       strat_val = SCOTCH_STRATSCALABILITY;
       break;
+    case strategy::speed_scalability:
+      strat_val = SCOTCH_STRATSPEED | SCOTCH_STRATSCALABILITY;
+      break;
     default:
       throw std::invalid_argument("Unknown SCOTCH strategy");
     }

@@ -140,7 +140,9 @@ void graph(nb::module_& m)
       .value("quality", dolfinx::graph::scotch::strategy::quality)
       .value("safety", dolfinx::graph::scotch::strategy::safety)
       .value("speed", dolfinx::graph::scotch::strategy::speed)
-      .value("scalability", dolfinx::graph::scotch::strategy::scalability);
+      .value("scalability", dolfinx::graph::scotch::strategy::scalability)
+      .value("speed_scalability",
+             dolfinx::graph::scotch::strategy::speed_scalability);
 
   m.def(
       "partitioner_scotch",

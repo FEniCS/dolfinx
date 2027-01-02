@@ -278,9 +278,9 @@ def _wrap_partitioner_factory(
     def wrapped(*args: _P.args, **kwargs: _P.kwargs) -> _T:
         return wrapper(factory(*args, **kwargs))
 
-    # The copied nanobind docstring announces the native return type;
-    # point it at the Python wrapper that is actually returned.
-    wrapped.__doc__ = (factory.__doc__ or "").replace("-> dolfinx.cpp.graph.", "-> dolfinx.graph.")
+    # The copied nanobind docstring names the native types; point it at
+    # their public names in this module.
+    wrapped.__doc__ = (factory.__doc__ or "").replace("dolfinx.cpp.graph.", "dolfinx.graph.")
     return wrapped
 
 
@@ -288,6 +288,8 @@ def _wrap_partitioner_factory(
 _partitioner_scotch = getattr(_cpp.graph, "partitioner_scotch", None)
 if _partitioner_scotch is not None:
     partitioner_scotch = _wrap_partitioner_factory(_partitioner_scotch, GraphPartitioner)
+    SCOTCHStrategy = getattr(_cpp.graph, "SCOTCHStrategy")
+    __all__ += ["SCOTCHStrategy"]
 _partitioner_parmetis = getattr(_cpp.graph, "partitioner_parmetis", None)
 if _partitioner_parmetis is not None:
     partitioner_parmetis = _wrap_partitioner_factory(_partitioner_parmetis, GraphPartitioner)
