@@ -7,9 +7,9 @@
 
 from dolfinx.common import has_adios2, has_hdf5
 from dolfinx.io import gmsh
-from dolfinx.io.utils import VTKFile, distribute_entity_data
+from dolfinx.io.utils import FileMode, VTKFile, distribute_entity_data
 
-__all__ = ["VTKFile", "distribute_entity_data", "gmsh"]
+__all__ = ["FileMode", "VTKFile", "distribute_entity_data", "gmsh"]
 
 if has_hdf5:
     # XDMFFile and VTKHDF support require HDF5
